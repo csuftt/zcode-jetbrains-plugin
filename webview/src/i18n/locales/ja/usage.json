@@ -50,6 +50,13 @@
       "colCalls": "リクエスト数",
       "colShare": "構成比"
     },
+    "workspace": {
+      "title": "ワークスペース別",
+      "source": "セッションのディレクトリごとに集計",
+      "colName": "ワークスペース",
+      "empty": "選択した範囲の使用記録はありません",
+      "badResponse": "読み込み失敗（空の応答）"
+    },
     "tool": {
       "title": "ツール呼び出し",
       "colName": "ツール",
@@ -84,6 +91,7 @@
     "titleUsage": "コンテキスト使用量",
     "used": "使用量",
     "waitingData": "セッションデータを待機中…",
+    "compactThreshold": "自動圧縮しきい値 {{percent}}%",
     "titleBreakdown": "コンテキスト内訳",
     "noBreakdown": "内訳データなし（対話後に表示されます）",
     "hitRate": "キャッシュ命中率",

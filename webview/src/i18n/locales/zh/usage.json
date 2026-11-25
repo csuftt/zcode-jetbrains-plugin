@@ -50,6 +50,13 @@
       "colCalls": "请求数",
       "colShare": "占比"
     },
+    "workspace": {
+      "title": "按工作区",
+      "source": "按会话所在目录统计",
+      "colName": "工作区",
+      "empty": "所选范围内没有用量记录",
+      "badResponse": "读取失败（应答为空）"
+    },
     "tool": {
       "title": "工具调用",
       "colName": "工具",
@@ -85,6 +92,7 @@
     "titleUsage": "上下文用量",
     "used": "已用",
     "waitingData": "等待会话数据…",
+    "compactThreshold": "压缩阈值 {{percent}}%",
     "titleBreakdown": "上下文构成",
     "noBreakdown": "暂无构成明细（对话后将显示）",
     "hitRate": "缓存命中",

@@ -50,6 +50,13 @@
       "colCalls": "請求數",
       "colShare": "佔比"
     },
+    "workspace": {
+      "title": "按工作區",
+      "source": "按會話所在目錄統計",
+      "colName": "工作區",
+      "empty": "所選範圍內沒有用量記錄",
+      "badResponse": "讀取失敗（應答為空）"
+    },
     "tool": {
       "title": "工具呼叫",
       "colName": "工具",
@@ -84,6 +91,7 @@
     "titleUsage": "上下文用量",
     "used": "已用",
     "waitingData": "等待會話資料…",
+    "compactThreshold": "壓縮閾值 {{percent}}%",
     "titleBreakdown": "上下文構成",
     "noBreakdown": "暫無構成明細（對話後將顯示）",
     "hitRate": "快取命中",

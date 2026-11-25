@@ -197,6 +197,16 @@
       "onHint": "點擊關閉提問自動繼續",
       "offHint": "點擊開啟提問自動繼續"
     },
+    "autoCompactTitle": "上下文壓縮",
+    "autoCompact": {
+      "title": "達到閾值自動壓縮",
+      "desc": "回合結束時上下文佔比達到閾值，先壓縮再繼續",
+      "hint": "官方自動壓縮要接近視窗上限才觸發，這裡按你設的閾值提前壓",
+      "enabledHint": "壓縮期間會話暫不可用；只在回合結束觸發，壓縮後仍高於閾值不會反覆壓縮",
+      "onHint": "點擊關閉自動壓縮",
+      "offHint": "點擊開啟自動壓縮",
+      "thresholdLabel": "閾值（視窗佔比 %）"
+    },
     "enhanceTitle": "提示詞潤色",
     "enhanceEnabled": {
       "title": "潤色按鈕（✨）",

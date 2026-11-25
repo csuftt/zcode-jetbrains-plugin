@@ -213,6 +213,16 @@
       "onHint": "Click to disable auto-continue",
       "offHint": "Click to enable auto-continue"
     },
+    "autoCompactTitle": "Context compaction",
+    "autoCompact": {
+      "title": "Auto-compact at threshold",
+      "desc": "When a turn ends and context usage has reached the threshold, compact before continuing",
+      "hint": "The built-in auto-compact only fires near the window limit; this compacts earlier at your threshold",
+      "enabledHint": "The session is unavailable while compacting; triggers only at turn end and will not repeat if usage stays above the threshold",
+      "onHint": "Click to disable auto-compact",
+      "offHint": "Click to enable auto-compact",
+      "thresholdLabel": "Threshold (% of window)"
+    },
     "enhanceTitle": "Prompt Enhancer",
     "enhanceEnabled": {
       "title": "Enhance button (✨)",

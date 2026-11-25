@@ -50,6 +50,13 @@
       "colCalls": "Requests",
       "colShare": "Share"
     },
+    "workspace": {
+      "title": "By workspace",
+      "source": "Grouped by each session's directory",
+      "colName": "Workspace",
+      "empty": "No usage in the selected range",
+      "badResponse": "Read failed (empty response)"
+    },
     "tool": {
       "title": "Tool Calls",
       "colName": "Tool",
@@ -85,6 +92,7 @@
     "titleUsage": "Context usage",
     "used": "Used",
     "waitingData": "Waiting for session data…",
+    "compactThreshold": "auto-compact at {{percent}}%",
     "titleBreakdown": "Context breakdown",
     "noBreakdown": "No breakdown yet (shown after chatting)",
     "hitRate": "Cache hit rate",

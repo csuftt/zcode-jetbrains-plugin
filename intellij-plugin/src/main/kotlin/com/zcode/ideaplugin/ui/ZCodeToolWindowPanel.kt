@@ -49,6 +49,7 @@ import com.zcode.ideaplugin.protocol.ProxyConfigStore
 import com.zcode.ideaplugin.protocol.ZCodeProtocolClient
 import com.zcode.ideaplugin.protocol.ZCodeProtocolException
 import com.zcode.ideaplugin.protocol.SessionStat
+import com.zcode.ideaplugin.protocol.UsageByWorkspaceStore
 import com.zcode.ideaplugin.viz.VizScreenCapture
 import com.zcode.ideaplugin.viz.VisualizeFileRegistry
 import com.zcode.ideaplugin.protocol.model.AttachmentInput
@@ -340,6 +341,11 @@ class ZCodeToolWindowPanel(
         @Volatile private var cachedStats: Map<String, SessionStat>? = null
         @Volatile private var cachedStatsAt = 0L
         private val statsComputing = java.util.concurrent.atomic.AtomicBoolean(false)
+
+        // 上下文阈值自动压缩：v4 compact 命令超时/传输异常的尝试次数与间隔——回合结束处
+        // 服务端有锁清算窗口，短重试跨过去（对齐延迟切换模型）；带原因码的拒绝不重试
+        private const val COMPACT_CONTEXT_MAX_ATTEMPTS = 3
+        private const val COMPACT_CONTEXT_RETRY_INTERVAL_MS = 1500L
 
         /**
          * worktree 起点 reflog 缓存（缺陷HU）：`creationBaseSha` 是一次 git 进程，列表每次
@@ -1378,6 +1384,7 @@ if (!window.__ZCODE_LOG_HOOK__) {
                         "unsubscribeChild" -> handleUnsubscribeChild(msg)
                         "stop" -> handleStop(msg)
                         "steerMessage" -> handleSteerMessage(msg)
+                        "compactContext" -> handleCompactContext(msg)
                         "cancelSteer" -> handleCancelSteer(msg)
                         "promoteQueuedInput" -> handlePromoteQueuedInput(msg)
                         "listFiles" -> handleListFiles(msg)
@@ -1475,6 +1482,7 @@ if (!window.__ZCODE_LOG_HOOK__) {
                         "getQuota" -> handleGetQuota(msg)
                         "getQuotaHistory" -> handleGetQuotaHistory(msg)
                         "getAppUsage" -> handleGetAppUsage(msg)
+                        "getUsageByWorkspace" -> handleGetUsageByWorkspace(msg)
                         "getModelUsage" -> handleGetModelUsage(msg)
                         "getToolUsage" -> handleGetToolUsage(msg)
                         "openFile" -> handleOpenFile(msg)
@@ -6410,6 +6418,61 @@ if (!window.__ZCODE_LOG_HOOK__) {
         }
     }
 
+    /**
+     * op=getUsageByWorkspace — 按工作区聚合用量（只读本地用量库；官方 usage/stats 没有工作区
+     * 维度）。口径同应用用量页：时间窗内全部请求、不过滤状态，各工作区之和等于总量。
+     * range 同 getAppUsage 的 7d/30d/all，非法值回落 7d。库不存在返回空数据；结构不符等
+     * 失败回局部错误，前端只在区块内提示。
+     * 应答形状必须与前端 types/messages.ts 的 UsageByWorkspaceData 一致：数据包在 data 里
+     * （2026-11-25 真机反馈：平铺顶层时前端静默清空，区块无正文；appUsage 同为 {op,data}）。
+     */
+    private fun handleGetUsageByWorkspace(msg: JsonObject): JsonObject {
+        val range = msg["range"]?.jsonPrimitive?.contentOrNull?.takeIf { it in setOf("7d", "30d", "all") } ?: "7d"
+        val days = when (range) {
+            "30d" -> 30
+            "all" -> 0
+            else -> 7
+        }
+        return try {
+            val snap = project.zCodeService().getClient().usageByWorkspace.query(days)
+            buildJsonObject {
+                put("op", "usageByWorkspace")
+                put(
+                    "data",
+                    buildJsonObject {
+                        put("range", range)
+                        put("totalTokens", snap.totalTokens)
+                        put("requests", snap.requests)
+                        put(
+                            "workspaces",
+                            buildJsonArray {
+                                snap.workspaces.forEach { w ->
+                                    add(
+                                        buildJsonObject {
+                                            put("path", w.path)
+                                            put("requests", w.requests)
+                                            put("sessions", w.sessions)
+                                            put("totalTokens", w.totalTokens)
+                                            put("inputTokens", w.inputTokens)
+                                            put("outputTokens", w.outputTokens)
+                                            put("cacheReadTokens", w.cacheReadTokens)
+                                        },
+                                    )
+                                }
+                            },
+                        )
+                    },
+                )
+            }
+        } catch (e: UsageByWorkspaceStore.UnavailableException) {
+            log.info("usageByWorkspace unavailable: ${e.message}")
+            usageErrorResponse("usageByWorkspace", "${e.message}")
+        } catch (e: Exception) {
+            log.warn("usageByWorkspace failed: ${e.message}")
+            usageErrorResponse("usageByWorkspace", "按工作区聚合用量异常: ${e.message}")
+        }
+    }
+
     /** op=getModelUsage — 查询模型用量曲线（startTime/endTime: yyyy-MM-dd HH:mm:ss）*/
     private fun handleGetModelUsage(msg: JsonObject): JsonObject {
         val (creds, err) = loadQuotaCredentials()
@@ -8524,14 +8587,62 @@ if (!window.__ZCODE_LOG_HOOK__) {
                 put("delivery", delivery)
                 put("queueItemId", "queue_$commandId")
             }
-        } catch (e: Exception) {
-            log.warn("steer failed: ${e.message}")
-            buildJsonObject {
-                put("op", "steerMessage")
-                put("sessionId", sessionId)
-                put("error", "${e.message}")
+            } catch (e: Exception) {
+                log.warn("steer failed: ${e.message}")
+                buildJsonObject {
+                    put("op", "steerMessage")
+                    put("sessionId", sessionId)
+                    put("error", "${e.message}")
+                }
             }
+    }
+
+    /**
+     * compactContext — 上下文阈值自动压缩的触发：v4/command compact（官方输入型维护命令，
+     * 空闲或回合刚结束时立即起独立压缩回合）。前端在回合结束善后处判定阈值后调用，发出前
+     * 已置压缩态并压住排队消息；受理后压缩回合经 legacy 流 turn.started/turn.completed
+     * 收尾，本 handler 不等压缩完成。
+     * 应答分流：status:accepted → accepted=true；带 reasonCode 的拒绝（已在压缩或已排队、
+     * restoreWarning、模型不可用）是确定性结论不重试；超时/传输异常短重试跨回合清算窗口。
+     * 失败内联 error 字段——前端据此清压缩态、恢复队列并发送并提示（走通用 errorResponse
+     * 会丢 sessionId，压缩态只能等下一回合兜底清）。
+     */
+    private fun handleCompactContext(msg: JsonObject): JsonObject {
+        val sessionId = msg["sessionId"]?.jsonPrimitive?.content
+            ?: return errorResponse("缺少 sessionId")
+        var lastError = ""
+        for (attempt in 1..COMPACT_CONTEXT_MAX_ATTEMPTS) {
+            try {
+                val result = project.zCodeService().getClient().compactViaV4(sessionId)
+                val status = result["status"]?.jsonPrimitive?.contentOrNull
+                if (status == "accepted") {
+                    log.info("context auto compact accepted sessionId=$sessionId attempt=$attempt")
+                    return buildJsonObject {
+                        put("op", "contextCompact")
+                        put("sessionId", sessionId)
+                        put("accepted", true)
+                    }
+                }
+                val reasonCode = result["reasonCode"]?.jsonPrimitive?.contentOrNull
+                val reason = result["message"]?.jsonPrimitive?.contentOrNull ?: status ?: "rejected"
+                log.info("context auto compact rejected sessionId=$sessionId status=$status reasonCode=$reasonCode")
+                // 带原因码的拒绝是确定性结论，重试无意义
+                if (reasonCode != null) return contextCompactFailure(sessionId, reason)
+                lastError = reason
+            } catch (e: Exception) {
+                lastError = "${e.message}"
+                log.warn("context auto compact failed sessionId=$sessionId attempt=$attempt: $lastError")
+            }
+            if (attempt < COMPACT_CONTEXT_MAX_ATTEMPTS) Thread.sleep(COMPACT_CONTEXT_RETRY_INTERVAL_MS)
         }
+        return contextCompactFailure(sessionId, lastError)
+    }
+
+    private fun contextCompactFailure(sessionId: String, error: String): JsonObject = buildJsonObject {
+        put("op", "contextCompact")
+        put("sessionId", sessionId)
+        put("accepted", false)
+        put("error", error)
     }
 
     /**

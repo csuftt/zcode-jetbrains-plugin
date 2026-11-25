@@ -10,6 +10,8 @@
  *
  * 数据：
  *   - 应用用量：getAppUsage（range: 7d/30d/all，协议口径无自定义区间）
+ *   - 按工作区：getUsageByWorkspace（只读本地用量库，口径同应用用量、跟随同一范围；
+ *     官方 usage/stats 没有工作区维度）。独立加载/出错，不影响应用用量
  *   - 额度：getQuota（quota/limit，无参）
  *   - 模型曲线：getModelUsage（startTime/endTime）
  *   - 工具曲线：getToolUsage（startTime/endTime）
@@ -18,8 +20,8 @@
 import { useEffect, useState, type ReactNode } from 'react'
 import { useTranslation } from 'react-i18next'
 import { useStore } from '@/store/useStore'
-import type { AppUsageRange, UsageRange } from '@/types/messages'
-import { fmtBig, fmtTime } from '@/utils/format'
+import type { AppUsageRange, UsageRange, WorkspaceUsageRow } from '@/types/messages'
+import { fmtBig, fmtTime, wsBasename } from '@/utils/format'
 import { QuotaCards } from './QuotaCards'
 import { QuotaTrend } from './QuotaTrend'
 import { LineChart } from './LineChart'
@@ -64,6 +66,96 @@ function UsageTable({ headers, rows }: { headers: string[]; rows: ReactNode[][] 
   )
 }
 
+/** 占比文案：不足 0.1% 显示「<0.1%」 */
+export function shareLabel(share: number): string {
+  if (!(share > 0)) return '0%'
+  return share >= 0.001 ? `${(share * 100).toFixed(1)}%` : '<0.1%'
+}
+
+/** 缓存命中率文案：cache_read ÷ input（input 已含 cache_read）；无输入显示「-」 */
+export function cacheHitLabel(row: Pick<WorkspaceUsageRow, 'inputTokens' | 'cacheReadTokens'>): string {
+  return row.inputTokens > 0 ? `${((row.cacheReadTokens / row.inputTokens) * 100).toFixed(1)}%` : '-'
+}
+
+/** 按工作区聚合表（只读本地用量库；目录名 + 全路径两行，占比条；行多时限高滚动）*/
+function WorkspaceUsageSection() {
+  const { t } = useTranslation()
+  const data = useStore((s) => s.usageByWorkspace)
+  const error = useStore((s) => s.usageByWorkspaceError)
+  const loading = useStore((s) => s.usageByWorkspaceLoading)
+  const rows = data?.workspaces ?? []
+  const total = data?.totalTokens ?? 0
+
+  let body: ReactNode
+  if (error) {
+    body = <div className="usage-view__error">{error}</div>
+  } else if (!data) {
+    body = loading ? <div className="usage-view__loading">{t('usage.quota.loading')}</div> : null
+  } else if (rows.length === 0) {
+    body = <div className="usage-view__empty">{t('usage.app.workspace.empty')}</div>
+  } else {
+    body = (
+      <div className="usage-view__ws-scroll">
+        <table className="usage-table usage-table--ws">
+          <colgroup>
+            <col />
+            <col className="usage-table__ws-col-tokens" />
+            <col className="usage-table__ws-col-share" />
+            <col className="usage-table__ws-col-num" />
+            <col className="usage-table__ws-col-num" />
+            <col className="usage-table__ws-col-num" />
+          </colgroup>
+          <thead>
+            <tr>
+              <th>{t('usage.app.workspace.colName')}</th>
+              <th className="usage-table__num">{t('usage.model.colTokens')}</th>
+              <th className="usage-table__num">{t('usage.app.model.colShare')}</th>
+              <th className="usage-table__num">{t('usage.app.model.colCalls')}</th>
+              <th className="usage-table__num">{t('usage.app.stat.sessions')}</th>
+              <th className="usage-table__num">{t('usage.app.stat.cacheHit')}</th>
+            </tr>
+          </thead>
+          <tbody>
+            {rows.map((w) => {
+              const share = total > 0 ? w.totalTokens / total : 0
+              return (
+                <tr key={w.path}>
+                  <td className="usage-table__name">
+                    <div className="usage-table__ws-name">
+                      <span className="usage-table__ws-dir">{wsBasename(w.path) || w.path || '-'}</span>
+                      <span className="usage-table__ws-path">{w.path}</span>
+                    </div>
+                  </td>
+                  <td className="usage-table__num">{fmtBig(w.totalTokens)}</td>
+                  <td className="usage-table__num usage-table__ws-share">
+                    <span className="usage-table__ws-bar">
+                      <i style={{ width: `${Math.min(100, share * 100)}%` }} />
+                    </span>
+                    {shareLabel(share)}
+                  </td>
+                  <td className="usage-table__num">{w.requests.toLocaleString()}</td>
+                  <td className="usage-table__num">{w.sessions.toLocaleString()}</td>
+                  <td className="usage-table__num">{cacheHitLabel(w)}</td>
+                </tr>
+              )
+            })}
+          </tbody>
+        </table>
+      </div>
+    )
+  }
+
+  return (
+    <section className="usage-view__chart-section">
+      <div className="usage-view__chart-head">
+        <span className="usage-view__chart-title">{t('usage.app.workspace.title')}</span>
+        <span className="usage-view__refresh-time">{t('usage.app.workspace.source')}</span>
+      </div>
+      {body}
+    </section>
+  )
+}
+
 /** 应用用量 tab（usage/stats：本地聚合，含第三方模型）*/
 function AppUsageTab() {
   const { t } = useTranslation()
@@ -72,6 +164,7 @@ function AppUsageTab() {
   const appUsageError = useStore((s) => s.appUsageError)
   const setAppUsageRange = useStore((s) => s.setAppUsageRange)
   const loadAppUsage = useStore((s) => s.loadAppUsage)
+  const loadUsageByWorkspace = useStore((s) => s.loadUsageByWorkspace)
 
   const rangeTabs: { key: AppUsageRange; label: string }[] = [
     { key: '7d', label: t('usage.range.last7') },
@@ -119,7 +212,10 @@ function AppUsageTab() {
           <span className="usage-view__refresh-time">{t('usage.app.source')}</span>
           <button
             className="usage-view__icon-btn"
-            onClick={() => loadAppUsage()}
+            onClick={() => {
+              loadAppUsage()
+              loadUsageByWorkspace()
+            }}
             title={t('usage.quota.refresh')}
           >
             <span className="codicon codicon-refresh" />
@@ -186,25 +282,29 @@ function AppUsageTab() {
                 ])}
               />
             </section>
-
-            {tools.length > 0 && (
-              <section className="usage-view__chart-section">
-                <div className="usage-view__chart-head">
-                  <span className="usage-view__chart-title">{t('usage.app.tool.title')}</span>
-                </div>
-                <UsageTable
-                  headers={[t('usage.app.tool.colName'), t('usage.app.tool.colCalls'), t('usage.app.tool.colErrRate')]}
-                  rows={tools.map((x) => [
-                    x.toolName ?? '-',
-                    String(x.callCount ?? 0),
-                    x.errorRate != null ? `${(x.errorRate * 100).toFixed(1)}%` : '-',
-                  ])}
-                />
-              </section>
-            )}
           </>
         ) : (
           !appUsageError && <div className="usage-view__loading">{t('usage.quota.loading')}</div>
+        )}
+
+        {/* 按工作区（2026-11-25 用户定序：模型明细之后、工具调用之前）。读库独立于
+            appUsage——应用用量失败/加载中不吞本区块，故不并入上方条件渲染 */}
+        <WorkspaceUsageSection />
+
+        {appUsage?.tools && tools.length > 0 && (
+          <section className="usage-view__chart-section">
+            <div className="usage-view__chart-head">
+              <span className="usage-view__chart-title">{t('usage.app.tool.title')}</span>
+            </div>
+            <UsageTable
+              headers={[t('usage.app.tool.colName'), t('usage.app.tool.colCalls'), t('usage.app.tool.colErrRate')]}
+              rows={tools.map((x) => [
+                x.toolName ?? '-',
+                String(x.callCount ?? 0),
+                x.errorRate != null ? `${(x.errorRate * 100).toFixed(1)}%` : '-',
+              ])}
+            />
+          </section>
         )}
       </section>
     </>
@@ -425,12 +525,14 @@ function PlanUsageTab() {
 export function UsageView() {
   const { t } = useTranslation()
   const loadAppUsage = useStore((s) => s.loadAppUsage)
+  const loadUsageByWorkspace = useStore((s) => s.loadUsageByWorkspace)
   const [tab, setTab] = useState<'app' | 'plan'>('app')
 
-  // 应用用量随挂载预拉（tab 切换回来即有数据）
+  // 应用用量与按工作区聚合随挂载预拉（tab 切换回来即有数据）
   useEffect(() => {
     loadAppUsage()
-  }, [loadAppUsage])
+    loadUsageByWorkspace()
+  }, [loadAppUsage, loadUsageByWorkspace])
 
   const mainTabs: { key: 'app' | 'plan'; label: string }[] = [
     { key: 'app', label: t('usage.app.tab') },

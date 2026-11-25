@@ -213,6 +213,16 @@
       "onHint": "点击关闭提问自动继续",
       "offHint": "点击开启提问自动继续"
     },
+    "autoCompactTitle": "上下文压缩",
+    "autoCompact": {
+      "title": "达到阈值自动压缩",
+      "desc": "回合结束时上下文占比达到阈值，先压缩再继续",
+      "hint": "官方自动压缩要接近窗口上限才触发，这里按你设的阈值提前压",
+      "enabledHint": "压缩期间会话暂不可用；只在回合结束触发，压后仍高于阈值不会反复压缩",
+      "onHint": "点击关闭自动压缩",
+      "offHint": "点击开启自动压缩",
+      "thresholdLabel": "阈值（窗口占比 %）"
+    },
     "enhanceTitle": "提示词润色",
     "enhanceEnabled": {
       "title": "润色按钮（✨）",

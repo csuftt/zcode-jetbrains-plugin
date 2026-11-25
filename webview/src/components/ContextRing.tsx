@@ -18,6 +18,7 @@ import { createPortal } from 'react-dom'
 import { useTranslation } from 'react-i18next'
 import { useStore, isBigmodelProvider, isQuotaInFlight } from '@/store/useStore'
 import { fmtTokens, limitTitle, fmtResetTimeCompact, fmtTime } from '@/utils/format'
+import { readAutoCompactConfig } from '@/utils/autoCompactConfig'
 import { quotaWindowRows, remainingPercent, formatRemainPct, WINDOW_LABEL_I18N } from '@/utils/quotaWindows'
 import type { QuotaWindowKey } from '@/utils/quotaWindows'
 import { lastTpsRound, weightedAvgTps } from '@/utils/tps'
@@ -132,6 +133,10 @@ export function ContextRing() {
   // 单行而非独立区块：弹窗纵向已很长，独立区块（标题+3行+明细）真机反馈过长
   const hasTps = tpsLast != null || tpsAvg != null
 
+  // 上下文阈值自动压缩（utils/autoCompactConfig）：开启时在「已用」行尾弱化带出阈值
+  // （用户 2026-11-25 反馈），未开启/无数据不显示；调用时取值，设置页改完下次渲染即生效
+  const autoCompact = readAutoCompactConfig()
+
   const onEnter = () => {
     setHovered(true)
     // 生成速度懒加载：每次 hover 拉一次（单请求 RPC，官方客户端常态 1s 轮询，
@@ -208,6 +213,12 @@ export function ContextRing() {
                 <span>{t('usage.context.used')}</span>
                 <span className="ctx-popover__num">
                   {hasData ? `${fmtTokens(ctx!.used)} / ${fmtTokens(ctx!.size)} (${percentage.toFixed(1)}%)` : t('usage.context.waitingData')}
+                  {hasData && autoCompact.enabled && (
+                    <span className="ctx-popover__num-suffix">
+                      {' · '}
+                      {t('usage.context.compactThreshold', { percent: autoCompact.thresholdPercent })}
+                    </span>
+                  )}
                 </span>
               </div>
             </div>

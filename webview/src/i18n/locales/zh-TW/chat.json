@@ -131,7 +131,11 @@
     "compressing": "正在壓縮上下文…（AI 正在總結之前的對話，期間無輸出）",
     "title": "上下文已壓縮",
     "messagesSummarized": "{{count}} 則訊息已摘要",
-    "viewSummary": "檢視壓縮摘要"
+    "viewSummary": "檢視壓縮摘要",
+    "autoStarted": "上下文已用 {{percent}}%，達到自動壓縮閾值，正在壓縮…",
+    "autoFailed": "自動壓縮失敗：{{reason}}",
+    "autoNotStarted": "自動壓縮未能啟動，已恢復為可繼續對話",
+    "autoStillAbove": "壓縮後上下文仍佔 {{percent}}%，達到自動壓縮閾值；該會話暫不再自動壓縮，建議調高閾值"
   },
   "timeline": {
     "modelChanged": "模型已切換",

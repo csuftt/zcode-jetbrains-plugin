@@ -77,6 +77,9 @@ class ZCodeProtocolClient private constructor(
      *  路径跟随 dataBaseDir（桌面端在重定向根维护任务索引），新增见 [Credentials.taskIndexPath] */
     val taskIndex = TaskIndexStore(nodePath, Credentials.taskIndexPath())
 
+    /** 按工作区聚合用量（只读 cli 库；官方 usage/stats 无工作区维度）*/
+    val usageByWorkspace = UsageByWorkspaceStore(nodePath, cliDbPath)
+
     /**
      * 归档/软删会话排除集合（tasks-index 与 ZCode 客户端同源，task_id=会话 id）。
      * IDE 历史列表与手机远程各列表出口共用：session/list 只认 db.sqlite 的旧
@@ -3728,6 +3731,36 @@ class ZCodeProtocolClient private constructor(
             put("clientId", "zcode-idea-plugin")
             put("sessionId", sessionId)
             put("type", "stop")
+            put("payload", buildJsonObject { })
+            put("issuedAt", System.currentTimeMillis())
+            put("connectionId", "zcode-idea-plugin")
+            put("clientMode", "desktop-continuous")
+        }
+        val r = request("v4/command", params, timeoutMs)
+        requireOk(r)
+        return r["result"]?.jsonObject ?: JsonObject(emptyMap())
+    }
+
+    /**
+     * v4/command {type:"compact"} — 手动上下文压缩的 v4 一等命令（输入型维护命令，
+     * 官方客户端同款）。上下文阈值自动压缩在回合结束处调用。
+     *
+     * 协议事实（diag-auto-compact-v4-command 探针，2026-11-25）：
+     * - 裸命令即可（无需 v4/conversation/subscribe，对齐 stopForegroundViaV4）；空闲时
+     *   与 turn.completed 后数毫秒（服务端锁清算窗口内）发出都立即起独立的压缩回合：
+     *   legacy 流收 turn.started → turn.completed，session/read runtime.activeTurnKind
+     *   报 "compact"；
+     * - 拒绝走正常应答而非 JSON-RPC error：status:"failed" + reasonCode
+     *   （compactOperationLock=已在压缩或已排队；另有 restoreWarning、模型不可用）。
+     *
+     * @return 应答 result：status=accepted 表示已受理；其余 status 由调用方按失败处理
+     */
+    fun compactViaV4(sessionId: String, timeoutMs: Long = 8000): JsonObject {
+        val params = buildJsonObject {
+            put("commandId", "compact-${java.util.UUID.randomUUID()}")
+            put("clientId", "zcode-idea-plugin")
+            put("sessionId", sessionId)
+            put("type", "compact")
             put("payload", buildJsonObject { })
             put("issuedAt", System.currentTimeMillis())
             put("connectionId", "zcode-idea-plugin")

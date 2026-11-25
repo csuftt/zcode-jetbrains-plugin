@@ -632,6 +632,8 @@ export type JavaRequest =  | { op: 'askUserPendingState' }
   | { op: 'steerMessage'; sessionId: string; text: string; commandId: string }
   /** 撤回引导中/服务端队列中的条目（v4 deleteQueueItem）：引导 chip ✕ 触发 */
   | { op: 'cancelSteer'; sessionId: string; queueItemId: string }
+  /** 上下文阈值自动压缩（v4/command compact）：回合结束善后处占比达阈值时发出；发出前已置压缩态 */
+  | { op: 'compactContext'; sessionId: string }
   /** 促发服务端队列条目立即执行（v4 sendQueuedNow，缺陷FD）：发送被服务端繁忙窗口
    *  静默降级进队列后的捞回；失败回退分类见应答 promoteQueuedInput */
   | { op: 'promoteQueuedInput'; sessionId: string; queueItemId: string }
@@ -673,6 +675,8 @@ export type JavaRequest =  | { op: 'askUserPendingState' }
   /** 额度历史采样（用量页「额度趋势」；days 缺省 7，服务端夹在 1..60）*/
   | { op: 'getQuotaHistory'; days?: number }
   | { op: 'getAppUsage'; range: AppUsageRange }
+  /** 按工作区聚合用量（只读本地用量库；口径同 getAppUsage，跟随同一个时间范围）*/
+  | { op: 'getUsageByWorkspace'; range: AppUsageRange }
   | { op: 'getModelUsage'; startTime: string; endTime: string }
   | { op: 'getToolUsage'; startTime: string; endTime: string }
   /** 打开文件；findText 可选——在编辑器 Find 栏填充该关键词并高亮全部命中 */
@@ -1480,6 +1484,9 @@ export type JavaResponse =
   | { op: 'steerMessage'; sessionId: string; accepted?: boolean; delivery?: string; queueItemId?: string; error?: string }
   /** cancelSteer 应答：removed=true 已撤销（清 chip + 队列条目回插）；false=已注入落位（queue.itemMissing），提示不可撤 */
   | { op: 'cancelSteer'; sessionId: string; queueItemId: string; removed: boolean; error?: string }
+  /** compactContext 应答：accepted=true 压缩回合已起（UI 由 turn.started/turn.completed 驱动）；
+   *  false=受理失败（清压缩态 + 队列照常发出 + 错误条） */
+  | { op: 'contextCompact'; sessionId: string; accepted: boolean; error?: string }
   /** promoteQueuedInput 应答（缺陷FD 兜底）：发送被服务端静默降级进队列后的促发结果。
    *  ok=true 已促发执行；ok=false 时 removed=true 条目已取消（前端回插本地队列重发）/
    *  removed=false 条目已不存在（已落位或他方促发中，前端不重发）/ 缺省=促发与删除都失败 */
@@ -1642,6 +1649,8 @@ export type JavaResponse =
   /** 额度历史采样（op=getQuotaHistory 的响应，ts 升序）*/
   | { op: 'quotaHistory'; data?: QuotaHistorySample[]; error?: string }
   | { op: 'appUsage'; data?: AppUsageData | null; error?: string }
+  /** getUsageByWorkspace 应答：error=库结构不符/读取失败（只在区块内提示，不影响应用用量）*/
+  | { op: 'usageByWorkspace'; data?: UsageByWorkspaceData | null; error?: string }
   | { op: 'modelUsage'; data?: ModelUsageData | null; error?: string; providerId?: string; providerName?: string; providerKeyMasked?: string }
   | { op: 'toolUsage'; data?: ToolUsageData | null; error?: string; providerId?: string; providerName?: string; providerKeyMasked?: string }
   | { op: 'fileOpened' }
@@ -2103,6 +2112,26 @@ export interface AppUsageData {
   models?: AppModelUsage[]
   tools?: AppToolUsage[]
   dailyModelUsage?: { date?: string; models?: { modelId?: string; totalTokens?: number }[] }[]
+}
+
+/** 一个工作区（目录）在时间窗内的用量（按工作区聚合）*/
+export interface WorkspaceUsageRow {
+  /** 目录原始写法（同一目录的斜杠/大小写变体已合并，这里取请求最多的那种）*/
+  path: string
+  requests: number
+  sessions: number
+  totalTokens: number
+  inputTokens: number
+  outputTokens: number
+  cacheReadTokens: number
+}
+
+/** 按工作区聚合（只读本地用量库；totalTokens 为窗口内全部请求，各工作区之和与之相等）*/
+export interface UsageByWorkspaceData {
+  range: AppUsageRange
+  totalTokens: number
+  requests: number
+  workspaces: WorkspaceUsageRow[]
 }
 
 /** worktree 会话元数据（0.4.6，spec #52）：Java 列表合并/创建响应注入，chip 与打开锚定用 */

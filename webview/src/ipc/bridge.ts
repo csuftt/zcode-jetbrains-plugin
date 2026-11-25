@@ -1312,6 +1312,25 @@ function mockResponse(req: JavaRequest): JavaResponse | null {
         },
       }
     }
+    case 'getUsageByWorkspace': {
+      // mock：按工作区聚合（dev 模式验表格、占比条、长路径省略与限高滚动）
+      const workspaces = [
+        { path: 'G:\\AI-Agent\\ZcodeRemote\\zcode-idea-plugin', requests: 1420, sessions: 96, totalTokens: 2_100_000, inputTokens: 1_980_000, outputTokens: 120_000, cacheReadTokens: 1_920_000 },
+        { path: 'E:\\1-软件项目\\23-新平台部署', requests: 640, sessions: 38, totalTokens: 520_000, inputTokens: 498_000, outputTokens: 22_000, cacheReadTokens: 470_000 },
+        { path: 'G:\\AI-Agent\\suiteng-ai-agent', requests: 210, sessions: 12, totalTokens: 180_000, inputTokens: 172_000, outputTokens: 8_000, cacheReadTokens: 160_000 },
+        { path: 'C:\\Users\\Administrator\\IdeaProjects\\untitled3', requests: 60, sessions: 4, totalTokens: 8_400, inputTokens: 8_000, outputTokens: 400, cacheReadTokens: 600 },
+        { path: 'C:\\Users\\Administrator\\AppData\\Local\\Temp\\zcode-gui-enhance-with-a-very-long-directory-name-to-check-ellipsis', requests: 3, sessions: 1, totalTokens: 240, inputTokens: 200, outputTokens: 40, cacheReadTokens: 0 },
+      ]
+      return {
+        op: 'usageByWorkspace',
+        data: {
+          range: req.range,
+          totalTokens: workspaces.reduce((n, w) => n + w.totalTokens, 0),
+          requests: workspaces.reduce((n, w) => n + w.requests, 0),
+          workspaces,
+        },
+      }
+    }
     case 'getModelUsage': {
       // mock：模型用量曲线（2 模型 × 8 时间点，末点为当前时刻）。
       // 时间轴动态：额度趋势的「每 1% ≈ Token」需要与额度采样日期重叠，
@@ -2010,6 +2029,17 @@ flowchart LR
         )
       }
       return { op: 'messages', sessionId: req.sessionId, messages: mockMessages }
+    }
+    case 'compactContext': {
+      // mock：受理后起一个压缩回合、1.5s 结束（dev 模式可验压缩指示与压后回检；用量仍是
+      // getUsage 的 mock 值，阈值设得比它低时会走到"压后仍达阈值"提示）
+      const turnId = `turn_compact_${Date.now()}`
+      const emit = (type: string) => streamListeners.forEach((fn) => fn(req.sessionId, {
+        type, seq: 0, sessionId: req.sessionId, turnId, timestamp: Date.now(), payload: {},
+      } as unknown as StreamEvent))
+      setTimeout(() => emit('turn.started'), 200)
+      setTimeout(() => emit('turn.completed'), 1500)
+      return { op: 'contextCompact', sessionId: req.sessionId, accepted: true }
     }
     case 'send':
       return { op: 'sendAccepted', sessionId: req.sessionId, accepted: 'true' }

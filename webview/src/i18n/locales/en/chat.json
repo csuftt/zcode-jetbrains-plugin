@@ -141,7 +141,11 @@
     "compressing": "Compacting context… (AI is summarizing earlier conversation, no output meanwhile)",
     "title": "Context compacted",
     "messagesSummarized": "{{count}} messages summarized",
-    "viewSummary": "View compaction summary"
+    "viewSummary": "View compaction summary",
+    "autoStarted": "Context usage reached {{percent}}%, the auto-compact threshold — compacting…",
+    "autoFailed": "Auto-compact failed: {{reason}}",
+    "autoNotStarted": "Auto-compact did not start; the session is ready again",
+    "autoStillAbove": "Context is still {{percent}}% after compaction, at the auto-compact threshold; auto-compact is on hold for this session — raise the threshold"
   },
   "timeline": {
     "modelChanged": "Model switched",

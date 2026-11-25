@@ -50,6 +50,13 @@
       "colCalls": "요청 수",
       "colShare": "비중"
     },
+    "workspace": {
+      "title": "워크스페이스별",
+      "source": "세션 디렉터리 기준 집계",
+      "colName": "워크스페이스",
+      "empty": "선택한 범위의 사용 기록이 없습니다",
+      "badResponse": "읽기 실패 (빈 응답)"
+    },
     "tool": {
       "title": "도구 호출",
       "colName": "도구",
@@ -84,6 +91,7 @@
     "titleUsage": "컨텍스트 사용량",
     "used": "사용됨",
     "waitingData": "세션 데이터 대기 중…",
+    "compactThreshold": "자동 압축 임계값 {{percent}}%",
     "titleBreakdown": "컨텍스트 구성",
     "noBreakdown": "구성 상세 없음(대화 후 표시됨)",
     "hitRate": "캐시 적중률",

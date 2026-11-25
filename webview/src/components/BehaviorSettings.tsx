@@ -1,7 +1,7 @@
 /**
  * 基础设置「行为」子页签（BasicSettingsView 第三个子页签）
  *
- * 段落顺序按使用流程分组：对话内（折叠/提问等待）→ 输入框（润色/文件上下文）
+ * 段落顺序按使用流程分组：对话内（折叠/提问等待/上下文压缩）→ 输入框（润色/文件上下文）
  * → 会话（新建）→ 会话外（通知）→ 收尾（提交信息）。
  *
  * 完成轮自动折叠（默认开启，utils/turnCollapseConfig.ts）：完成的对话轮默认
@@ -12,6 +12,11 @@
  * 不同源的插件自有配置——开启后 Agent 提问 5 分钟未回答自动继续；关闭（默认）
  * 则当前和后续提问一直等待回答（弹窗无倒计时不自动关闭）。persist kv 通道存储，
  * Kotlin 侧（ZCodeAskUserConfig）即时读取，无消息往返。
+ *
+ * 上下文阈值自动压缩（默认关闭，utils/autoCompactConfig.ts）：回合结束时上下文占比
+ * 达到阈值（当前模型窗口的百分比）就自动压缩一次，先压缩再处理排队消息。官方运行时
+ * 的自动压缩阈值写死且无配置入口（1M 窗口约 95 万才触发），这里是插件侧的补充
+ * 触发；读取方 = store 回合结束善后处（调用时取值），无消息往返。
  *
  * 轻任务模型（独立设置卡片，utils/enhanceConfig.ts 的 enhanceModel 字段）：润色、
  * AI 提交信息、会话标题重生成三个 generateText 轻任务统一的模型配置（Kotlin 侧
@@ -50,6 +55,12 @@ import { readNotifyConfig, writeNotifyConfig } from '@/utils/notifyConfig'
 import { readEnhanceConfig, writeEnhanceConfig, type EnhanceModel } from '@/utils/enhanceConfig'
 import { readTurnCollapseConfig, writeTurnCollapseConfig, type TurnCollapseConfig } from '@/utils/turnCollapseConfig'
 import { readAskUserAutoConfig, writeAskUserAutoConfig } from '@/utils/askUserConfig'
+import {
+  AUTO_COMPACT_PERCENT_MAX,
+  AUTO_COMPACT_PERCENT_MIN,
+  readAutoCompactConfig,
+  writeAutoCompactConfig,
+} from '@/utils/autoCompactConfig'
 import { readCommitPromptConfig, writeCommitPromptConfig } from '@/utils/commitPromptConfig'
 import { readCurrentFileConfig, writeCurrentFileConfig } from '@/utils/currentFileConfig'
 import { readNewSessionConfig, writeNewSessionConfig } from '@/utils/newSessionConfig'
@@ -66,6 +77,10 @@ export function BehaviorSettings() {
   const [modelOpen, setModelOpen] = useState(false)
   // 提问自动继续（插件自有 persist kv 配置，默认关=一直等待回答）
   const [askUserAuto, setAskUserAuto] = useState(readAskUserAutoConfig)
+  // 上下文阈值自动压缩（persist kv 配置，默认关；读取方 = store 回合结束善后处）
+  const [autoCompact, setAutoCompact] = useState(readAutoCompactConfig)
+  // 阈值输入框本地态：允许编辑中间态（空串），合法整数才落配置，失焦回显
+  const [autoCompactInput, setAutoCompactInput] = useState(() => String(readAutoCompactConfig().thresholdPercent))
   // 文件上下文新会话自动点亮（persist kv 配置，默认关；读取方 = store.resetToNewSession）
   const [currentFileAuto, setCurrentFileAuto] = useState(readCurrentFileConfig)
   // 新会话按钮免确认直接覆盖（persist kv 配置，默认关；读取方 = App.tsx handleNewSession）
@@ -86,6 +101,12 @@ export function BehaviorSettings() {
     const next = { ...askUserAuto, ...patch }
     setAskUserAuto(next)
     writeAskUserAutoConfig(next)
+  }
+
+  const updateAutoCompact = (patch: Partial<typeof autoCompact>) => {
+    const next = { ...autoCompact, ...patch }
+    setAutoCompact(next)
+    writeAutoCompactConfig(next)
   }
 
   const updateCurrentFileAuto = (patch: Partial<typeof currentFileAuto>) => {
@@ -176,6 +197,48 @@ export function BehaviorSettings() {
         <small className="basic-settings__hint">
           <span className="codicon codicon-info" />
           <span>{t('settings.behavior.askUserAuto.hint')}</span>
+        </small>
+      </section>
+      <section className="basic-settings__section">
+        <div className="basic-settings__field-header">
+          <span className="basic-settings__field-label">{t('settings.behavior.autoCompactTitle')}</span>
+        </div>
+        <SettingToggle
+          icon="codicon-fold-down"
+          title={t('settings.behavior.autoCompact.title')}
+          desc={t('settings.behavior.autoCompact.desc')}
+          on={autoCompact.enabled}
+          onToggle={() => updateAutoCompact({ enabled: !autoCompact.enabled })}
+          onHint={t('settings.behavior.autoCompact.onHint')}
+          offHint={t('settings.behavior.autoCompact.offHint')}
+        />
+        {autoCompact.enabled && (
+          <div className="basic-settings__path-row">
+            <span className="basic-settings__field-label">
+              {t('settings.behavior.autoCompact.thresholdLabel')}
+            </span>
+            <input
+              type="number"
+              className="basic-settings__path-input"
+              min={AUTO_COMPACT_PERCENT_MIN}
+              max={AUTO_COMPACT_PERCENT_MAX}
+              value={autoCompactInput}
+              onChange={(e) => {
+                setAutoCompactInput(e.target.value)
+                const v = Number(e.target.value)
+                if (e.target.value !== '' && Number.isInteger(v) && v >= AUTO_COMPACT_PERCENT_MIN) {
+                  updateAutoCompact({ thresholdPercent: Math.min(v, AUTO_COMPACT_PERCENT_MAX) })
+                }
+              }}
+              onBlur={() => setAutoCompactInput(String(autoCompact.thresholdPercent))}
+            />
+          </div>
+        )}
+        <small className="basic-settings__hint">
+          <span className="codicon codicon-info" />
+          <span>
+            {t(autoCompact.enabled ? 'settings.behavior.autoCompact.enabledHint' : 'settings.behavior.autoCompact.hint')}
+          </span>
         </small>
       </section>
       <section className="basic-settings__section">

@@ -10,6 +10,7 @@
  *   3. 取消 → 不发送
  *   4. 无上下文数据（新会话未对话）→ 双击不响应
  *   5. hover popover 含「双击圆环可压缩上下文」常驻提示行
+ *   6. 自动压缩开启时「已用」行尾带阈值后缀（未开启/无数据不显示）
  */
 // @vitest-environment jsdom
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
@@ -26,8 +27,21 @@ import { ContextRing } from '@/components/ContextRing'
 const realSendMessage = useStore.getState().sendMessage
 const sendSpy = vi.fn()
 
+// autoCompactConfig 走 persist kv（window.localStorage）：jsdom 29 是空壳，Map 桩替换
+const storage = new Map<string, string>()
+const lsMock = {
+  getItem: (k: string) => storage.get(k) ?? null,
+  setItem: (k: string, v: string) => { storage.set(k, v) },
+  removeItem: (k: string) => { storage.delete(k) },
+  key: (i: number) => Array.from(storage.keys())[i] ?? null,
+  get length() { return storage.size },
+  clear: () => storage.clear(),
+}
+Object.defineProperty(window, 'localStorage', { configurable: true, value: lsMock })
+
 beforeEach(() => {
   sendSpy.mockClear()
+  storage.clear()
   useStore.setState({ sendMessage: sendSpy as typeof realSendMessage })
 })
 
@@ -77,5 +91,33 @@ describe('上下文圆环双击压缩', () => {
     render(<ContextRing />)
     fireEvent.mouseEnter(ring())
     expect(screen.getByText('双击圆环可压缩上下文')).toBeTruthy()
+  })
+})
+
+describe('已用行尾的自动压缩阈值后缀', () => {
+  const suffix = () => document.querySelector('.ctx-popover__num-suffix')?.textContent ?? null
+
+  it('开启时显示阈值（默认 60%）', () => {
+    storage.set('zcode.autoCompact.config', JSON.stringify({ enabled: true, thresholdPercent: 60 }))
+    useStore.setState({ contextUsage: { used: 50000, size: 190000, hitRate: 0.8 } })
+    render(<ContextRing />)
+    fireEvent.mouseEnter(ring())
+    expect(suffix()).toContain('压缩阈值 60%')
+  })
+
+  it('未开启不显示', () => {
+    useStore.setState({ contextUsage: { used: 50000, size: 190000, hitRate: 0.8 } })
+    render(<ContextRing />)
+    fireEvent.mouseEnter(ring())
+    expect(suffix()).toBeNull()
+  })
+
+  it('无数据不显示（等待会话数据时不带后缀）', () => {
+    storage.set('zcode.autoCompact.config', JSON.stringify({ enabled: true, thresholdPercent: 60 }))
+    useStore.setState({ contextUsage: null })
+    render(<ContextRing />)
+    fireEvent.mouseEnter(ring())
+    expect(suffix()).toBeNull()
+    expect(screen.getByText('等待会话数据…')).toBeTruthy()
   })
 })
