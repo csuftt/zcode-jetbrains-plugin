@@ -22,6 +22,7 @@
     "dailyAvg": "1日平均の消費",
     "tokenPerPct": "1% あたり平均 Token",
     "tokenPerPctHint": "直近 {{days}} 日：{{tokens}} Token / {{pct}}%",
+    "tokenPerPctHintToday": "当日ベース：{{tokens}} Token / {{pct}}%",
     "tokenPerPctUnavailable": "Token 換算のサンプル不足（1% 以上の消費とサーバー側モデル使用量が必要）",
     "curveTitle": "{{name}}の使用率",
     "coveredDays": "{{days}} 日分をカバー",

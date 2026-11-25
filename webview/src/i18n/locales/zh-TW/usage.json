@@ -22,6 +22,7 @@
     "dailyAvg": "日均消耗",
     "tokenPerPct": "平均 1% ≈ Token",
     "tokenPerPctHint": "近 {{days}} 天口徑：{{tokens}} Token / {{pct}}%",
+    "tokenPerPctHintToday": "當日口徑：{{tokens}} Token / {{pct}}%",
     "tokenPerPctUnavailable": "Token 換算樣本不足（需至少 1% 消耗且有伺服器端模型用量資料）",
     "curveTitle": "{{name}}已用佔比",
     "coveredDays": "覆蓋 {{days}} 天",

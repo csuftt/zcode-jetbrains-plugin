@@ -22,6 +22,7 @@
     "dailyAvg": "일평균 소비",
     "tokenPerPct": "1%당 평균 Token",
     "tokenPerPctHint": "최근 {{days}}일: {{tokens}} Token / {{pct}}%",
+    "tokenPerPctHintToday": "당일 기준: {{tokens}} Token / {{pct}}%",
     "tokenPerPctUnavailable": "Token 환산 샘플이 부족합니다 (1% 이상 소비와 서버 모델 사용량 필요)",
     "curveTitle": "{{name}} 사용률",
     "coveredDays": "{{days}}일 커버",

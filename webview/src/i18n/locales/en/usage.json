@@ -22,6 +22,7 @@
     "dailyAvg": "Daily average",
     "tokenPerPct": "Avg. tokens per 1%",
     "tokenPerPctHint": "Last {{days}} days: {{tokens}} tokens / {{pct}}%",
+    "tokenPerPctHintToday": "Today's basis: {{tokens}} tokens / {{pct}}%",
     "tokenPerPctUnavailable": "Not enough samples for token conversion (needs ≥1% consumed with server-side model usage)",
     "curveTitle": "{{name}} used",
     "coveredDays": "{{days}} days covered",

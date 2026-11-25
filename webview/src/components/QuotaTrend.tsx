@@ -10,7 +10,10 @@
  *   3. 每日消耗柱状图（重置不计负、跨天空档按时间摊分，见 utils/quotaHistory）
  *   4. 空态/加载态兜底
  *
- * 区间切换（近 7 天 / 近 30 天）只影响本区块，与下方「用量明细」的日期范围独立。
+ * 区间切换（当日 / 近 7 天 / 近 30 天，2026-11-25 用户加当日档）只影响本区块，与下方
+ * 「用量明细」的日期范围独立。当日=本地今天零点起；days=1 时「日均消耗」与区间消耗
+ * 同值故隐藏，「每 1% ≈ Token」提示用当日口径文案。数据链路（Kotlin load(days) 滚动窗、
+ * dateRangeKeys/bucketForRange/dailyStats）对 1 天天然成立，无特判。
  */
 
 import { useEffect, useMemo, useState } from 'react'
@@ -42,7 +45,7 @@ function fmtAxisTime(ts: number): string {
   return `${localDateKey(ts)} ${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`
 }
 
-const RANGE_OPTIONS = [7, 30] as const
+const RANGE_OPTIONS = [1, 7, 30] as const
 
 export function QuotaTrend() {
   const { t } = useTranslation()
@@ -115,7 +118,7 @@ export function QuotaTrend() {
               className={cx('usage-view__range-tab', days === d && 'active')}
               onClick={() => setDays(d)}
             >
-              {d === 7 ? t('usage.range.last7') : t('usage.range.last30')}
+              {d === 1 ? t('usage.range.today') : d === 7 ? t('usage.range.last7') : t('usage.range.last30')}
             </button>
           ))}
         </div>
@@ -143,18 +146,23 @@ export function QuotaTrend() {
               <span className="usage-view__stat-label">{t('usage.trend.consumed')}</span>
               <span className="usage-view__stat-value">{summary.consumedPct.toFixed(1)}%</span>
             </div>
-            <div className="usage-view__stat">
-              <span className="usage-view__stat-label">{t('usage.trend.dailyAvg')}</span>
-              <span className="usage-view__stat-value">
-                {summary.avgDailyPct != null ? `${summary.avgDailyPct.toFixed(1)}%` : '—'}
-              </span>
-            </div>
+            {/* 当日档「日均」与区间消耗同值，隐藏（1 天的日均没有信息量） */}
+            {days !== 1 && (
+              <div className="usage-view__stat">
+                <span className="usage-view__stat-label">{t('usage.trend.dailyAvg')}</span>
+                <span className="usage-view__stat-value">
+                  {summary.avgDailyPct != null ? `${summary.avgDailyPct.toFixed(1)}%` : '—'}
+                </span>
+              </div>
+            )}
             {perPct && (
-              <div className="usage-view__stat" title={t('usage.trend.tokenPerPctHint', {
-                days: perPct.days,
-                tokens: fmtBig(perPct.tokens),
-                pct: perPct.pct.toFixed(1),
-              })}>
+              <div className="usage-view__stat" title={days === 1
+                ? t('usage.trend.tokenPerPctHintToday', { tokens: fmtBig(perPct.tokens), pct: perPct.pct.toFixed(1) })
+                : t('usage.trend.tokenPerPctHint', {
+                    days: perPct.days,
+                    tokens: fmtBig(perPct.tokens),
+                    pct: perPct.pct.toFixed(1),
+                  })}>
                 <span className="usage-view__stat-label">{t('usage.trend.tokenPerPct')}</span>
                 <span className="usage-view__stat-value">{fmtBig(perPct.tokensPerPct)}</span>
               </div>
