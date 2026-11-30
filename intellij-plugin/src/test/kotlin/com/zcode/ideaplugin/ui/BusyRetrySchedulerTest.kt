@@ -64,6 +64,26 @@ class BusyRetrySchedulerTest {
     }
 
     @Test
+    fun `自定义档位按传入节奏重试`() {
+        // 冷启动自愈（issue#57）用更长档位：三档全失败 = 共执行三次
+        val calls = AtomicInteger(0)
+        scheduler.schedule("k", listOf(20, 30, 40)) { calls.incrementAndGet(); false }
+        awaitIdle()
+        assertEquals(3, calls.get(), "自定义三档 = 共执行三次")
+        assertFalse(scheduler.isScheduled("k"))
+    }
+
+    @Test
+    fun `自定义档位成功即停且同 key 防重入`() {
+        val calls = AtomicInteger(0)
+        scheduler.schedule("k", listOf(20, 30)) { calls.incrementAndGet(); true }
+        scheduler.schedule("k") { calls.incrementAndGet(); true }
+        awaitIdle()
+        assertEquals(1, calls.get(), "在途期间默认档位的同 key schedule 被忽略")
+        assertFalse(scheduler.isScheduled("k"))
+    }
+
+    @Test
     fun `action 抛异常按失败继续重试`() {
         val calls = AtomicInteger(0)
         scheduler.schedule("k") {

@@ -377,13 +377,18 @@ class ZCodeToolWindowPanel(
         internal data class SettingsFallback(val retryBusy: Boolean, val coldBoot: Boolean)
 
         /**
-         * getSettings 冷会话自愈失败后的收尾决策（纯函数放 companion 供单测，
+         * getSettings/messages 冷会话自愈失败后的收尾决策（纯函数放 companion 供单测，
          * 2026-11-13 PyCharm 冷启动窗口案例：重启后服务端载入 775 条重会话约 100s，
-         * resume/read 接连超时，最终把外层 -32004 原样抛前端被误套「槽位满重启 IDE」）。
+         * resume/read 接连超时，最终把外层 -32004 原样抛前端被误套「槽位满重启 IDE」；
+         * issue#57：冷恢复耗时超过 resume 15s 超时（reporter 的 6951 条会话实测 19s），
+         * 自愈链里 resume 先超时（被 resumeSessionDeduped 吞掉不阻断），dedup 等待约
+         * 12s 后的重读撞还在载入中的会话再抛 -32004——此前该形态不排任何重试，
+         * 服务端 ready 后插件也不再补读，横幅挂着直到用户手动切走切回）。
          *
-         * @param retryBusy e2 是真超时（请求超时: session/read）——会话在服务端忙窗口
-         *   排队（冷启动载入中/回合恢复），应调度 settings busy-retry 待就绪补推，
-         *   而非只落一条 error 让用户干等（此前 e2 超时只 log 不重试，自愈链断头）
+         * @param retryBusy e2 是真超时（请求超时: session/read，忙窗口排队）或
+         *   -32004 形态且水位未满（载入未完成而非永久错误）——应调度重试待就绪补推，
+         *   而非只落一条 error 让用户干等；水位已满的 -32004 是真槽满（LRU 会把
+         *   刚 resume 的会话踢掉，缺陷BA），重试无意义不排
          * @param coldBoot 驻留账本水位未达上限——服务端不可能因占满拒绝会话，
          *   外层 -32004 必为冷启动/冷会话载入问题，下发 reason=coldBoot 让前端走
          *   「冷启动载入中」文案而非「槽位满重启 IDE」（刚重启完的用户重启无效）
@@ -392,11 +397,17 @@ class ZCodeToolWindowPanel(
             e2: Exception,
             activeCount: Int,
             highWater: Int = 16,
-        ): SettingsFallback = SettingsFallback(
-            retryBusy = e2 is com.zcode.ideaplugin.protocol.ZCodeProtocolException &&
-                e2.message?.startsWith("请求超时") == true,
-            coldBoot = activeCount < highWater,
-        )
+        ): SettingsFallback {
+            val coldBoot = activeCount < highWater
+            val busyQueued = e2 is com.zcode.ideaplugin.protocol.ZCodeProtocolException &&
+                e2.message?.startsWith("请求超时") == true
+            val sessionUnavailable =
+                com.zcode.ideaplugin.protocol.ZCodeProtocolException.isSessionUnavailableText(e2.message)
+            return SettingsFallback(
+                retryBusy = busyQueued || (coldBoot && sessionUnavailable),
+                coldBoot = coldBoot,
+            )
+        }
 
         /** 浏览器缩放基准（Chromium zoom level 1.0 = 原生 120%）：webview 观感按此档
          *  调校，原生 100% 在 HiDPI 下过小（真机 2026-10-08 反馈「120% 才正常，
@@ -7062,7 +7073,16 @@ if (!window.__ZCODE_LOG_HOOK__) {
                         e2,
                         project.zCodeService().residentLedger.activeCount(),
                     )
-                    if (fallback.retryBusy) scheduleSettingsBusyRetry(sessionId)
+                    if (fallback.retryBusy) {
+                        if (fallback.coldBoot) {
+                            // 冷启动载入窗口（issue#57）：此时 messages 链路同样没载入，
+                            // 就绪后 settings+messages 一次补推；大会话冷载分钟级，
+                            // 15s/30s 默认档两次全落窗口内即放弃
+                            scheduleColdBootRetry(sessionId, effectiveWorkspacePath(msg))
+                        } else {
+                            scheduleSettingsBusyRetry(sessionId)
+                        }
+                    }
                     if (fallback.coldBoot) {
                         return buildJsonObject {
                             put("op", "error")
@@ -7100,6 +7120,61 @@ if (!window.__ZCODE_LOG_HOOK__) {
             }
         }
     }
+
+    /**
+     * 冷启动载入自愈重试档位（issue#57）：服务端载入耗时超过前台超时的会话——reporter
+     * 的 6951 条会话冷恢复实测 19s（> resume 15s）；本机真实环境另有 IDE 启动拥堵
+     * 窗口约 100s 的形态（缺陷HN，与消息量无关）。缺陷AB 的 15s/30s 两档最晚 ~45s
+     * 耗尽、盖不住后者。五档末次 ~405s；耗尽后用户仍可切走切回手动触发。
+     */
+    private val coldBootRetryDelaysMs = listOf(15_000L, 30_000L, 60_000L, 120_000L, 180_000L)
+
+    /**
+     * 冷启动补拉的单请求超时：后台重试不受前台 read 10s / messages 15s 预算约束——
+     * 慢机器上大会话恢复后的快照仍要 7.8~10.8s（issue#57 reporter 日志），贴着超时边
+     * 会让补拉反复失败。首次 messages/getSettings 仍用前台超时。
+     */
+    private val coldBootRetryTimeoutMs = 60_000L
+
+    /**
+     * 冷启动载入自愈（issue#57）：大会话首拉时服务端还在载入，settings/messages
+     * 两链路全撞 -32004/超时；会话就绪后一次补推 settings + messages 并清横幅
+     * （busyRetryRecovered），用户无需手动切走切回。key 与 settings 忙窗口重试
+     * 分开——会话真正就绪的判据是 messages 读回，settings 忙窗口重试（会话已激活）
+     * 只补思考级别不动历史。
+     */
+    private fun scheduleColdBootRetry(sessionId: String, workspacePath: String) {
+        busyRetry.schedule("coldboot:$sessionId", coldBootRetryDelaysMs) {
+            try {
+                val client = project.zCodeService().getClient()
+                sendToJs(settingsResponse(sessionId, client.readSettings(sessionId, coldBootRetryTimeoutMs)))
+                sendToJs(buildJsonObject {
+                    put("op", "messages")
+                    put("sessionId", sessionId)
+                    put("messages", resumeAndReadMessages(sessionId, workspacePath, coldBootRetryTimeoutMs))
+                    val (goalTarget, goalStats) = readGoalFields(sessionId, coldBootRetryTimeoutMs)
+                    goalTarget?.let { put("goalTarget", it) }
+                    goalStats?.let { put("goalStats", it) }
+                })
+                sendToJs(buildJsonObject { put("op", "busyRetryRecovered") })
+                log.info("cold-boot retry: $sessionId recovered, settings+messages pushed")
+                true
+            } catch (e: Exception) {
+                log.info("cold-boot retry: $sessionId still loading: ${e.message}")
+                false
+            }
+        }
+    }
+
+    /** 目标模式状态随首拉恢复的读取（op=messages 应答与冷启动补推共用，fail-soft）*/
+    private fun readGoalFields(sessionId: String, timeoutMs: Long = 10_000L): Pair<JsonElement?, JsonElement?> =
+        try {
+            val goalState = project.zCodeService().getClient().readGoalState(sessionId, timeoutMs)
+            goalState["target"] to goalState["goalStats"]
+        } catch (e: Exception) {
+            log.debug("goal state read skipped: ${e.message}")
+            null to null
+        }
 
     /** op=setThoughtLevel — 会话级切换思考级别（session/setThoughtLevel）*/
     private fun handleSetThoughtLevel(msg: JsonObject): JsonObject {
@@ -7824,7 +7899,28 @@ if (!window.__ZCODE_LOG_HOOK__) {
         lastSessionWorkspace = worktreeRegistry.resolveSourceWorkspace(workspacePath) ?: workspacePath
         refreshTabColorIcon() // 跨目录切会话 → 色块跟随归属目录
 
-        val messages = resumeAndReadMessages(sessionId, workspacePath)
+        val messages = try {
+            resumeAndReadMessages(sessionId, workspacePath)
+        } catch (e: Exception) {
+            // 冷启动载入窗口（issue#57）：大会话首拉撞服务端冷载（-32004/超时），
+            // 调度自愈就绪后自动补拉 settings+messages；水位未满才归类冷启动，
+            // 真槽满/意外错误原样上抛走通用兜底（前端 -32004 正则套槽位指引）
+            val fallback = settingsFallbackAfterColdResume(
+                e,
+                project.zCodeService().residentLedger.activeCount(),
+            )
+            if (fallback.coldBoot && fallback.retryBusy) {
+                scheduleColdBootRetry(sessionId, workspacePath)
+                return buildJsonObject {
+                    put("op", "error")
+                    put("message", "读取消息失败: ${e.message}")
+                    put("reason", "coldBoot")
+                }
+            }
+            throw e
+        }
+        // 手动重开成功即撤销在途冷启动自愈（切走切回已恢复，避免就绪后重复补推）
+        busyRetry.cancel("coldboot:$sessionId")
         // 前端流式静默对账探测（看门狗只读快照判定回合是否已在服务端结束）：
         // 原样回传 reconcile 标记，前端区分"权威全量落地"与"对账只读"
         val reconcile = msg["reconcile"]?.jsonPrimitive?.booleanOrNull ?: false
@@ -7837,13 +7933,9 @@ if (!window.__ZCODE_LOG_HOOK__) {
         var goalTarget: JsonElement? = null
         var goalStats: JsonElement? = null
         if (!reconcile) {
-            try {
-                val goalState = project.zCodeService().getClient().readGoalState(sessionId)
-                goalTarget = goalState["target"]
-                goalStats = goalState["goalStats"]
-            } catch (e: Exception) {
-                log.debug("goal state read skipped: ${e.message}")
-            }
+            val (target, stats) = readGoalFields(sessionId)
+            goalTarget = target
+            goalStats = stats
         }
         log.info("messages returned ${messages.size} item(s)${if (reconcile) " (reconcile probe)" else ""}")
         return buildJsonObject {
@@ -7862,13 +7954,19 @@ if (!window.__ZCODE_LOG_HOOK__) {
      *
      * ⚠️ 关键：session/messages 要求会话是 active 的
      * 冷会话（其他进程创建的、或本进程没 resume 过的）会报 -32004 Session is not active
-     * 解法：先 resume（带原始 workspace），再读 messages
+     * 解法：先 resume（带原始 workspace），再读 messages。
+     * @param timeoutMs messages 读取超时，默认前台 15s；冷启动补拉传长超时
+     *  （[coldBootRetryTimeoutMs]，后台重试不受前台预算约束）
      */
-    private fun resumeAndReadMessages(sessionId: String, workspacePath: String): JsonArray {
+    private fun resumeAndReadMessages(
+        sessionId: String,
+        workspacePath: String,
+        timeoutMs: Long = 15_000,
+    ): JsonArray {
         val client = project.zCodeService().getClient()
         // 同会话短窗去重（subscribe 链路可能刚 resume 过，见 resumeSessionDeduped）
         resumeSessionDeduped(client, sessionId, workspacePath)
-        val messages = client.messages(sessionId)
+        val messages = client.messages(sessionId, timeoutMs)
         // 用户图片 part 读回适配：type:"file" + zcode-artifact:// uri → 内置 server
         // 的 /zcode-image/ URL（<img> 可加载）。fail-soft，见 ImageArtifactMapper。
         // 存在性检查含编辑附件临时目录回退（第三处对齐点）：编辑 ref 重发图的

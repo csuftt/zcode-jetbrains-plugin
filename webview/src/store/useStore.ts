@@ -1581,6 +1581,11 @@ interface StoreState {
   syntheticModelChanges: Record<string, ZCodeMessage[]>
   /** 信息条（区别于 lastError 的非错误提示：延迟切模型等），modelSet/modelSetFailed/切会话清除 */
   lastNotice: string | null
+  /** 冷启动载入提示（issue#57，reason=coldBoot）：非错误，走黄色信息条而非红色错误条
+   *  （2026-12-01 真机后用户反馈：红色=报错，太严重）。独立于 lastNotice——后者会被
+   *  modelSet/setModel 清掉，而打开会话的流程里就有一次下发记忆模型的 setModel。
+   *  就绪回执（busyRetryRecovered）/历史快照落地/切会话/手动关闭时清除 */
+  coldBootNotice: string | null
   /** createSession 级别补发被推迟暂存的级别（等 modelSet 落定后按新模型下发，防 -32603 竞态）*/
   pendingThoughtLevel: string | null
 
@@ -2145,6 +2150,8 @@ interface StoreState {
   /** 清除错误（错误栏关闭按钮）*/
   clearError: () => void
   clearNotice: () => void
+  /** 收起冷启动载入信息条（关闭按钮）*/
+  clearColdBootNotice: () => void
   /** 清除驻留水位提醒（toast 自动消失/手动关闭）*/
   clearResidentPoolNotice: () => void
   /** 设置页跳转意图（EnvBanner / AgentSelect / 模型管理 / 钩子横幅 / 同步没配远端共用），分区页消费后清除 */
@@ -2402,6 +2409,7 @@ export const useStore = create<StoreState>((set, get) => ({
   modelSwitchPrevModel: null,
   syntheticModelChanges: {},
   lastNotice: null,
+  coldBootNotice: null,
   pendingThoughtLevel: null,
   contextUsage: null,
   contextBreakdown: null,
@@ -2844,6 +2852,7 @@ export const useStore = create<StoreState>((set, get) => ({
       modelPendingSwitch: null, // 旧会话的延迟切换提示不带到新会话（补发 modelSet 有 sessionId 守卫）
       modelSwitchPrevModel: null,
       lastNotice: null,
+      coldBootNotice: null, // 旧会话的冷启动载入提示不带到新会话
       // 待命绑定（懒创建）随切会话作废：删当前会话回待命态时不得把旧绑定带进建会话
       // （Java 侧 handleSubscribe 同步清 pendingWorktree，两侧成对）
       worktreePending: null,
@@ -3329,6 +3338,7 @@ export const useStore = create<StoreState>((set, get) => ({
       pendingFirstMessage: null,
       pendingFirstAttachments: null,
       pendingFirstScheduledFireAt: null,
+      coldBootNotice: null, // 旧会话的冷启动载入提示不带到新会话
       ...sessionResetBase(),
       compacting: false,
       backgroundTasks: {},
@@ -4324,6 +4334,7 @@ export const useStore = create<StoreState>((set, get) => ({
   clearResidentPoolNotice: () => set({ residentPoolNotice: null }),
 
   clearNotice: () => set({ lastNotice: null }),
+  clearColdBootNotice: () => set({ coldBootNotice: null }),
 
   setPendingSettingsSection: (section) => set({ pendingSettingsSection: section }),
 
@@ -5852,6 +5863,9 @@ export function handleResponse(
         // 打开会话的首拉标志（selectSession 置位、下方快照落地复位）：P2 补发依据
         const firstFetch = get().loadingMessages
         applyMessagesSnapshot(msg, set, get)
+        // 冷启动载入提示（issue#57）：历史快照落地即收起——除就绪回执外，切走切回
+        // 重拉成功等正路径也要收，否则会一直挂着"载入中"
+        if (get().coldBootNotice) set({ coldBootNotice: null })
         // 编辑重放的正路径（仅 legacy 通道）：rewind turn 结束触发的重拉已落地
         // （applyRewindCuts 已截断），此刻 streaming=false，重发编辑文本开启新生成轮。
         // v4 通道的重发由服务端完成（editReplay 已在 turnEnded 清理），不能重发
@@ -6092,7 +6106,9 @@ export function handleResponse(
       // 走到这里说明自愈后仍失败，多半是启动恢复竞态残留而非槽位满——引导重开会话后重切
       // 冷启动载入窗口（reason=coldBoot，2026-11-13 PyCharm 案例）：刚重启后的 -32004/
       // 超时是服务端冷启动载入重会话（新进程槽位必然是空的，账本水位由 Java 侧判定），
-      // "重启 IDE 释放槽位"指引完全失效。结构化判据优先于一切 message 文本正则
+      // "重启 IDE 释放槽位"指引完全失效。结构化判据优先于一切 message 文本正则。
+      // 它不是错误：走黄色信息条 coldBootNotice（2026-12-01 真机后用户反馈红色太重），
+      // 不进红色错误条，也不顶掉已有的错误条
       const coldBoot = msg.reason === 'coldBoot'
       const modelSwitchInactive =
         /^Model switch failed:/.test(msg.message) && /-32004|Session is not active|Session not found/i.test(msg.message)
@@ -6115,7 +6131,7 @@ export function handleResponse(
         // 人话指引放句首、协议原文挪进括号（缺陷BA）：错误条空间有限，指引垫在
         // 句尾会被截断——用户先看到"怎么办"，原文只作存证
         lastError: coldBoot
-          ? `${i18n.t('app.coldBootHint')}（${msg.message}）`
+          ? get().lastError
           : modelSwitchInactive
           ? `${i18n.t('app.modelSwitchInactiveHint')}（${msg.message}）`
           : sessionLost
@@ -6127,6 +6143,10 @@ export function handleResponse(
                 : resumeBusy
                   ? `${i18n.t('app.resumeBusyHint')}（${msg.message}）`
                   : msg.message,
+        // 信息条不带协议原文（2026-12-01 真机后用户定稿）：它不是错误，括号里的"读取…失败 /
+        // -32004 / 请求超时"与"会自动恢复"自相矛盾，还多占一行；原文留在前面的控制台日志
+        // 与 Java 侧 idea.log 里
+        coldBootNotice: coldBoot ? i18n.t('app.coldBootHint') : get().coldBootNotice,
         // 环境前置检查失败（EnvCheckException/envSave 验证失败）：附带 envStatus 刷新提醒条
         ...(msg.envStatus ? { envStatus: msg.envStatus } : {}),
         envSaving: false,
@@ -6183,8 +6203,10 @@ export function handleResponse(
     case 'busyRetryRecovered': {
       // Java 忙窗口重试成功（缺陷AB）：顶栏还挂着忙窗口提示时清除（只清本类提示，
       // 其他错误不受影响；提示串里含 i18n key 的完整文案，按其子串识别）
+      // 冷启动载入自愈（issue#57）共用本回执：就绪补推 settings+messages 后收起信息条
       const hint = i18n.t('app.resumeBusyHint')
       if (get().lastError?.includes(hint)) set({ lastError: null })
+      if (get().coldBootNotice) set({ coldBootNotice: null })
       break
     }
 

@@ -65,6 +65,7 @@ export default function App() {
   const waitingSince = useStore((s) => s.waitingSince)
   const lastError = useStore((s) => s.lastError)
   const lastNotice = useStore((s) => s.lastNotice)
+  const coldBootNotice = useStore((s) => s.coldBootNotice)
   const compacting = useStore((s) => s.compacting)
   const askUser = useStore((s) => s.askUser)
   const exitPlanApproval = useStore((s) => s.exitPlanApproval)
@@ -99,6 +100,7 @@ export default function App() {
   const sendMessage = useStore((s) => s.sendMessage)
   const clearError = useStore((s) => s.clearError)
   const clearNotice = useStore((s) => s.clearNotice)
+  const clearColdBootNotice = useStore((s) => s.clearColdBootNotice)
   const renameSession = useStore((s) => s.renameSession)
   const titleRegeneratingSessionId = useStore((s) => s.titleRegeneratingSessionId)
   const sessionTitleRegenError = useStore((s) => s.sessionTitleRegenError)
@@ -504,6 +506,17 @@ export default function App() {
 
         {currentView === 'settings' && <SettingsView onBack={() => setCurrentView('chat')} />}
       </div>
+
+      {/* 冷启动载入提示（issue#57）："载入中、完成后自动恢复"不是错误，走黄色信息条
+          而非红色错误条；就绪回执/历史落地/切会话时收起。与 lastNotice 各占一条，互不顶替 */}
+      {coldBootNotice && (
+        <div className="app__notice-bar" data-testid="cold-boot-notice">
+          <span>⏳ {coldBootNotice}</span>
+          <button className="app__error-close" onClick={clearColdBootNotice} aria-label={t('app.errorCloseAria')}>
+            <span className="codicon codicon-close" />
+          </button>
+        </div>
+      )}
 
       {lastNotice && (
         <div className="app__notice-bar">

@@ -2187,6 +2187,17 @@ class ZCodeProtocolClient private constructor(
         generation == ProtocolGeneration.NEW &&
             (ProtocolGenerations.probeMcpServerKeys(zcodePath) ?: true)
 
+    /**
+     * session/read 瘦身参数 contentProfile=index 的 wire 门控（只取 runtime / goalStats 的读取用，
+     * 应答降到约 1/3，issue#57）。schema 是 strict 的——键不在的旧版 cjs 会 -32602 拒整条，
+     * 而 contextUsage 是流式期间的高频轮询，故与 [mcpServerKeysAllowed] 同款按 cjs 内容探测。
+     * 探不动（cjs 不可读）时保守不下发：不下发只是回到全量读取，下发被拒才是故障。
+     * 被拒后 [requestSessionRead] 裁键重发，并在进程内恒 false。
+     */
+    @Volatile
+    private var contentProfileAllowed: Boolean =
+        ProtocolGenerations.probeSessionReadContentProfile(zcodePath) ?: false
+
     private fun mcpServersJson(servers: List<McpServerSpec>): JsonArray = buildJsonArray {
         servers.forEach { s ->
             add(buildJsonObject {
@@ -2252,6 +2263,38 @@ class ZCodeProtocolClient private constructor(
             text.contains("Unrecognized keys", ignoreCase = true) &&
             text.contains("scope") &&
             text.contains("alwaysLoad")
+    }
+
+    /** 只取 runtime / goalStats 的 session/read 出参：cjs 实含才带 contentProfile=index */
+    private fun sessionReadParams(sessionId: String): JsonObject = buildJsonObject {
+        put("sessionId", sessionId)
+        if (contentProfileAllowed) put("contentProfile", "index")
+    }
+
+    /**
+     * 瘦身版 session/read：首发若被 strict schema 以 Unrecognized 点名 contentProfile 拒收
+     * （-32602，探测漏网/未来版本键改名），立即裁键重发一次并在进程内降级——
+     * 同 [callWithMcpKeysHeal] 的自愈口径。
+     */
+    private fun requestSessionRead(sessionId: String, timeoutMs: Long): JsonObject {
+        val first = requestWithRetry("session/read", sessionReadParams(sessionId), timeoutMs,
+            maxAttempts = 2, backoffMs = longArrayOf(500))
+        val err = first["error"]
+        if (err != null && contentProfileAllowed && isContentProfileRejection(err)) {
+            contentProfileAllowed = false
+            println("[ZCodeProtocolClient] session/read contentProfile rejected by current schema (-32602), retry without + downgrade for process lifetime")
+            return requestWithRetry("session/read", buildJsonObject { put("sessionId", sessionId) }, timeoutMs,
+                maxAttempts = 2, backoffMs = longArrayOf(500))
+        }
+        return first
+    }
+
+    /** strict schema 拒收判据（zod Unrecognized 文本 + -32602 + 点名 contentProfile） */
+    private fun isContentProfileRejection(error: JsonElement): Boolean {
+        val text = error.toString()
+        return text.contains("-32602") &&
+            text.contains("unrecognized", ignoreCase = true) &&
+            text.contains("contentProfile")
     }
 
     /**
@@ -4129,11 +4172,14 @@ class ZCodeProtocolClient private constructor(
      * session/read → 提取 runtime（含 contextUsage + 可能的 breakdown 构成明细）
      * 返回完整 runtime JsonObject，调用者按需提取 contextUsage / breakdown 子字段。
      * 需要会话处于 active 状态（subscribe/resume 后即可）。
+     *
+     * 流式期间高频轮询：带 contentProfile=index 瘦身（issue#57，应答降到约 1/3）。
+     * 不能用 messageLimit——runtime.contextUsage.cache 的命中率是从消息列表汇总的，
+     * 截断后会变成"最后一次请求的命中率"（2026-12-01 沙箱实测 hitRate 0.980→0.999）。
      */
     fun contextUsage(sessionId: String, timeoutMs: Long = 10000): JsonObject {
-        val params = buildJsonObject { put("sessionId", sessionId) }
         // 读类幂等，初始化并发拥堵易超时 → 走重试
-        val r = requestWithRetry("session/read", params, timeoutMs, maxAttempts = 2, backoffMs = longArrayOf(500))
+        val r = requestSessionRead(sessionId, timeoutMs)
         requireOk(r)
         val runtime = r["result"]?.jsonObject?.get("runtime")?.jsonObject
             ?: return JsonObject(emptyMap())
@@ -4150,9 +4196,16 @@ class ZCodeProtocolClient private constructor(
      * }
      * thoughtLevel.available 因模型而异（GLM-5.2=off/high/max，GLM-4.x/qwen=enabled/off），
      * 是级别选择器的权威数据源（不能硬编码）。
+     *
+     * messageLimit=1（issue#57）：不带时服务端把整条转录重建进应答（实测 2227 条 →
+     * 14.9MB，5000 条 → 80MB），慢机器上贴近 10s 读超时（reporter 的 6951 条会话
+     * 7.8~10.8s）；本方法只取 settings，带上后应答 5KB / 33KB，settings 逐字节一致。
      */
     fun readSettings(sessionId: String, timeoutMs: Long = 10000): JsonObject {
-        val params = buildJsonObject { put("sessionId", sessionId) }
+        val params = buildJsonObject {
+            put("sessionId", sessionId)
+            put("messageLimit", 1)
+        }
         // 读类幂等，初始化并发拥堵易超时 → 走重试
         val r = requestWithRetry("session/read", params, timeoutMs, maxAttempts = 2, backoffMs = longArrayOf(500))
         requireOk(r)
@@ -4172,10 +4225,12 @@ class ZCodeProtocolClient private constructor(
      * TUI 侧 schema 同款：objective/summaryTitle/status/tokensUsed/timeUsedSeconds/
      * tokenBudget）+ result.goalStats（统计 + iterationCount）。无目标时 target
      * 为 null/缺失。goalStats 无 objective/status——目标文本与状态只在此 target。
+     *
+     * 带 contentProfile=index 瘦身（issue#57）。不能用 messageLimit——goalStats.toolCallCount
+     * 是从消息里数出来的，截断后变 0（2026-12-01 沙箱实测 196→0）。
      */
     fun readGoalState(sessionId: String, timeoutMs: Long = 10000): JsonObject {
-        val params = buildJsonObject { put("sessionId", sessionId) }
-        val r = requestWithRetry("session/read", params, timeoutMs, maxAttempts = 2, backoffMs = longArrayOf(500))
+        val r = requestSessionRead(sessionId, timeoutMs)
         requireOk(r)
         val result = r["result"]?.jsonObject
         return buildJsonObject {

@@ -29,8 +29,13 @@ class BusyRetryScheduler(
     fun isScheduled(key: String): Boolean = key in keys
 
     fun schedule(key: String, action: () -> Boolean) {
+        schedule(key, delaysMs, action)
+    }
+
+    /** 自定义档位重载（冷启动载入自愈等窗口比缺陷AB 忙窗口更长的场景）*/
+    fun schedule(key: String, delays: List<Long>, action: () -> Boolean) {
         if (!keys.add(key)) return
-        scheduleNext(key, 0, action)
+        scheduleNext(key, 0, delays, action)
     }
 
     /** 主动释放 key（业务状态已由其他路径恢复、不再需要重试时用）*/
@@ -38,7 +43,7 @@ class BusyRetryScheduler(
         keys.remove(key)
     }
 
-    private fun scheduleNext(key: String, attempt: Int, action: () -> Boolean) {
+    private fun scheduleNext(key: String, attempt: Int, delaysMs: List<Long>, action: () -> Boolean) {
         if (attempt >= delaysMs.size) {
             keys.remove(key)
             return
@@ -53,7 +58,7 @@ class BusyRetryScheduler(
             } catch (_: Exception) {
                 false
             }
-            if (done) keys.remove(key) else scheduleNext(key, attempt + 1, action)
+            if (done) keys.remove(key) else scheduleNext(key, attempt + 1, delaysMs, action)
         }, delaysMs[attempt], TimeUnit.MILLISECONDS)
     }
 
