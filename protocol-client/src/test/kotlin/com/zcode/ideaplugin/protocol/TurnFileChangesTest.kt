@@ -90,7 +90,10 @@ class TurnFileChangesTest {
                state:'complete', text:'旧轮回复'},
               {rowId:49, kind:'turnHeader', turnId:'turn_old', entityId:'msg_user_old',
                state:'completedSuccess', fileChanges:{additions:1, deletions:0, files:1},
-               actions:{canRewindFiles:true}}
+               actions:{canRewindFiles:true}},
+              // 运行中轮（CLI 4.1+ checkpoint 增量投影）：行上有 fileChanges 但轮未结束，不得出条
+              {rowId:54, kind:'turnHeader', turnId:'turn_live', entityId:'msg_user_live',
+               state:'running', fileChanges:{additions:5, deletions:1, files:1}}
             ], hasMore: false } });
             return;
           }
@@ -138,7 +141,11 @@ class TurnFileChangesTest {
             // 改 rowsRange 无状态翻页：假服务端翻页返回旧轮行流（带 fileChanges 的 turnHeader）
             val count = client.rescanTurnFileChanges(sid)
             assertEquals(1, count)
-            val ev = events.first { it.type == "turn.fileChanges" }
+            // 唯一事件属于已完成轮；运行中轮（state=running）即使带 fileChanges 也被过滤
+            val evs = events.filter { it.type == "turn.fileChanges" }
+            assertEquals(1, evs.size)
+            assertTrue(evs.none { it.payload["messageId"]?.jsonPrimitive?.content == "msg_user_live" })
+            val ev = evs.first()
             assertEquals(sid, ev.sessionId)
             // 锚点=同轮 assistantText 行 entityId（=legacy assistant 消息 id）
             assertEquals("msg_in_rowsrange", ev.payload["messageId"]?.jsonPrimitive?.content)

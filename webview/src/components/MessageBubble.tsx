@@ -947,7 +947,10 @@ function AssistantBubble({
           renderedUnits
         )}
       </div>
-      {turnFileChanges && turnFileChanges.files > 0 && (
+      {/* 逐轮更改条：轮末才出（CLI 4.1+ 回合中增量投影 fileChanges，Java 侧已按
+          state=running 过滤；此处再挡流式壳/乐观壳 id——轮末事件可能先于权威重拉
+          到达，壳 id 查询必 targetGone，与产物卡同款守卫） */}
+      {!streaming && !/^(stream_|local_)/.test(info.id) && turnFileChanges && turnFileChanges.files > 0 && (
         <TurnFileChangesBar fc={turnFileChanges} messageId={info.id} />
       )}
       {/* 产物预览卡（B2 二期）：轮末文档/网站卡——轮文本五源提取，md/html 需命中

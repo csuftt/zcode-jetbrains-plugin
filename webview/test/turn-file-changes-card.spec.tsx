@@ -35,9 +35,9 @@ vi.mock('@/ipc/bridge', () => ({
   GITHUB_REPO_URL: 'https://github.com/csuftt/zcode-jetbrains-plugin',
 }))
 
-import { TurnFileChangesBar } from '@/components/MessageBubble'
+import { TurnFileChangesBar, MessageBubble } from '@/components/MessageBubble'
 import { useStore, stopSubagentStatusPolling } from '@/store/useStore'
-import type { TurnFileChangeSummary } from '@/types/messages'
+import type { TurnFileChangeSummary, ZCodeMessage } from '@/types/messages'
 
 afterEach(cleanup)
 
@@ -225,5 +225,48 @@ describe('TurnFileChangesBar', () => {
     fireEvent.click(screen.getByText('2 个文件已更改 · +19 −10')) // 收起
     fireEvent.click(screen.getByText('2 个文件已更改 · +19 −10')) // 再展开
     expect(sentRequests.filter((r) => r.op === 'turnFileChanges')).toHaveLength(2)
+  })
+})
+
+/**
+ * 出卡时机（CLI 4.1+ 回归）：新服务端按 checkpoint 在回合中增量投影 turnHeader
+ * fileChanges，旧插件立即出条；此时宿主是流式壳 stream_*，展开明细必 targetGone。
+ * 约定：轮末才出（协议层已过滤 state=running 的回合头，这里守住 UI 侧壳 id）。
+ */
+describe('更改条出卡时机', () => {
+  const TEXT = '结论'
+
+  function assistantMsg(id: string, completed: boolean): ZCodeMessage {
+    const created = 1787283860314
+    return {
+      info: {
+        id,
+        sessionID: SID,
+        role: 'assistant',
+        time: completed ? { created, completed: created + 1000 } : { created },
+      },
+      parts: [{ type: 'text', text: TEXT }],
+    }
+  }
+
+  const SUMMARY_TEXT = '2 个文件已更改 · +19 −10'
+
+  it('流式中不出条；轮末（completed）且真实消息 id 才出条', () => {
+    setup()
+    useStore.setState({ turnFileChanges: { [MSG_A]: summary() } })
+    const { rerender } = render(
+      <MessageBubble message={assistantMsg(MSG_A, false)} streaming />,
+    )
+    expect(screen.queryByText(SUMMARY_TEXT)).toBeNull()
+    rerender(<MessageBubble message={assistantMsg(MSG_A, true)} streaming={false} />)
+    expect(screen.getByText(SUMMARY_TEXT)).toBeTruthy()
+  })
+
+  it('流式壳 id（stream_*）即使已补 completed 也不出条（壳 id 查询必失败）', () => {
+    setup()
+    const shellId = 'stream_msg_99ab23a4-3984-4f36-a226-6fdb8f55db15'
+    useStore.setState({ turnFileChanges: { [shellId]: summary() } })
+    render(<MessageBubble message={assistantMsg(shellId, true)} streaming={false} />)
+    expect(screen.queryByText(SUMMARY_TEXT)).toBeNull()
   })
 })

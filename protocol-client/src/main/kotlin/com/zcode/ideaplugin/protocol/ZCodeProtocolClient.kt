@@ -3645,6 +3645,12 @@ class ZCodeProtocolClient private constructor(
      * fileChanges 键（无文件写入的轮）返回 null。payload = {messageId, rowId,
      * fileChanges{additions,deletions,files,state?}, canRewindFiles}。
      *
+     * 运行中轮（state=running）不出事件（CLI 4.1+ 起 byte 账本按 checkpoint 实时投影，
+     * 每写一次文件就 upsert 一次回合头，条会在回合中就冒出来；轮末 upsertTurnHeader
+     * 展开原行重发累计值，届时才出）。回合中出条还有第二个问题：增量 upsert 无快照窗口，
+     * 锚点是 user 消息 id，前端 user→assistant 换算落到流式壳 stream_*，展开明细用壳
+     * id 查询必 targetGone（2026-12-01 真机实锤）。
+     *
      * messageId 锚点：turnHeader 行的 entityId = productTurnId（product-projection
      * 3661 实证：常态=该轮 user 消息 id，队列 drain 可能是轮 id 变体）——快照窗口
      * 可用时改锚到**同轮最早的 assistant 侧消息 id 行的 entityId**（=legacy 首段
@@ -3662,6 +3668,11 @@ class ZCodeProtocolClient private constructor(
         window: List<JsonObject>? = null,
     ): SessionEvent? {
         val fc = row["fileChanges"] as? JsonObject ?: return null
+        // 运行中轮不出条：CLI 4.1+ 的 checkpoint 增量投影会在回合中反复 upsert 回合头，
+        // 且此时锚点只能落到 user 消息 id（无快照窗口取轮内 assistant 行），前端换算成
+        // 流式壳 id 后明细查询必败。轮末 upsertTurnHeader 整行重发同一 fileChanges，条
+        // 在回合结束落地，与 4.1 之前的行为一致
+        if (row["state"]?.jsonPrimitive?.jsonStringOrNull == "running") return null
         val rowId = row["rowId"]?.jsonPrimitive?.intOrNull ?: return null
         val turnId = row["turnId"]?.jsonPrimitive?.jsonStringOrNull
         val anchor = if (window != null && turnId != null) {
