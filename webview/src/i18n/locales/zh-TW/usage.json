@@ -111,6 +111,14 @@
       "other": "其他"
     }
   },
+  "session": {
+    "title": "本會話用量",
+    "total": "Token 總量",
+    "inputOutput": "輸入 / 輸出",
+    "cacheReasoning": "快取讀 / 思考",
+    "requestsErrors": "請求 / 錯誤",
+    "loading": "用量載入中…"
+  },
   "speed": {
     "title": "生成速度",
     "live": "{{tps}} tok/s",

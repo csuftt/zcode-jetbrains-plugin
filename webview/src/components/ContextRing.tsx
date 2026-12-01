@@ -96,6 +96,9 @@ export function ContextRing() {
   const loadQuota = useStore((s) => s.loadQuota)
   const sessionDebug = useStore((s) => s.sessionDebug)
   const loadSessionDebug = useStore((s) => s.loadSessionDebug)
+  const sessionUsage = useStore((s) => s.sessionUsage)
+  const sessionUsageLoading = useStore((s) => s.sessionUsageLoading)
+  const loadSessionUsage = useStore((s) => s.loadSessionUsage)
   const sendMessage = useStore((s) => s.sendMessage)
 
   const [hovered, setHovered] = useState(false)
@@ -133,6 +136,10 @@ export function ContextRing() {
   // 单行而非独立区块：弹窗纵向已很长，独立区块（标题+3行+明细）真机反馈过长
   const hasTps = tpsLast != null || tpsAvg != null
 
+  // 会话累计只有真消费过才显示（新会话/旧 CLI 全 0 不占弹层）
+  const hasSessionUsage =
+    sessionUsage != null && (sessionUsage.totalTokens > 0 || sessionUsage.modelRequestCount > 0)
+
   // 上下文阈值自动压缩（utils/autoCompactConfig）：开启时在「已用」行尾弱化带出阈值
   // （用户 2026-11-25 反馈），未开启/无数据不显示；调用时取值，设置页改完下次渲染即生效
   const autoCompact = readAutoCompactConfig()
@@ -142,6 +149,8 @@ export function ContextRing() {
     // 生成速度懒加载：每次 hover 拉一次（单请求 RPC，官方客户端常态 1s 轮询，
     // hover 触发量可忽略）；streaming 期间 WaitingIndicator 的 2s 轮询会让本区跟着活
     loadSessionDebug()
+    // 本会话累计 token（session/usage）：与 TPS 同频懒加载，失败静默保留旧值
+    loadSessionUsage()
     // 额度懒加载：仅 GLM 套餐模型才拉取；无数据或超过 5 分钟则拉取
     // （在途判定用 isQuotaInFlight 而非裸 quotaLoading：应答丢失时超时放行，缺陷FM）
     if (isGlmPlan) {
@@ -249,8 +258,8 @@ export function ContextRing() {
                   {hasData && ctx!.hitRate != null ? `${(ctx!.hitRate * 100).toFixed(1)}%` : '—'}
                 </span>
               </div>
-              {/* 生成速度（session/debug 真值，官方开发者工具面板同源）；明细（输出/耗时/累计）
-                  不进弹窗保长度 */}
+              {/* 生成速度（session/debug 真值，官方开发者工具面板同源）；单请求耗时明细
+                  不进弹窗保长度；会话累计在下方独立区块 */}
               {hasTps && (
                 <div className="ctx-popover__row">
                   <span className="ctx-popover__label">{t('usage.speed.title')}</span>
@@ -267,6 +276,42 @@ export function ContextRing() {
                 </div>
               )}
             </div>
+
+            {/* 本会话累计用量（session/usage）。每行一组数据：本轮 token 已在每条
+                助手消息的 footer 展示，弹层不再重复同一组指标（用户 2026-12-01 反馈）*/}
+            {(hasSessionUsage || sessionUsageLoading) && (
+              <div className="ctx-popover__section">
+                <div className="ctx-popover__title">{t('usage.session.title')}</div>
+                {sessionUsage && hasSessionUsage ? (
+                  <>
+                    <div className="ctx-popover__row">
+                      <span className="ctx-popover__label">{t('usage.session.total')}</span>
+                      <span className="ctx-popover__num">{fmtTokens(sessionUsage.totalTokens)}</span>
+                    </div>
+                    <div className="ctx-popover__row">
+                      <span className="ctx-popover__label">{t('usage.session.inputOutput')}</span>
+                      <span className="ctx-popover__num">
+                        {fmtTokens(sessionUsage.inputTokens)} / {fmtTokens(sessionUsage.outputTokens)}
+                      </span>
+                    </div>
+                    <div className="ctx-popover__row">
+                      <span className="ctx-popover__label">{t('usage.session.cacheReasoning')}</span>
+                      <span className="ctx-popover__num">
+                        {fmtTokens(sessionUsage.cacheReadTokens)} / {fmtTokens(sessionUsage.reasoningTokens)}
+                      </span>
+                    </div>
+                    <div className="ctx-popover__row">
+                      <span className="ctx-popover__label">{t('usage.session.requestsErrors')}</span>
+                      <span className="ctx-popover__num">
+                        {sessionUsage.modelRequestCount} / {sessionUsage.modelErrorCount}
+                      </span>
+                    </div>
+                  </>
+                ) : (
+                  <div className="ctx-popover__muted">{t('usage.session.loading')}</div>
+                )}
+              </div>
+            )}
 
             {/* GLM 额度窗口卡（仅 GLM 套餐模型）：官方客户端同构三列并排——
                 每列「窗口名 / 剩余% · 重置时间 / 彩色进度条」（5h 蓝/周 绿/工具 紫），

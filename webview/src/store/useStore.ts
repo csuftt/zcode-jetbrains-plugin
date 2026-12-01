@@ -16,7 +16,7 @@ import { create } from 'zustand'
 import { onMessage, onStreamEvent, onStreamBatch, sendToJava, initBridge, isInJcef, getWorkspacePath, getInitialSessionId, getTabWorkspacePath } from '@/ipc/bridge'
 import { parseGoalCommand } from '@/utils/goalCommand'
 import { extractTitleExcerpt } from '@/utils/titleExcerpt'
-import type { JavaResponse, SessionInfo, OpenTabInfo, ZCodeMessage, StreamEvent, ModelOption, ModelManageProvider, ProviderSaveDraft, TodoItem, AgentItem, FileChangeItem, QuotaData, QuotaHistorySample, ModelUsageData, ToolUsageData, UsageRange, AppUsageData, AppUsageRange, UsageByWorkspaceData, ContextBreakdownItem, ContextSource, SessionDebugSummary, ThoughtLevelInfo, SubagentActivity, SubagentInfo, ToolUpdatedPayload, MemoryFileInfo, MemoryDirInfo, MemorySearchHitInfo, SkillInfo, McpServerInfo, McpToolsState, McpLogEntry, TrajectoryRecord, EnvStatus, BrowserClearedSite, BrowserDataOverview, AgentDef, AgentDefInput, BuiltinAgentInfo, AgentModelSelection, ImageAttachmentInput, CurrentFileAttachmentInput, SendAttachmentInput, GoalState, AutoArchiveRecord, ToolPart, SlashCommand, MessagePart, TurnFileChangesMap, TurnFileChangeSummary, WorktreeMeta } from '@/types/messages'
+import type { JavaResponse, SessionInfo, OpenTabInfo, ZCodeMessage, StreamEvent, ModelOption, ModelManageProvider, ProviderSaveDraft, ProviderModelMeta, TodoItem, AgentItem, FileChangeItem, QuotaData, QuotaHistorySample, ModelUsageData, ToolUsageData, UsageRange, AppUsageData, AppUsageRange, UsageByWorkspaceData, ContextBreakdownItem, ContextSource, SessionDebugSummary, SessionUsageData, ThoughtLevelInfo, SubagentActivity, SubagentInfo, ToolUpdatedPayload, MemoryFileInfo, MemoryDirInfo, MemorySearchHitInfo, SkillInfo, McpServerInfo, McpToolsState, McpLogEntry, TrajectoryRecord, EnvStatus, BrowserClearedSite, BrowserDataOverview, AgentDef, AgentDefInput, BuiltinAgentInfo, AgentModelSelection, ImageAttachmentInput, CurrentFileAttachmentInput, SendAttachmentInput, GoalState, AutoArchiveRecord, ToolPart, SlashCommand, MessagePart, TurnFileChangesMap, TurnFileChangeSummary, WorktreeMeta } from '@/types/messages'
 import { applyStreamEvent, isSubagentToolEvent, applySubagentToolEvent, markActivityOutcome, finalizeActivitiesFromNotifications, asSubagentLifecycle, asGoalTargetPayload, looksLikeQuotaError, asSteerDrainedInputs, appendSteerUserMessages, appendMidTurnNotification } from '@/utils/streamReducer'
 import type { TurnErrorInfo, SubagentLifecyclePayload } from '@/utils/streamReducer'
 import { classifyQuotaError, bannerTriggerKey, providerLimitedMessage } from '@/utils/quotaWindows'
@@ -999,6 +999,21 @@ let autoCompactNotice: string | null = null
 const AUTO_COMPACT_REGROWTH_RATIO = 1.2
 const AUTO_COMPACT_ARMED_TIMEOUT_MS = 8000
 const AUTO_COMPACT_RECHECK_DELAY_MS = 3000
+/** 回合结束后补判定时器：turn 结束瞬间 contextUsage 可能还是本回合最后一次轮询的
+ *  旧值（最终 tokens 在 300ms 后的 loadUsage 才回），等一轮用量刷新后再判一次。
+ *  只判一次，不打断随后由 flushQueue 开启的新回合。 */
+let autoCompactRetryTimer: ReturnType<typeof setTimeout> | null = null
+
+function scheduleAutoCompactRetry(sid: string): void {
+  if (!readAutoCompactConfig().enabled) return
+  if (autoCompactRetryTimer) clearTimeout(autoCompactRetryTimer)
+  autoCompactRetryTimer = setTimeout(() => {
+    autoCompactRetryTimer = null
+    const st = useStore.getState()
+    if (st.currentSessionId !== sid || st.streaming || st.compacting) return
+    maybeAutoCompact(sid)
+  }, 1500)
+}
 
 function clearAutoCompactNotice(): void {
   if (autoCompactNotice !== null && useStore.getState().lastNotice === autoCompactNotice) {
@@ -1019,14 +1034,17 @@ export function autoCompactDuePercent(state: Pick<StoreState, 'contextUsage'>, s
   return percent >= config.thresholdPercent ? percent : null
 }
 
-/** 此刻不触发自动压缩的会话态（留给下一个回合结束）*/
-function autoCompactBlocked(state: StoreState, sid: string): boolean {
-  return Object.keys(state.backgroundTasks).length > 0
-    || state.subagentActivities.some((a) => a.status === 'running')
-    || state.goal?.status === 'active'
-    || state.editReplay != null
-    || state.modelPendingSwitch?.sessionId === sid
-    || isModelSwitchInFlight(state)
+/** 此刻不触发自动压缩的会话态（留给下一个回合结束）；null=可触发 */
+function autoCompactBlockedReason(state: StoreState, sid: string): string | null {
+  // backgroundTasks 保留已完成条目（endedAt 用于 UI 定格耗时），必须只认未结束的；
+  // 否则本会话跑过一次后台命令后，自动压缩会被永久挡住（真机 2026-12-01）
+  if (Object.values(state.backgroundTasks).some((t) => t.endedAt == null)) return 'background task running'
+  if (state.subagentActivities.some((a) => a.status === 'running')) return 'subagent running'
+  if (state.goal?.status === 'active') return 'goal active'
+  if (state.editReplay != null) return 'edit replay'
+  if (state.modelPendingSwitch?.sessionId === sid) return 'model pending switch'
+  if (isModelSwitchInFlight(state)) return 'model switch in flight'
+  return null
 }
 
 /** 回合结束处触发自动压缩：达阈值且未被占用 → 置压缩态、压住排队消息、发 v4 compact。
@@ -1035,7 +1053,13 @@ function maybeAutoCompact(sid: string): boolean {
   const st = useStore.getState()
   if (sid !== st.currentSessionId) return false
   const percent = autoCompactDuePercent(st, sid)
-  if (percent === null || autoCompactBlocked(st, sid)) return false
+  if (percent === null) return false
+  const blockedBy = autoCompactBlockedReason(st, sid)
+  if (blockedBy) {
+    // 后台任务/子代理/目标续跑/编辑重放/模型切换在途：本轮不打断，留给下一个回合结束
+    diagWarn(`auto compact due at ${percent.toFixed(1)}% but blocked by ${blockedBy}`)
+    return false
+  }
   compactingServerConfirmed = false // 新一轮压缩：服务端确认闩复位（同 /compact 发送处）
   lastStreamActivityAt = Date.now()
   autoCompactTurn = { sid, turnId: null, armedAt: Date.now() }
@@ -1126,6 +1150,8 @@ export function resetTurnEndGuardsForTest(): void {
   autoCompactRecheckCount = 0
   autoCompactFloor = null
   autoCompactNotice = null
+  if (autoCompactRetryTimer) clearTimeout(autoCompactRetryTimer)
+  autoCompactRetryTimer = null
 }
 /** locateSession 在途应答的解析器（单槽，见 locateSessionTab）*/
 let pendingTabLocate: ((found: boolean) => void) | null = null
@@ -1637,6 +1663,10 @@ interface StoreState {
   /** 进程内存快照：agent 重启清零、只收 main_turn；WaitingIndicator 2s 轮询 + 圆环弹窗懒加载 */
   sessionDebug: SessionDebugSummary | null
 
+  // 当前会话累计 token（session/usage → 圆环弹层「本会话用量」）
+  sessionUsage: SessionUsageData | null
+  sessionUsageLoading: boolean
+
   // 额度（glm plan usage API → 设置视图 + 圆环 popover 用）
   quota: QuotaData | null
   quotaLoading: boolean
@@ -1794,6 +1824,10 @@ interface StoreState {
   modelProvidersReordering: boolean
   /** 渠道增/改/删失败文案（弹窗内提示；成功时清除）*/
   providerSaveError: string | null
+  /** 供应商模型拉取中（编辑弹窗「拉取模型」按钮 loading）*/
+  providerModelsFetching: boolean
+  /** 供应商模型拉取结果（弹窗内选择列表；null=未拉取）*/
+  providerModelsFetchResult: { ok: boolean; models: string[]; meta?: Record<string, ProviderModelMeta>; error?: string } | null
   /** 连通性测试进行中的「providerId|modelId」组合键（按钮 loading + 防重复）*/
   connectivityTestingId: string | null
   /** 连通性测试结果（「providerId|modelId」组合键 → 结果，模型行徽章；重测覆盖，未测无键）*/
@@ -2025,6 +2059,8 @@ interface StoreState {
   loadUsage: () => void
   /** 拉取当前会话调试快照（生成速度真值；WaitingIndicator 流式轮询 + 圆环弹窗懒加载共用）*/
   loadSessionDebug: () => void
+  /** 拉取当前会话累计 token（圆环弹层「本会话用量」）*/
+  loadSessionUsage: () => void
   /** 拉取额度（设置视图 + 圆环 popover 用）*/
   loadQuota: () => void
   /** 拉取额度历史采样（用量页「额度趋势」；days 缺省 7，上限 60）*/
@@ -2118,6 +2154,10 @@ interface StoreState {
   toggleModel: (providerId: string, modelId: string, enabled: boolean) => void
   /** 添加自定义模型渠道（写 config.json provider 注册表，UUID 作 providerId）*/
   addModelProvider: (draft: ProviderSaveDraft) => void
+  /** 从供应商接口拉取模型 ID（编辑弹窗「拉取模型」，仅内存态）*/
+  fetchProviderModels: (baseURL: string, kind: 'anthropic' | 'openai-compatible', apiKey: string) => void
+  /** 清空拉取结果（弹窗关闭/添加完成）*/
+  clearProviderModelsFetch: () => void
   /** 编辑自定义渠道（apiKey null=不变 空串=清除；models 整表替换），providerId 不变 */
   updateModelProvider: (providerId: string, draft: ProviderSaveDraft) => void
   /** 删除自定义渠道（含其全部模型）*/
@@ -2414,6 +2454,8 @@ export const useStore = create<StoreState>((set, get) => ({
   contextUsage: null,
   contextBreakdown: null,
   sessionDebug: null,
+  sessionUsage: null,
+  sessionUsageLoading: false,
   quota: null,
   quotaLoading: false,
   quotaFetchedAt: 0,
@@ -2494,6 +2536,8 @@ export const useStore = create<StoreState>((set, get) => ({
   modelTogglingKey: null,
   providerSaving: false,
   providerSaveError: null,
+  providerModelsFetching: false,
+  providerModelsFetchResult: null,
   connectivityTestingId: null,
   connectivityResults: {},
   pendingInteractionCounts: {},
@@ -2862,6 +2906,8 @@ export const useStore = create<StoreState>((set, get) => ({
       backgroundTasks: {},
       contextUsage: null, // 清空旧会话数据，等 getUsage 回来更新
       sessionDebug: null,
+      sessionUsage: null,
+      sessionUsageLoading: false,
       contextBreakdown: null,
       thoughtLevel: null, // 清空旧会话设置，等 getSettings 回来更新（currentMode 由 messages 推断兜底）
       subagentReport: null,
@@ -3344,6 +3390,8 @@ export const useStore = create<StoreState>((set, get) => ({
       backgroundTasks: {},
       contextUsage: null,
       sessionDebug: null,
+      sessionUsage: null,
+      sessionUsageLoading: false,
       contextBreakdown: null,
       thoughtLevel: null,
       currentMode: null,
@@ -3877,6 +3925,13 @@ export const useStore = create<StoreState>((set, get) => ({
     sendToJava({ op: 'getSessionDebug', sessionId: sid })
   },
 
+  loadSessionUsage: () => {
+    const sid = get().currentSessionId
+    if (!sid) return
+    set({ sessionUsageLoading: true })
+    sendToJava({ op: 'getSessionUsage', sessionId: sid })
+  },
+
   loadQuota: () => {
     quotaRequestedAt = Date.now()
     set({ quotaLoading: true })
@@ -4273,6 +4328,16 @@ export const useStore = create<StoreState>((set, get) => ({
     if (get().providerSaving) return
     set({ providerSaving: true, providerSaveError: null })
     sendToJava({ op: 'modelUpdateProvider', providerId, draft })
+  },
+
+  fetchProviderModels: (baseURL, kind, apiKey) => {
+    if (get().providerModelsFetching) return
+    set({ providerModelsFetching: true, providerModelsFetchResult: null })
+    sendToJava({ op: 'modelFetchModels', baseURL, kind, apiKey })
+  },
+
+  clearProviderModelsFetch: () => {
+    set({ providerModelsFetching: false, providerModelsFetchResult: null })
   },
 
   removeModelProvider: (providerId) => {
@@ -5223,6 +5288,8 @@ export function handleResponse(
           backgroundTasks: {},
       contextUsage: null, // 清空旧会话数据，等 getUsage 回来更新
       sessionDebug: null,
+      sessionUsage: null,
+      sessionUsageLoading: false,
       contextBreakdown: null,
       // 保留待命态的级别集（与当前模型同源缓存）与预选模式，避免选择器/按钮闪回默认；
           // 服务端权威值由下方 loadSettings → settings 响应校准
@@ -5331,6 +5398,7 @@ export function handleResponse(
         }
         // 拉取上下文用量（圆环显示）
         get().loadUsage()
+        get().loadSessionUsage()
         // 拉取运行时设置（新会话默认模式 + 级别集）
         get().loadSettings()
         // 懒创建收尾：发出暂存的首条消息。须在 set 之后——set 复位了 streaming，
@@ -5371,6 +5439,8 @@ export function handleResponse(
               backgroundTasks: {},
               contextUsage: null,
               sessionDebug: null,
+              sessionUsage: null,
+              sessionUsageLoading: false,
               contextBreakdown: null,
               thoughtLevel: null,
               currentMode: null,
@@ -5879,6 +5949,7 @@ export function handleResponse(
         if (firstFetch) {
           get().loadSubagents()
           get().loadUsage()
+          get().loadSessionUsage()
           // 逐轮更改条重扫（B2）不在此发：messages 与 subscribe 两 op 在 Java 线程池
           // 并发执行，此刻 subscribedSessions.add 可能未落位——重扫事件会被
           // pushStreamEvent 的多标签闸门静默丢弃（历史会话不显示的根因，2026-10-01
@@ -6788,6 +6859,26 @@ export function handleResponse(
       break
     }
 
+    case 'sessionUsage': {
+      // 切会话后旧应答丢弃（同 usage/sessionDebug）
+      if (msg.sessionId !== get().currentSessionId) break
+      if (msg.error) {
+        console.warn('[store] session usage query failed:', msg.error)
+        set({ sessionUsageLoading: false })
+        break
+      }
+      set({ sessionUsage: msg.data ?? null, sessionUsageLoading: false })
+      break
+    }
+
+    case 'sessionUsageError': {
+      // 静默降级：会话未 active / 旧 CLI 无该 RPC 时保留旧值
+      if (msg.sessionId !== get().currentSessionId) break
+      console.warn('[store] session usage query failed:', msg.message)
+      set({ sessionUsageLoading: false })
+      break
+    }
+
     case 'quota':
       if (msg.error) {
         // 失败也记录刷新时间：否则 quotaFetchedAt 永远为 0，悬浮框/设置页的「上次刷新」永不显示，
@@ -7162,6 +7253,14 @@ export function handleResponse(
       }
       set({ providerSaving: false, providerSaveError: null })
       get().loadModelManage()
+      break
+    }
+
+    case 'providerModelsFetched': {
+      set({
+        providerModelsFetching: false,
+        providerModelsFetchResult: { ok: msg.ok, models: msg.models ?? [], meta: msg.meta, error: msg.error },
+      })
       break
     }
 
@@ -8130,6 +8229,9 @@ function handleStreamBatchDirect(
         get().flushQueue()
       } else if (!maybeAutoCompact(sessionId)) {
         get().flushQueue()
+        // turn 结束瞬间的 contextUsage 可能是旧读数（本回合最终 tokens 300ms 后才回），
+        // 1.5s 后用量刷新落地再判一次，避免「已超阈值但永远差一拍」
+        scheduleAutoCompactRetry(sessionId)
       }
     }
     setTimeout(() => {
@@ -8142,6 +8244,7 @@ function handleStreamBatchDirect(
       get().loadSubagents()
       // 刷新上下文用量（圆环更新）
       get().loadUsage()
+      get().loadSessionUsage()
       // 兜底重拉设置（ZCode 自动进出计划模式若伴随 turn 结束也能对齐）
       get().loadSettings()
       // 标题生成兜底重拉（2026-09-19）：服务端 AI 标题在回合结束后异步生成（3.14.0
@@ -8517,6 +8620,7 @@ function handleStreamEvent(
       get().loadSettings()
       // 刷新上下文用量（圆环更新，对齐批量路径）
       get().loadUsage()
+      get().loadSessionUsage()
     }, 300)
   }
 }

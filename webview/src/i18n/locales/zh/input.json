@@ -92,7 +92,7 @@
   "slash": {
     "groupCommands": "命令",
     "groupSkills": "技能",
-    "groupAgents": "子智能体"
+    "groupAgents": "子代理"
   },
   "sessRef": {
     "messages": "条消息"
@@ -104,8 +104,8 @@
   },
   "agent": {
     "select": "智能体",
-    "empty": "暂无子智能体，去设置页新建",
-    "manage": "管理子智能体",
+    "empty": "暂无子代理，去设置页新建",
+    "manage": "管理子代理",
     "clear": "取消选择"
   },
   "schedule": {

@@ -2,8 +2,8 @@
   "title": "설정",
   "backToChat": "채팅으로 돌아가기",
   "tabs": {
-    "basic": "기본 설정",
-    "models": "모델 관리",
+    "basic": "기본",
+    "models": "모델",
     "usage": "사용량",
     "memory": "메모리",
     "skills": "스킬",
@@ -12,10 +12,49 @@
     "hooks": "훅",
     "browser": "브라우저",
     "browserDown": "브라우저(채널 사용 불가)",
-    "other": "기타 설정",
+    "other": "기타",
     "processes": "프로세스",
-    "computer": "컴퓨터 제어",
-    "kb": "지식 베이스"
+    "computer": "컴퓨터",
+    "kb": "지식 베이스",
+    "plugins": "플러그인"
+  },
+  "plugins": {
+    "refresh": "새로고침",
+    "searchPlaceholder": "플러그인 검색",
+    "category": "카테고리",
+    "allCategories": "전체 카테고리",
+    "installedTitle": "설치됨",
+    "marketTitle": "플러그인 마켓",
+    "restorableTitle": "복원 가능한 기본 플러그인",
+    "emptyInstalled": "설치된 플러그인이 없습니다",
+    "emptyMarket": "일치하는 플러그인이 없습니다",
+    "loading": "플러그인을 불러오는 중…",
+    "error": "불러오기 실패: {{error}}",
+    "unsupported": "현재 CLI는 플러그인 마켓을 지원하지 않습니다",
+    "unsupportedHint": "ZCode CLI를 업그레이드한 후 다시 시도하세요",
+    "retry": "다시 시도",
+    "install": "설치",
+    "installing": "설치 중…",
+    "installed": "설치됨",
+    "enabled": "활성화됨",
+    "disabled": "비활성화됨",
+    "enable": "활성화",
+    "disable": "비활성화",
+    "uninstall": "제거",
+    "update": "업데이트",
+    "restore": "복원",
+    "desktopOnly": "데스크톱 전용",
+    "desktopOnlyHint": "이 플러그인은 ZCode 데스크톱 렌더러가 필요하며 JetBrains 플러그인에서는 사용할 수 없습니다",
+    "version": "v{{version}}",
+    "scopeUser": "사용자",
+    "scopeWorkspace": "워크스페이스",
+    "confirmUninstallTitle": "플러그인 제거",
+    "confirmUninstallBody": "「{{name}}」을(를) 제거할까요? 스킬, 명령, MCP, 훅도 함께 제거됩니다.",
+    "opFailed": "작업 실패: {{error}}",
+    "newSessionHint": "설치 또는 전환 후 새 세션에서 적용됩니다",
+    "diagnostics": "진단",
+    "showAll": "전체 표시({{count}})",
+    "showLess": "접기"
   },
   "processesView": {
     "desc": "상주 app-server는 프로젝트 창마다 하나씩 있으며 탭 간 공유됩니다. 프로세스를 종료하면 실행 중인 턴이 중단되지만, 다음 사용 시 자동으로 다시 시작됩니다.",
@@ -278,6 +317,13 @@
       "saved": "저장됨",
       "placeholder": "예: feat#/fix# 유형 마커 사용 (scope 괄호 없음); 본문은 무엇을·왜를 먼저 요약",
       "hint": "내장 사양보다 우선 적용되며, 최근 커밋 제목을 스타일 참조로 자동 반영합니다. 비워두면 기본 스타일"
+    },
+    "turnTokensTitle": "턴별 토큰 표시",
+    "turnTokens": {
+      "title": "턴별 토큰 표시",
+      "desc": "각 어시스턴트 응답 아래에 이번 턴의 입력/출력 토큰 표시",
+      "onHint": "클릭하여 턴별 토큰 표시 켜기",
+      "offHint": "클릭하여 턴별 토큰 표시 끄기"
     }
   }
 }

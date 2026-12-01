@@ -49,17 +49,22 @@
 
 /* ============ 主题三卡片 ============ */
 
+/* 外观页整行自适应（2026-12-01 用户反馈：控件固定宽度靠左，右侧大片留白，
+   不随主界面宽度变化）：主题三卡等分整行，下拉框拉满行宽 */
 .basic-settings__theme-selector {
   display: flex;
   gap: 8px;
   flex-wrap: wrap;
-  /* 盒子贴住按钮内容宽（默认块级占满整行）：色块深度滑条行宽与其右缘对齐的测量源 */
-  width: fit-content;
+  /* 行宽=内容区；色块深度滑条行运行时按本组 offsetWidth 对齐，两者同宽 */
+  width: 100%;
 }
 
 .basic-settings__theme-option {
   display: flex;
   align-items: center;
+  justify-content: center;
+  flex: 1 1 0;
+  min-width: 0;
   gap: 8px;
   padding: 8px 14px;
   background: var(--bg-secondary);
@@ -118,8 +123,7 @@
 /* ============ 下拉（字体大小） ============ */
 
 .basic-settings__select {
-  min-width: 200px;
-  max-width: 320px;
+  width: 100%;
   padding: 6px 8px;
   background: var(--bg-tertiary);
   border: 1px solid var(--border-secondary);
@@ -146,7 +150,11 @@
 }
 
 .basic-settings__color-swatch {
-  width: 32px;
+  /* 等分整行（2026-12-01 用户反馈：色块行也要随主界面宽度自适应）：
+     窄窗口≈原 32px，宽窗口按比例拉伸；极窄时整体等比收窄，不换行（换行会出现
+     上下两行色块宽度不一致） */
+  flex: 1 1 0;
+  min-width: 0;
   height: 32px;
   border-radius: 8px;
   cursor: pointer;
@@ -573,13 +581,14 @@
 
 /* 色块颜色深度滑条（2026-11-07）：拖动实时调目录色块深浅，discard 一键回默认档 50%。
    行宽运行时对齐主题按钮组实际宽度（组件 ResizeObserver 同步 offsetWidth，缩放/
-   字号/语言全适配），此处 540px 仅作首帧兜底；轨道自绘 4px 细条（native 轨道太粗），
-   已填充段用 --ws-depth-fill 渐变（组件随 state 写入），accent 蓝不变 */
+   字号/语言全适配），主题组已改为整行自适应，滑条随行宽拉伸；100% 仅作首帧兜底。
+   轨道自绘 4px 细条（native 轨道太粗），已填充段用 --ws-depth-fill 渐变（组件随
+   state 写入），accent 蓝不变 */
 .basic-settings__ws-depth-row {
   display: flex;
   align-items: center;
   gap: 10px;
-  max-width: 540px;
+  max-width: 100%;
 
   input[type='range'] {
     flex: 1;

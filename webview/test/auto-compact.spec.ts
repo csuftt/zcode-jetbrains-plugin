@@ -12,6 +12,8 @@
  *   7. 受理后迟迟未见压缩回合起跑 → 超时恢复
  *   8. 开关关闭 → 回合结束照常发出排队消息，不发压缩命令
  *   9. 后台任务在跑 → 不触发
+ *  10. 后台任务已结束（endedAt 保留）→ 仍触发
+ *  11. 回合结束时的旧用量读数随后升到阈值 → 1.5s 补判定触发
  */
 import { describe, it, expect, vi, beforeEach } from 'vitest'
 
@@ -184,6 +186,22 @@ describe('回合结束触发（批量路径）', () => {
     pushBatch(ev('turn.completed', 'turn_t1'))
     expect(compactRequests()).toHaveLength(0)
     expect(useStore.getState().compacting).toBe(false)
+  })
+
+  it('后台任务已结束（endedAt 保留）→ 仍触发（缺陷：已结束任务永久挡住压缩）', () => {
+    resetToRunning({ backgroundTasks: { call_1: { id: 'exec_1', startedAt: 1, endedAt: 2 } } })
+    pushBatch(ev('turn.completed', 'turn_t1'))
+    expect(compactRequests()).toHaveLength(1)
+    expect(useStore.getState().compacting).toBe(true)
+  })
+
+  it('回合结束读数是旧值、随后 usage 升到阈值 → 1.5s 补判定触发', () => {
+    resetToRunning({ contextUsage: { used: 500_000, size: SIZE, hitRate: null } })
+    pushBatch(ev('turn.completed', 'turn_t1'))
+    expect(compactRequests()).toHaveLength(0)
+    pushUsage(700_000)
+    vi.advanceTimersByTime(1500)
+    expect(compactRequests()).toHaveLength(1)
   })
 })
 

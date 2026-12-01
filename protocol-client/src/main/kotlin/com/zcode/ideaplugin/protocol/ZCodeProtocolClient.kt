@@ -4085,6 +4085,124 @@ class ZCodeProtocolClient private constructor(
         return r["result"]?.jsonObject ?: JsonObject(emptyMap())
     }
 
+    /** plugins 系列的 workspace 引用（本地场景 key = path，与 plugins/list 同形）*/
+    private fun pluginWorkspaceRef(workspacePath: String): JsonObject = buildJsonObject {
+        put("workspacePath", workspacePath)
+        put("workspaceKey", workspacePath)
+    }
+
+    /**
+     * plugins/overview — 插件市场总览（官方 app-server 4.0.0 公共 RPC）。
+     *
+     * 返回 {marketplaces, availablePlugins, installedPlugins, restorableBuiltins,
+     * diagnostics, capability}。只读但市场刷新/远程 Git 可能较慢，单次 60s 请求
+     *（不重试，避免最坏情况翻倍等待）；老 CLI 无该方法/能力位时由
+     * isPluginMarketplaceSupported() 先门控，避免把 -32601 当故障弹给用户。
+     */
+    fun pluginsOverview(workspacePath: String, timeoutMs: Long = 60_000): JsonObject {
+        val params = buildJsonObject { put("workspace", pluginWorkspaceRef(workspacePath)) }
+        val r = request("plugins/overview", params, timeoutMs)
+        requireOk(r)
+        return r["result"]?.jsonObject ?: JsonObject(emptyMap())
+    }
+
+    /** plugins/install — 安装市场插件（写盘有副作用，不重试；下载可能较慢）*/
+    fun pluginsInstall(
+        workspacePath: String,
+        pluginName: String,
+        marketplace: String,
+        scope: String = "user",
+        timeoutMs: Long = 180_000,
+    ): JsonObject {
+        val params = buildJsonObject {
+            put("workspace", pluginWorkspaceRef(workspacePath))
+            put("pluginName", pluginName)
+            put("marketplace", marketplace)
+            put("scope", scope)
+        }
+        val r = request("plugins/install", params, timeoutMs)
+        requireOk(r)
+        return r["result"]?.jsonObject ?: JsonObject(emptyMap())
+    }
+
+    /** plugins/setEnabled — 启用/停用已安装插件（写 config，不重试）*/
+    fun pluginsSetEnabled(
+        workspacePath: String,
+        pluginId: String,
+        enabled: Boolean,
+        scope: String = "user",
+        timeoutMs: Long = 60_000,
+    ): JsonObject {
+        val params = buildJsonObject {
+            put("workspace", pluginWorkspaceRef(workspacePath))
+            put("pluginId", pluginId)
+            put("enabled", enabled)
+            put("scope", scope)
+        }
+        val r = request("plugins/setEnabled", params, timeoutMs)
+        requireOk(r)
+        return r["result"]?.jsonObject ?: JsonObject(emptyMap())
+    }
+
+    /** plugins/uninstall — 卸载已安装插件（不重试）*/
+    fun pluginsUninstall(workspacePath: String, pluginId: String, timeoutMs: Long = 120_000): JsonObject {
+        val params = buildJsonObject {
+            put("workspace", pluginWorkspaceRef(workspacePath))
+            put("pluginId", pluginId)
+        }
+        val r = request("plugins/uninstall", params, timeoutMs)
+        requireOk(r)
+        return r["result"]?.jsonObject ?: JsonObject(emptyMap())
+    }
+
+    /** plugins/update — 更新单个已安装插件（不重试；下载可能较慢）*/
+    fun pluginsUpdate(workspacePath: String, pluginId: String, timeoutMs: Long = 180_000): JsonObject {
+        val params = buildJsonObject {
+            put("workspace", pluginWorkspaceRef(workspacePath))
+            put("pluginId", pluginId)
+        }
+        val r = request("plugins/update", params, timeoutMs)
+        requireOk(r)
+        return r["result"]?.jsonObject ?: JsonObject(emptyMap())
+    }
+
+    /** plugins/restoreBuiltin — 恢复内置插件（不重试）*/
+    fun pluginsRestoreBuiltin(workspacePath: String, pluginId: String, timeoutMs: Long = 60_000): JsonObject {
+        val params = buildJsonObject {
+            put("workspace", pluginWorkspaceRef(workspacePath))
+            put("pluginId", pluginId)
+        }
+        val r = request("plugins/restoreBuiltin", params, timeoutMs)
+        requireOk(r)
+        return r["result"]?.jsonObject ?: JsonObject(emptyMap())
+    }
+
+    /**
+     * 插件市场能力位（runtime/capabilities.pluginDiscoveryUi）：官方 4.0.0 起为 true。
+     * 老 CLI 无该位 → false，设置页显示“当前 CLI 不支持插件市场”，不发起 overview。
+     * 结果实例级缓存；请求失败 fail-soft=false。
+     */
+    @Volatile
+    private var pluginMarketplaceCapability: Boolean? = null
+
+    fun isPluginMarketplaceSupported(timeoutMs: Long = 8000L): Boolean {
+        pluginMarketplaceCapability?.let { return it }
+        synchronized(this) {
+            pluginMarketplaceCapability?.let { return it }
+            val supported = try {
+                val r = request("runtime/capabilities", JsonObject(emptyMap()), timeoutMs)
+                r["result"]?.jsonObject?.get("pluginDiscoveryUi")?.jsonPrimitive?.booleanOrNull == true
+            } catch (e: Exception) {
+                println("[ZCodeProtocolClient] plugin marketplace capability probe failed: ${LogRedactor.redact(e.message ?: "")}")
+                false
+            }
+            // 只缓存 true：探针偶发失败（启动竞态/超时）不应把插件市场永久判死，
+            // 下次打开设置页重探即可。
+            if (supported) pluginMarketplaceCapability = true
+            return supported
+        }
+    }
+
     /**
      * mcp/list 原始请求（完整 params 由调用方构造）。
      * 调用方可通过 params.mcpServers 显式传入服务器定义（磁盘扫描的配置转

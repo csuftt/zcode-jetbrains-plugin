@@ -36,8 +36,9 @@ import { AgentNotificationCard } from './AgentNotificationCard'
 import { AssistantPreviewCards } from './AssistantPreviewCards'
 import { FileIcon } from './FileIcon'
 import { isAgentNotification, isCompactSummaryMessage, findTimelinePart } from '@/utils/parseNotification'
-import { clockTime, formatDuration } from '@/utils/time'
+import { clockTime, formatDuration, compactTokens } from '@/utils/time'
 import { readTurnCollapseConfig } from '@/utils/turnCollapseConfig'
+import { readTurnTokensConfig } from '@/utils/turnTokensConfig'
 import { KV_HYDRATED_EVENT } from '@/utils/persist'
 import { useTick } from '@/hooks/useTick'
 import { copyText, copyTextWithImages, useCopyFeedback } from '@/utils/clipboard'
@@ -797,8 +798,8 @@ function AssistantBubble({
     () => (segments ? segments.flatMap((s) => s.msg.parts) : parts),
     [segments, parts],
   )
-  // 合并轮组 footer：耗时跨段（lead.created → 末段 completed）；token 统计已随
-  // footer 展示撤除，不再跨段求和
+  // 合并轮组 footer：耗时跨段（lead.created → 末段 completed）；tokens 已由
+  // mergeTurnMessages.sumTokens 汇总在 lead.info.tokens，footer 直接读该值
   const footerInfo = useMemo(() => {
     if (!segments) return info
     const lastInfo = segments[segments.length - 1].msg.info
@@ -1288,6 +1289,7 @@ function MessageFooter({
   fork?: { busy: boolean; onClick: () => void; menu?: ReactNode; onCloseMenu?: () => void }
 }) {
   const { t } = useTranslation()
+  const turnTokensEnabled = readTurnTokensConfig().enabled
   const { state: copyState, showResult: showCopyResult } = useCopyFeedback(1200)
   // 分叉菜单 portal（0.4.6）：footer 整行 opacity:0.8（淡显），复合透明不可被子级
   // 抵消——菜单挂 footer 子树会透出底下消息内容（真机 2026-11-14 反馈）。portal 到
@@ -1335,6 +1337,22 @@ function MessageFooter({
         </span>
       )}
       {info.cost ? <span className="msg__footer-cost">${info.cost.toFixed(4)}</span> : null}
+      {info.role === 'assistant' && turnTokensEnabled && info.tokens && info.tokens.total > 0 ? (
+        <span
+          className="msg__footer-tokens"
+          title={t('chat.message.tokensTitle', {
+            input: (info.tokens.input ?? 0).toLocaleString(),
+            output: (info.tokens.output ?? 0).toLocaleString(),
+            cache: (info.tokens.cache?.read ?? 0).toLocaleString(),
+            reasoning: (info.tokens.reasoning ?? 0).toLocaleString(),
+          })}
+        >
+          {t('chat.message.tokensInOut', {
+            input: compactTokens(info.tokens.input ?? 0),
+            output: compactTokens(info.tokens.output ?? 0),
+          })}
+        </span>
+      ) : null}
       {(copy || fork) && (
         // 操作按钮组容器：推尾（margin-left:auto）只挂容器一处——挂在两个按钮上会
         // 均分剩余空间，复制/分叉被撑开到中间和最右（窄屏换行后同样松散）

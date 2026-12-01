@@ -39,6 +39,8 @@
     "imageZoomReset": "重置縮放",
     "working": "工作中",
     "worked": "已工作",
+    "tokensInOut": "{{input}} in · {{output}} out",
+    "tokensTitle": "輸入 {{input}} · 輸出 {{output}} · 快取讀 {{cache}} · 思考 {{reasoning}}",
     "processLabel": "執行過程",
     "processThoughts": "思考 {{count}} 次",
     "processTools": "{{count}} 個工具",

@@ -39,6 +39,8 @@
     "imageZoomReset": "Reset zoom",
     "working": "Working",
     "worked": "Worked",
+    "tokensInOut": "{{input}} in · {{output}} out",
+    "tokensTitle": "Input {{input}} · Output {{output}} · Cache read {{cache}} · Reasoning {{reasoning}}",
     "processLabel": "Execution process",
     "processThoughts": "Thoughts ×{{count}}",
     "processTools": "Tools ×{{count}}",

@@ -2,8 +2,8 @@
   "title": "設定",
   "backToChat": "チャットに戻る",
   "tabs": {
-    "basic": "基本設定",
-    "models": "モデル管理",
+    "basic": "基本",
+    "models": "モデル",
     "usage": "使用量",
     "memory": "メモリ",
     "skills": "スキル",
@@ -14,8 +14,47 @@
     "browserDown": "ブラウザ（チャネル利用不可）",
     "other": "その他",
     "processes": "プロセス",
-    "computer": "コンピューター操作",
-    "kb": "ナレッジベース"
+    "computer": "PC操作",
+    "kb": "ナレッジ",
+    "plugins": "プラグイン"
+  },
+  "plugins": {
+    "refresh": "更新",
+    "searchPlaceholder": "プラグインを検索",
+    "category": "カテゴリ",
+    "allCategories": "すべてのカテゴリ",
+    "installedTitle": "インストール済み",
+    "marketTitle": "プラグインマーケット",
+    "restorableTitle": "復元可能な組み込みプラグイン",
+    "emptyInstalled": "インストール済みのプラグインはありません",
+    "emptyMarket": "一致するプラグインがありません",
+    "loading": "プラグインを読み込み中…",
+    "error": "読み込み失敗：{{error}}",
+    "unsupported": "現在の CLI はプラグインマーケットに対応していません",
+    "unsupportedHint": "ZCode CLI をアップグレードして再試行してください",
+    "retry": "再試行",
+    "install": "インストール",
+    "installing": "インストール中…",
+    "installed": "インストール済み",
+    "enabled": "有効",
+    "disabled": "無効",
+    "enable": "有効化",
+    "disable": "無効化",
+    "uninstall": "アンインストール",
+    "update": "更新",
+    "restore": "復元",
+    "desktopOnly": "デスクトップ専用",
+    "desktopOnlyHint": "このプラグインは ZCode デスクトップのレンダラーが必要で、JetBrains プラグインでは使用できません",
+    "version": "v{{version}}",
+    "scopeUser": "ユーザー",
+    "scopeWorkspace": "ワークスペース",
+    "confirmUninstallTitle": "プラグインをアンインストール",
+    "confirmUninstallBody": "「{{name}}」をアンインストールしますか？スキル、コマンド、MCP、フックも削除されます。",
+    "opFailed": "操作失敗：{{error}}",
+    "newSessionHint": "インストールまたは切り替え後、新しいセッションで反映されます",
+    "diagnostics": "診断",
+    "showAll": "すべて表示（{{count}}）",
+    "showLess": "折りたたむ"
   },
   "processesView": {
     "desc": "常駐 app-server はプロジェクトウィンドウごとに 1 つ、タブ間で共有されます。プロセスを終了すると実行中のターンが中断されますが、次回利用時に自動的に再起動されます。",
@@ -278,6 +317,13 @@
       "saved": "保存済み",
       "placeholder": "例：タイプマーカーは feat#/fix# 形式（scope 括弧なし）；本文は何を・なぜを先に要約",
       "hint": "内蔵仕様より優先。最近のコミット件名をスタイル参照として自動取得。空欄でデフォルト形式"
+    },
+    "turnTokensTitle": "ターン別トークン表示",
+    "turnTokens": {
+      "title": "ターン別トークン表示",
+      "desc": "各アシスタント返信の下に今回の入力/出力トークンを表示",
+      "onHint": "クリックでターン別トークン表示を有効化",
+      "offHint": "クリックでターン別トークン表示を無効化"
     }
   }
 }

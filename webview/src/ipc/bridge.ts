@@ -1000,6 +1000,64 @@ function mockModelProviders(): import('../types/messages').ModelManageProvider[]
   return _mockProviders
 }
 
+/** dev mock：插件市场状态（模块级有状态，安装/启停/卸载后列表即时反映）*/
+const _mockInstalledPlugins = new Set<string>(['zcode-guide@zcode-plugins-official'])
+const _mockDisabledPlugins = new Set<string>()
+
+function mockPluginsOverview(): import('../types/messages').PluginsOverviewData {
+  const available: import('../types/messages').PluginAvailableSummary[] = [
+    {
+      id: 'zcode-guide@zcode-plugins-official', name: 'zcode-guide', marketplace: 'zcode-plugins-official',
+      description: 'ZCode usage guide and diagnostics', version: '0.1.0',
+      installed: _mockInstalledPlugins.has('zcode-guide@zcode-plugins-official'),
+      componentTypes: ['skill'], listing: { displayName: 'ZCode Guide', category: 'guides', publisherType: 'official' },
+    },
+    {
+      id: 'github@zcode-plugins-official', name: 'github', marketplace: 'zcode-plugins-official',
+      description: 'GitHub CLI workflows for commits, pull requests, issues, releases and Actions',
+      version: '1.2.0', installed: _mockInstalledPlugins.has('github@zcode-plugins-official'),
+      componentTypes: ['skill', 'command', 'mcp'], listing: { displayName: 'GitHub', category: 'developer-tools', publisherType: 'official' },
+    },
+    {
+      id: 'lark-cli@zcode-plugins-official', name: 'lark-cli', marketplace: 'zcode-plugins-official',
+      description: 'Lark CLI workflows for docs, sheets, Base, calendar and messaging',
+      version: '0.9.1', installed: _mockInstalledPlugins.has('lark-cli@zcode-plugins-official'),
+      componentTypes: ['skill', 'mcp'], listing: { displayName: 'Lark CLI', category: 'utilities', publisherType: 'official' },
+    },
+    {
+      id: 'excalidraw@external-plugins', name: 'excalidraw', marketplace: 'external-plugins',
+      description: 'Create and edit diagrams with Excalidraw', version: '0.2.3',
+      installed: _mockInstalledPlugins.has('excalidraw@external-plugins'),
+      componentTypes: ['ui'], listing: { displayName: 'Excalidraw', category: 'productivity', publisherType: 'community' },
+    },
+  ]
+  const installed: import('../types/messages').PluginInstalledSummary[] = available
+    .filter((p) => _mockInstalledPlugins.has(p.id))
+    .map((p) => ({
+      id: p.id,
+      name: p.name,
+      marketplace: p.marketplace,
+      description: p.description,
+      version: p.version,
+      enabled: !_mockDisabledPlugins.has(p.id),
+      scope: 'user',
+      componentTypes: p.componentTypes,
+      ...(p.name === 'github' ? { updateStatus: 'update-available' as const, latestVersion: '1.3.0' } : {}),
+      listing: p.listing,
+    }))
+  return {
+    marketplaces: [
+      { id: 'zcode-plugins-official', name: 'ZCode Official', description: 'Official plugins', pluginCount: 3, isOfficial: true },
+      { id: 'external-plugins', name: 'External Plugins', description: 'Community UI plugins', pluginCount: 1 },
+    ],
+    availablePlugins: available,
+    installedPlugins: installed,
+    restorableBuiltins: [],
+    diagnostics: [],
+    capability: { supported: true },
+  }
+}
+
 /** dev mock：插件内新增的自定义 MCP 服务器（模块级有状态，listMcpServers 时合并展示）*/
 const mockCustomMcpServers: import('../types/messages').McpServerInfo[] = [
   // 预置一台 untrusted（验信任按钮全流程：信任→翻转 disconnected）
@@ -1237,9 +1295,54 @@ function mockResponse(req: JavaRequest): JavaResponse | null {
       }
     case 'modelRemigrateBuiltins':
       return { op: 'modelRemigrated', ok: true, migrated: ['BigModel Coding Plan'] }
+    case 'pluginsOverview':
+      return { op: 'pluginsOverview', supported: true, data: mockPluginsOverview() }
+    case 'pluginsInstall': {
+      _mockInstalledPlugins.add(`${req.pluginName}@${req.marketplace}`)
+      return { op: 'pluginsOperation', action: 'install', ok: true }
+    }
+    case 'pluginsSetEnabled': {
+      if (req.enabled) _mockDisabledPlugins.delete(req.pluginId)
+      else _mockDisabledPlugins.add(req.pluginId)
+      return { op: 'pluginsOperation', action: 'setEnabled', ok: true }
+    }
+    case 'pluginsUninstall': {
+      _mockInstalledPlugins.delete(req.pluginId)
+      _mockDisabledPlugins.delete(req.pluginId)
+      return { op: 'pluginsOperation', action: 'uninstall', ok: true }
+    }
+    case 'pluginsUpdate':
+      return { op: 'pluginsOperation', action: 'update', ok: true }
+    case 'pluginsRestoreBuiltin':
+      return { op: 'pluginsOperation', action: 'restoreBuiltin', ok: true }
     case 'getUsage':
       // mock：27.9% 上下文使用率（与真实场景接近）
       return { op: 'usage', sessionId: req.sessionId, used: 278937, size: 1000000, hitRate: 0.988 }
+    case 'getSessionUsage':
+      // mock：当前会话累计 token（圆环弹层「本会话用量」）
+      return {
+        op: 'sessionUsage',
+        sessionId: req.sessionId,
+        data: {
+          sessionId: req.sessionId,
+          totalTokens: 285600,
+          inputTokens: 271200,
+          outputTokens: 14400,
+          reasoningTokens: 3200,
+          cacheCreationTokens: 1200,
+          cacheReadTokens: 198000,
+          modelRequestCount: 46,
+          modelErrorCount: 1,
+        },
+      }
+    case 'modelFetchModels':
+      // mock：渠道模型拉取（编辑弹窗可验勾选/已添加标记、上下文/输出预填）
+      return {
+        op: 'providerModelsFetched',
+        ok: true,
+        models: ['deepseek-chat', 'deepseek-reasoner', 'deepseek-vl', 'deepseek-coder'],
+        meta: { 'deepseek-chat': { context: 1_000_000, output: 65_536 } },
+      }
     case 'getQuota':
       // mock：额度数据（5h 池 86% / 每周 64% / 工具调用 40%）；number 对齐官方
       // (type,unit,number) 三标准窗挑选，dev 模式可验窗口卡与横幅；provider* 模拟订阅渠道凭证提示

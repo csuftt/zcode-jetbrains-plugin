@@ -39,6 +39,8 @@
     "imageZoomReset": "배율 초기화",
     "working": "작업 중",
     "worked": "작업 완료",
+    "tokensInOut": "{{input}} in · {{output}} out",
+    "tokensTitle": "입력 {{input}} · 출력 {{output}} · 캐시 읽기 {{cache}} · 사고 {{reasoning}}",
     "processLabel": "실행 과정",
     "processThoughts": "생각 ×{{count}}",
     "processTools": "도구 ×{{count}}",

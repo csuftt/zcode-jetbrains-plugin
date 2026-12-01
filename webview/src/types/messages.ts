@@ -658,6 +658,8 @@ export type JavaRequest =  | { op: 'askUserPendingState' }
   /** 删除自定义渠道（含其全部模型）*/
   | { op: 'modelRemoveProvider'; providerId: string }
   | { op: 'modelReorderProviders'; providerIds: string[] }
+  /** 从自定义供应商接口拉取可用模型 ID（编辑弹窗「拉取模型」，不落盘）*/
+  | { op: 'modelFetchModels'; baseURL: string; kind: 'anthropic' | 'openai-compatible'; apiKey: string }
   /** 重新执行内置渠道迁移（v2）：清一次性标记 + 立跑兜底迁移，回包 modelRemigrated */
   | { op: 'modelRemigrateBuiltins' }
   | { op: 'setModel'; sessionId: string; modelId: string; providerId: string }
@@ -671,6 +673,8 @@ export type JavaRequest =  | { op: 'askUserPendingState' }
   | { op: 'pickFiles' }
   | { op: 'getUsage'; sessionId: string }
   | { op: 'getSessionDebug'; sessionId: string }
+  /** 当前会话累计 token（session/usage；圆环弹层「本会话用量」）*/
+  | { op: 'getSessionUsage'; sessionId: string }
   | { op: 'getQuota' }
   /** 额度历史采样（用量页「额度趋势」；days 缺省 7，服务端夹在 1..60）*/
   | { op: 'getQuotaHistory'; days?: number }
@@ -739,6 +743,13 @@ export type JavaRequest =  | { op: 'askUserPendingState' }
   | { op: 'mcpTrustServer'; name: string; declarationDigest: string; trusted?: boolean; workspacePath?: string }
   /** MCP 连接日志（CLI 落盘的 mcp.* 事件，今天+昨天文件尾部）*/
   | { op: 'getMcpLogs' }
+  /** 插件市场总览（官方 plugins/overview；workspacePath 缺省回退项目根）*/
+  | { op: 'pluginsOverview'; workspacePath?: string }
+  | { op: 'pluginsInstall'; workspacePath?: string; pluginName: string; marketplace: string; scope?: 'user' | 'workspace' }
+  | { op: 'pluginsSetEnabled'; workspacePath?: string; pluginId: string; enabled: boolean; scope?: 'user' | 'workspace' }
+  | { op: 'pluginsUninstall'; workspacePath?: string; pluginId: string }
+  | { op: 'pluginsUpdate'; workspacePath?: string; pluginId: string }
+  | { op: 'pluginsRestoreBuiltin'; workspacePath?: string; pluginId: string }
   /** 模型调用轨迹（CLI 落盘的 model-io jsonl，debug+rollout 双目录尾部）*/
   | { op: 'getModelTrajectory'; sessionId: string }
   /** ::visualize 内联可视化打开：校验白名单路径换 /viz/<token> URL（singlefile 降级回 html 走 srcdoc）*/
@@ -1029,6 +1040,87 @@ export interface SessionDebugSummary {
     totalCacheReadTokens: number
     hitRate: number | null
   } | null
+}
+
+/** session/usage 应答（当前会话累计 token，服务端按 model_usage 聚合）*/
+export interface SessionUsageData {
+  sessionId: string
+  totalTokens: number
+  inputTokens: number
+  outputTokens: number
+  reasoningTokens: number
+  cacheCreationTokens: number
+  cacheReadTokens: number
+  modelRequestCount: number
+  modelErrorCount: number
+}
+
+/** 插件市场条目展示信息（官方 marketplace listing 的可选投影）*/
+export interface PluginStoreListing {
+  displayName?: string
+  displayNameI18n?: Record<string, string>
+  descriptionI18n?: Record<string, string>
+  icon?: string
+  category?: string
+  publisherType?: 'official' | 'community'
+  author?: string
+  homepage?: string
+  requiresPaidPlan?: boolean
+  regions?: string[]
+}
+
+export interface PluginMarketplaceSummary {
+  id: string
+  name: string
+  description?: string
+  lastUpdated?: string
+  pluginCount: number
+  isOfficial?: boolean
+  featured?: string[]
+  refreshFailure?: { code: string; failedAt: string; message: string }
+}
+
+export interface PluginAvailableSummary {
+  id: string
+  name: string
+  marketplace: string
+  description?: string
+  version?: string
+  installed: boolean
+  componentTypes?: string[]
+  listing?: PluginStoreListing
+}
+
+export interface PluginInstalledSummary {
+  id: string
+  name: string
+  marketplace: string
+  description?: string
+  version?: string
+  enabled: boolean
+  scope: 'user' | 'workspace'
+  installPath?: string
+  installedAt?: string
+  componentTypes?: string[]
+  updateStatus?: 'none' | 'update-available' | 'version-changed'
+  latestVersion?: string
+  listing?: PluginStoreListing
+}
+
+export interface PluginDiagnostic {
+  code: string
+  message: string
+  severity: string
+  pluginId?: string
+}
+
+export interface PluginsOverviewData {
+  marketplaces: PluginMarketplaceSummary[]
+  availablePlugins: PluginAvailableSummary[]
+  installedPlugins: PluginInstalledSummary[]
+  restorableBuiltins: PluginAvailableSummary[]
+  diagnostics: PluginDiagnostic[]
+  capability: { supported: boolean; reason?: string }
 }
 
 /** 斜杠命令项（输入框 / 快捷选择，Kotlin 端磁盘扫描）*/
@@ -1396,6 +1488,12 @@ export interface AutoArchiveRecord {
   sessions: AutoArchivedSessionRef[]
 }
 
+/** 模型目录条目附带的能力（接口给出时才有；用于新增行预填上下文/最大输出）*/
+export interface ProviderModelMeta {
+  context?: number
+  output?: number
+}
+
 export type JavaResponse =
   /** workspacePath=请求作用域回显：前端丢弃晚到的旧目录响应（快速连切防串台）*/
   | { op: 'listSessions'; sessions: SessionInfo[]; workspacePath?: string }
@@ -1616,6 +1714,8 @@ export type JavaResponse =
   | { op: 'modelSetProviderKey'; ok: boolean; providerId: string; cleared: boolean }
   /** 自定义渠道增/改/删回包：ok=false 时 error 在编辑弹窗内提示（不进全局错误条）*/
   | { op: 'modelProviderSaved'; ok: boolean; action: 'add' | 'update' | 'remove'; providerId: string; error?: string }
+  /** 渠道模型拉取回包：models 去重排序；meta 为可选的上下文/输出能力；ok=false 时 error 在编辑弹窗内提示 */
+  | { op: 'providerModelsFetched'; ok: boolean; models: string[]; meta?: Record<string, ProviderModelMeta>; error?: string }
   | { op: 'modelProvidersReordered'; ok: boolean }
   /** 重迁回包：migrated = 迁入渠道显示名（空 = 旧配置无可迁移渠道）；ok=false 时 error 有文案 */
   | { op: 'modelRemigrated'; ok: boolean; migrated?: string[]; error?: string }
@@ -1643,6 +1743,9 @@ export type JavaResponse =
   | { op: 'sessionDebug'; sessionId: string; rounds?: SessionDebugRound[]; cache?: SessionDebugSummary['cache'] }
   /** P2 同 usageError：streaming 期轮询失败静默（会话未 active / agent 刚重启快照为空）*/
   | { op: 'sessionDebugError'; sessionId: string; message: string }
+  /** 当前会话累计 token（session/usage）；error 时静默保留旧值 */
+  | { op: 'sessionUsage'; sessionId: string; data?: SessionUsageData; error?: string }
+  | { op: 'sessionUsageError'; sessionId: string; message: string }
   // providerId/providerName：monitor 三路 HTTP 实际取 key 的渠道（回退链不筛身份，
   // 可能落到非 coding-plan 渠道，用量页据此提示数据口径）
   | { op: 'quota'; data?: QuotaData | null; error?: string; providerId?: string; providerName?: string; providerKeyMasked?: string }
@@ -1700,6 +1803,10 @@ export type JavaResponse =
   | { op: 'mcpServerTrusted'; ok: boolean; name?: string; error?: string }
   /** MCP 连接日志条目（McpLogReader 读 CLI jsonl，中文摘要已拼好）*/
   | { op: 'mcpLogs'; logs: McpLogEntry[] }
+  /** 插件市场总览（supported=false = 当前 CLI 无插件市场能力）*/
+  | { op: 'pluginsOverview'; supported: boolean; data?: PluginsOverviewData; error?: string }
+  /** 插件市场写操作回执（安装/启停/卸载/更新/恢复内置）*/
+  | { op: 'pluginsOperation'; action: 'install' | 'setEnabled' | 'uninstall' | 'update' | 'restoreBuiltin'; ok: boolean; error?: string }
   /** 模型调用轨迹（ModelIoTrajectoryReader 读 model-io jsonl；error 存在 = 读取失败）*/
   | { op: 'modelTrajectoryResult'; sessionId: string; records?: TrajectoryRecord[]; sourceFiles?: string[]; truncated?: boolean; totalCount?: number; error?: string }
   /** envStatus 存在 = 环境前置检查失败（EnvCheckException），前端据此刷新环境提醒条；

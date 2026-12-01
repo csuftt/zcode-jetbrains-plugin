@@ -8,6 +8,9 @@
  * 只显示最终结论，点「执行过程」折叠栏展开；关闭则完整展开、可手动收起。
  * 消息渲染时读取，切回聊天视图（ChatView 重挂）即应用新值。
  *
+ * 每轮 token 标注（默认开启，utils/turnTokensConfig.ts）：assistant footer 是否
+ * 显示本轮输入/输出 token；读取方=MessageBubble（渲染时取值），无需消息往返。
+ *
  * 提问自动继续（默认关闭=一直等待，utils/askUserConfig.ts）：与 ZCode 客户端
  * 不同源的插件自有配置——开启后 Agent 提问 5 分钟未回答自动继续；关闭（默认）
  * 则当前和后续提问一直等待回答（弹窗无倒计时不自动关闭）。persist kv 通道存储，
@@ -54,6 +57,7 @@ import { PlanBadge } from './PlanBadge'
 import { readNotifyConfig, writeNotifyConfig } from '@/utils/notifyConfig'
 import { readEnhanceConfig, writeEnhanceConfig, type EnhanceModel } from '@/utils/enhanceConfig'
 import { readTurnCollapseConfig, writeTurnCollapseConfig, type TurnCollapseConfig } from '@/utils/turnCollapseConfig'
+import { readTurnTokensConfig, writeTurnTokensConfig } from '@/utils/turnTokensConfig'
 import { readAskUserAutoConfig, writeAskUserAutoConfig } from '@/utils/askUserConfig'
 import {
   AUTO_COMPACT_PERCENT_MAX,
@@ -73,6 +77,7 @@ export function BehaviorSettings() {
   const [config, setConfig] = useState(readNotifyConfig)
   const [enhance, setEnhance] = useState(readEnhanceConfig)
   const [collapse, setCollapse] = useState(readTurnCollapseConfig)
+  const [turnTokens, setTurnTokens] = useState(readTurnTokensConfig)
   const models = useStore((s) => s.models)
   const [modelOpen, setModelOpen] = useState(false)
   // 提问自动继续（插件自有 persist kv 配置，默认关=一直等待回答）
@@ -101,6 +106,12 @@ export function BehaviorSettings() {
     const next = { ...askUserAuto, ...patch }
     setAskUserAuto(next)
     writeAskUserAutoConfig(next)
+  }
+
+  const updateTurnTokens = (patch: Partial<typeof turnTokens>) => {
+    const next = { ...turnTokens, ...patch }
+    setTurnTokens(next)
+    writeTurnTokensConfig(next)
   }
 
   const updateAutoCompact = (patch: Partial<typeof autoCompact>) => {
@@ -180,6 +191,20 @@ export function BehaviorSettings() {
           <span className="codicon codicon-info" />
           <span>{t('settings.behavior.turnCollapseEnabled.hint')}</span>
         </small>
+      </section>
+      <section className="basic-settings__section">
+        <div className="basic-settings__field-header">
+          <span className="basic-settings__field-label">{t('settings.behavior.turnTokensTitle')}</span>
+        </div>
+        <SettingToggle
+          icon="codicon-symbol-numeric"
+          title={t('settings.behavior.turnTokens.title')}
+          desc={t('settings.behavior.turnTokens.desc')}
+          on={turnTokens.enabled}
+          onToggle={() => updateTurnTokens({ enabled: !turnTokens.enabled })}
+          onHint={t('settings.behavior.turnTokens.offHint')}
+          offHint={t('settings.behavior.turnTokens.onHint')}
+        />
       </section>
       <section className="basic-settings__section">
         <div className="basic-settings__field-header">

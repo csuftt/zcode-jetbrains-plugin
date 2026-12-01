@@ -47,7 +47,7 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup()
-  useStore.setState({ sendMessage: realSendMessage, contextUsage: null })
+  useStore.setState({ sendMessage: realSendMessage, contextUsage: null, sessionUsage: null, sessionUsageLoading: false })
 })
 
 const ring = () => document.querySelector('.context-ring') as HTMLElement
@@ -119,5 +119,47 @@ describe('已用行尾的自动压缩阈值后缀', () => {
     fireEvent.mouseEnter(ring())
     expect(suffix()).toBeNull()
     expect(screen.getByText('等待会话数据…')).toBeTruthy()
+  })
+})
+
+describe('本会话用量', () => {
+  const usage = {
+    sessionId: 's1',
+    totalTokens: 285600,
+    inputTokens: 271200,
+    outputTokens: 14400,
+    reasoningTokens: 3200,
+    cacheCreationTokens: 1200,
+    cacheReadTokens: 198000,
+    modelRequestCount: 46,
+    modelErrorCount: 1,
+  }
+
+  it('hover 显示会话累计 token 与请求/错误数', () => {
+    useStore.setState({
+      contextUsage: { used: 50000, size: 190000, hitRate: 0.8 },
+      sessionUsage: usage,
+      sessionUsageLoading: false,
+    })
+    render(<ContextRing />)
+    fireEvent.mouseEnter(ring())
+    expect(screen.getByText('本会话用量')).toBeTruthy()
+    // 每行一组数据（不再有「本轮」重复区块）
+    for (const label of ['Token 总量', '输入 / 输出', '缓存读 / 思考', '请求 / 错误']) {
+      expect(screen.getByText(label)).toBeTruthy()
+    }
+    expect(screen.getByText(/46\s*\/\s*1/)).toBeTruthy()
+    expect(screen.queryByText('本轮')).toBeNull()
+  })
+
+  it('加载中且无数据时显示加载占位', () => {
+    useStore.setState({
+      contextUsage: { used: 50000, size: 190000, hitRate: 0.8 },
+      sessionUsage: null,
+      sessionUsageLoading: true,
+    })
+    render(<ContextRing />)
+    fireEvent.mouseEnter(ring())
+    expect(screen.getByText('用量加载中…')).toBeTruthy()
   })
 })

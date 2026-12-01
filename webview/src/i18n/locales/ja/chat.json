@@ -39,6 +39,8 @@
     "imageZoomReset": "拡大をリセット",
     "working": "処理中",
     "worked": "処理済み",
+    "tokensInOut": "{{input}} in · {{output}} out",
+    "tokensTitle": "入力 {{input}} · 出力 {{output}} · キャッシュ読取 {{cache}} · 思考 {{reasoning}}",
     "processLabel": "実行プロセス",
     "processThoughts": "思考 ×{{count}}",
     "processTools": "ツール ×{{count}}",

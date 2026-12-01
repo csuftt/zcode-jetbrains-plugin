@@ -111,6 +111,14 @@
       "other": "その他"
     }
   },
+  "session": {
+    "title": "このセッションの使用量",
+    "total": "合計トークン",
+    "inputOutput": "入力 / 出力",
+    "cacheReasoning": "キャッシュ読取 / 思考",
+    "requestsErrors": "リクエスト / エラー",
+    "loading": "使用量を読み込み中…"
+  },
   "speed": {
     "title": "生成速度",
     "live": "{{tps}} tok/s",
