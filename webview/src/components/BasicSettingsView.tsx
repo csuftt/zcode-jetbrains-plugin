@@ -778,12 +778,12 @@ function EnvironmentSettings() {
               {envStatus.cli.version ?? t('settings.env.cli.found')}
             </span>
           )}
-          {envStatus?.cli.generation && (
+          {envStatus?.cli.clientVersion && (
             <span
-              className="basic-settings__version-badge is-generation"
-              title={t(`settings.env.cli.generation.${envStatus.cli.generation}.hint`)}
+              className="basic-settings__version-badge is-client"
+              title={t('settings.env.cli.clientVersionHint')}
             >
-              {t(`settings.env.cli.generation.${envStatus.cli.generation}.label`)}
+              {t('settings.env.cli.clientVersionBadge', { version: envStatus.cli.clientVersion })}
             </span>
           )}
         </div>

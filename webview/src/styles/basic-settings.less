@@ -437,8 +437,8 @@
     color: var(--status-error);
   }
 
-  /* 判代标识徽章：架构信息而非健康状态，用 accent 中性色调 */
-  &.is-generation {
+  /* 客户端版本徽章：CLI 版本之外的补充信息，用 accent 中性色调区分于健康状态 */
+  &.is-client {
     background: color-mix(in srgb, var(--accent-primary) 16%, transparent);
     color: var(--accent-primary);
   }

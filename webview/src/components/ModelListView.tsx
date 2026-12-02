@@ -698,11 +698,6 @@ export function ModelListView() {
             <span className="codicon codicon-info" />
             {t('models.toolbarHint')}
           </span>
-          {newCli && (
-            <span className="model-list-view__gen-badge" title={t('models.genBadgeV2Hint')}>
-              {t('models.genBadgeV2')}
-            </span>
-          )}
         </div>
         <div className="model-list-view__toolbar-row">
         <div className="settings-search">

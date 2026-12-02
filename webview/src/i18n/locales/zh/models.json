@@ -1,7 +1,5 @@
 {
   "toolbarHint": "内置渠道以 Zcode 客户端为准；自定义渠道可在插件内增删改",
-  "genBadgeV2": "供应商注册表体系",
-  "genBadgeV2Hint": "渠道体系 v2：自定义供应商（provider_config.json）与客户端共用同一配置、插件内增删改即时生效；官方账号渠道（OAuth 登录）由插件解析激活",
   "add": "新增渠道",
   "refreshTitle": "重新读取配置文件",
   "searchPlaceholder": "搜索模型 / 供应商",

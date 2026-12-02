@@ -241,16 +241,8 @@
       "placeholder": "留空自動檢測標準安裝位置",
       "hint": "zcode.cjs 檔案路徑（非標準位置安裝時填寫）。儲存時驗證檔案存在；清空並儲存恢復自動檢測",
       "found": "已找到",
-      "generation": {
-        "v1": {
-          "label": "內建渠道體系",
-          "hint": "渠道體系 v1：模型渠道來自用戶端登入（config.json），可在外掛內管理 API Key"
-        },
-        "v2": {
-          "label": "供應商註冊表體系",
-          "hint": "渠道體系 v2：模型渠道由供應商註冊表統一管理——自訂供應商（provider_config.json）可在外掛內增刪改，官方帳號渠道（OAuth 登入）由外掛解析啟用"
-        }
-      }
+      "clientVersionBadge": "用戶端 {{version}}",
+      "clientVersionHint": "ZCode 用戶端版本（讀自用戶端安裝目錄）；手動指定用戶端之外的 zcode.cjs 時不顯示"
     },
     "cdp": {
       "label": "CDP 連接埠檔案",

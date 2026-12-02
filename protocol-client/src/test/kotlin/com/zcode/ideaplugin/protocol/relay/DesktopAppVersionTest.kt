@@ -50,19 +50,23 @@ class DesktopAppVersionTest {
         assertNull(DesktopAppVersion.read(tmp.resolve("other").resolve("zcode.cjs").also { it.toFile().parentFile.mkdirs(); it.toFile().writeText("//") }))
     }
 
-    /** 构造最小 asar：u32 头（pickle/padded/padded/actual）+ 目录 JSON + 4 对齐 padding + package.json 内容 */
+    /** 构造最小 asar（真机布局：u32 头 4/头 pickle 总长/头 pickle payload/JSON 长度，
+     *  JSON 后跟 NUL 与 4 字节对齐 padding，再是 data 区） */
     private fun buildAsar(packageJson: String, dirJson: String = """{"files":{"package.json":{"offset":"0","size":${packageJson.length}}}}"""): Path {
         val dirBytes = dirJson.toByteArray(Charsets.UTF_8)
-        val padded = (dirBytes.size + 3) and 3.inv()
+        // 字符串区 after 长度字段的 padded 长度：NUL 结尾 + 整体（含 4 字节 length 字段）4 对齐
+        val chunkSize = ((dirBytes.size + 1 + 4 + 3) and 3.inv()) - 4
+        val headerPayload = 4 + chunkSize        // u32@8：length 字段 + 字符串区
+        val headerTotal = 8 + chunkSize          // u32@4：头 pickle 总长（含自身 4 字节长度字段）
         val out = tmp.resolve("app-asar-${System.nanoTime()}.asar")
         out.toFile().outputStream().use { fs ->
             fun u32(v: Int) = fs.write(byteArrayOf(
                 (v and 0xFF).toByte(), ((v shr 8) and 0xFF).toByte(),
                 ((v shr 16) and 0xFF).toByte(), ((v shr 24) and 0xFF).toByte()
             ))
-            u32(4); u32(padded); u32(padded); u32(dirBytes.size)
+            u32(4); u32(headerTotal); u32(headerPayload); u32(dirBytes.size)
             fs.write(dirBytes)
-            repeat(padded - dirBytes.size) { fs.write(0) }
+            repeat(chunkSize - dirBytes.size) { fs.write(0) }
             fs.write(packageJson.toByteArray(Charsets.UTF_8))
         }
         return out

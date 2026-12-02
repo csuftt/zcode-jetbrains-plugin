@@ -241,16 +241,8 @@
       "placeholder": "留空自动检测标准安装位置",
       "hint": "zcode.cjs 文件路径（非标准位置安装时填写）。保存时验证文件存在；清空并保存恢复自动检测",
       "found": "已找到",
-      "generation": {
-        "v1": {
-          "label": "内置渠道体系",
-          "hint": "渠道体系 v1：模型渠道来自客户端登录（config.json），可在插件内管理 API Key"
-        },
-        "v2": {
-          "label": "供应商注册表体系",
-          "hint": "渠道体系 v2：模型渠道由供应商注册表统一管理——自定义供应商（provider_config.json）可在插件内增删改，官方账号渠道（OAuth 登录）由插件解析激活"
-        }
-      }
+      "clientVersionBadge": "客户端 {{version}}",
+      "clientVersionHint": "ZCode 客户端版本（读自客户端安装目录）；手动指定客户端之外的 zcode.cjs 时不显示"
     },
     "cdp": {
       "label": "CDP 端口文件",

@@ -241,16 +241,8 @@
       "placeholder": "비워 두면 표준 설치 위치 자동 감지",
       "hint": "zcode.cjs 파일 경로(비표준 위치 설치 시 입력). 저장 시 파일 존재를 검증합니다. 비우고 저장하면 자동 감지로 복귀",
       "found": "찾음",
-      "generation": {
-        "v1": {
-          "label": "내장 채널 체계",
-          "hint": "채널 체계 v1: 모델 채널은 클라이언트 로그인(config.json)에서 가져오며, 플러그인에서 API Key를 관리할 수 있습니다"
-        },
-        "v2": {
-          "label": "공급자 레지스트리 체계",
-          "hint": "채널 체계 v2: 모델 채널은 공급자 레지스트리로 통합 관리됩니다. 사용자 지정 공급자(provider_config.json)는 플러그인에서 추가/수정할 수 있고, 공식 계정 채널(OAuth 로그인)은 플러그인이 해석하여 활성화합니다"
-        }
-      }
+      "clientVersionBadge": "클라이언트 {{version}}",
+      "clientVersionHint": "ZCode 클라이언트 버전(클라이언트 설치 디렉터리에서 읽음). 클라이언트 외부의 zcode.cjs를 지정하면 표시되지 않습니다"
     },
     "cdp": {
       "label": "CDP 포트 파일",

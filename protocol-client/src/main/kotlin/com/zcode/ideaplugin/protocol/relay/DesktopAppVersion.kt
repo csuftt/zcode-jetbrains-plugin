@@ -43,29 +43,36 @@ object DesktopAppVersion {
     }
 
     /**
-     * asar 布局（@electron/asar）：
-     *   [0..4)   pickle 头长度字段
-     *   [4..8)   json padded 长度（同 u32[2]）
-     *   [8..12)  json padded 长度
-     *   [12..16) json 实际字节数
-     *   [16..]   JSON 文件目录（files 树，offset 为 string 需转数值）
-     *   data 区起点 = 16 + jsonPadded
+     * asar 布局（@electron/asar / Chromium Pickle）：
+     *   [0..4)   u32=4（首个 pickle 的 payload 长度）
+     *   [4..8)   u32 头 pickle 总长（= 8 + 字符串区 padded 长度）
+     *   [8..12)  u32 头 pickle payload 长度（= 4 + 字符串区 padded 长度）
+     *   [12..16) u32 JSON 实际字节数
+     *   [16..]   JSON 文件目录（files 树，offset 为 string 需转数值；JSON 后跟 NUL
+     *            与 4 字节对齐 padding）
+     *   data 区起点 = 8 + u32[4]（等价 12 + u32[8]）。旧实现用 16 + u32[8]，真机
+     *   asar 整体偏 4 字节读出 garbage；单测 fixture 按错误布局手工构造所以没抓到。
      */
     internal fun readAsarPackageVersion(asar: Path): String? = runCatching {
         RandomAccessFile(asar.toFile(), "r").use { raf ->
+            val fileLen = raf.length()
             val head = ByteArray(16)
             raf.readFully(head)
-            val jsonPadded = leU32(head, 8)
+            val headerSize = leU32(head, 4)
             val jsonLen = leU32(head, 12)
             if (jsonLen <= 0 || jsonLen > MAX_HEADER_JSON_BYTES) return@use null
-            val jsonBytes = ByteArray(jsonLen)
+            val dataStart = 8L + headerSize
+            if (headerSize < 4 || dataStart > fileLen) return@use null
+            val jsonBytes = ByteArray(jsonLen.toInt())
             raf.readFully(jsonBytes)
             val pkgEntry = Json.parseToJsonElement(jsonBytes.decodeToString())
                 .jsonObject["files"]?.jsonObject?.get("package.json")?.jsonObject ?: return@use null
             val offset = pkgEntry["offset"]?.jsonPrimitive?.contentOrNull?.toLongOrNull() ?: return@use null
             val size = pkgEntry["size"]?.jsonPrimitive?.longOrNull ?: return@use null
             if (size <= 0 || size > MAX_PACKAGE_JSON_BYTES) return@use null
-            raf.seek(16L + jsonPadded + offset)
+            val pos = dataStart + offset
+            if (offset < 0 || pos < dataStart || pos + size > fileLen) return@use null
+            raf.seek(pos)
             val buf = ByteArray(size.toInt())
             raf.readFully(buf)
             Json.parseToJsonElement(buf.decodeToString())
@@ -74,13 +81,13 @@ object DesktopAppVersion {
     }.getOrNull()
 
     /** asar 目录树理论上可达数 MB，超限视为损坏文件拒绝解析 */
-    private const val MAX_HEADER_JSON_BYTES = 64 * 1024 * 1024
+    private const val MAX_HEADER_JSON_BYTES = 64L * 1024 * 1024
 
-    private const val MAX_PACKAGE_JSON_BYTES = 1024 * 1024
+    private const val MAX_PACKAGE_JSON_BYTES = 1024L * 1024
 
-    private fun leU32(buf: ByteArray, off: Int): Int =
-        (buf[off].toInt() and 0xFF) or
-            ((buf[off + 1].toInt() and 0xFF) shl 8) or
-            ((buf[off + 2].toInt() and 0xFF) shl 16) or
-            ((buf[off + 3].toInt() and 0xFF) shl 24)
+    private fun leU32(buf: ByteArray, off: Int): Long =
+        (buf[off].toLong() and 0xFF) or
+            ((buf[off + 1].toLong() and 0xFF) shl 8) or
+            ((buf[off + 2].toLong() and 0xFF) shl 16) or
+            ((buf[off + 3].toLong() and 0xFF) shl 24)
 }

@@ -241,16 +241,8 @@
       "placeholder": "Leave empty to auto-detect the standard install location",
       "hint": "Path to zcode.cjs (fill in for non-standard installs). File existence is verified on save; clear and save to restore auto-detection",
       "found": "Found",
-      "generation": {
-        "v1": {
-          "label": "Builtin channel system",
-          "hint": "Channel system v1: model channels come from the client login (config.json); API keys can be managed inside the plugin"
-        },
-        "v2": {
-          "label": "Provider registry system",
-          "hint": "Channel system v2: model channels are managed by the provider registry — custom providers (provider_config.json) are editable in the plugin, and official account channels (OAuth sign-in) are resolved and activated by the plugin"
-        }
-      }
+      "clientVersionBadge": "Client {{version}}",
+      "clientVersionHint": "ZCode client version (read from the client install directory); hidden when zcode.cjs is set to a script outside the client"
     },
     "cdp": {
       "label": "CDP Port File",

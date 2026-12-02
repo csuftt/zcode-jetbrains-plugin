@@ -1505,8 +1505,8 @@ export interface EnvCliStatus {
   found: boolean
   /** 形如 "0.16.5"（spawn `node <cli> --version`）；探测失败缺省 */
   version?: string
-  /** 协议代际标签："v1" = 内置渠道体系（config.json）/ "v2" = 供应商注册表体系（provider_config.json + 账号渠道）；判代失败缺省 */
-  generation?: string
+  /** ZCode 客户端版本（形如 "3.14.3"，读客户端安装目录 app.asar）；读不到缺省（不展示 chip） */
+  clientVersion?: string
   error?: string
   code?: string
   arg?: string

@@ -2396,7 +2396,7 @@ flowchart LR
         op: 'envStatus',
         status: {
           node: { configured: false, path: '/usr/local/bin/node', found: true, version: 'v20.11.1', versionTooLow: false, minVersion: 18 },
-          cli: { configured: false, path: 'C:\\Users\\mock\\AppData\\Local\\Programs\\ZCode\\resources\\glm\\zcode.cjs', found: true },
+          cli: { configured: false, path: 'C:\\Users\\mock\\AppData\\Local\\Programs\\ZCode\\resources\\glm\\zcode.cjs', found: true, version: '0.18.3', clientVersion: '3.14.3' },
           allOk: true,
         } satisfies EnvStatus,
       }
