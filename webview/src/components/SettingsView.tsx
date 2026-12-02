@@ -75,7 +75,8 @@ export function SettingsView({ onBack }: Props) {
 
   // glyph = Unicode 字形（codicon 字体无锚形；不用官方图标素材，避免版权问题）；
   // kbIcon = 内联 SVG 的知识库图标（与工具窗标题栏、聊天里的知识库工具卡同一本书）
-  // 顺序：插件/MCP/技能/钩子 四个扩展位按用户 12-01 指定顺序连排（原顺序在组内被打散）
+  // 顺序：插件/MCP/技能/钩子 四个扩展位按用户 12-01 指定顺序连排（原顺序在组内被打散）；
+  // 12-02：进程紧随钩子后、知识库提到子代理前，其余不动
   const navItems: { key: SettingsTab; icon?: string; glyph?: string; kbIcon?: boolean }[] = [
     { key: 'basic', icon: 'codicon-paintcan' },
     { key: 'models', icon: 'codicon-server-process' },
@@ -86,11 +87,11 @@ export function SettingsView({ onBack }: Props) {
     { key: 'skills', icon: 'codicon-library' },
     // U+2693 + U+FE0E：锚形强制文本呈现（单色，跟随按钮颜色而非彩色 emoji）
     { key: 'hooks', glyph: '⚓\uFE0E' },
+    { key: 'processes', icon: 'codicon-pulse' },
+    { key: 'kb', kbIcon: true },
     { key: 'agents', icon: 'codicon-robot' },
     { key: 'browser', icon: 'codicon-globe' },
     { key: 'computer', icon: 'codicon-device-desktop' },
-    { key: 'kb', kbIcon: true },
-    { key: 'processes', icon: 'codicon-pulse' },
     { key: 'other', icon: 'codicon-ellipsis' },
   ]
 
@@ -109,22 +110,27 @@ export function SettingsView({ onBack }: Props) {
       <div className="settings-view__main">
         {/* 左侧边栏：图标 + 常显文字标签（用户 12-01：悬浮提示难定位，文字直接放图标下方） */}
         <aside className="settings-view__sidebar">
-          {navItems.map((it) => (
-            <button
-              key={it.key}
-              className={cx('settings-view__nav-item', tab === it.key && 'active', it.key === 'browser' && browserDown && 'down')}
-              onClick={() => setTab(it.key)}
-            >
-              <span className="settings-view__nav-icon">
-                {it.kbIcon
-                  ? <KbIcon className="settings-view__nav-kb" />
-                  : it.glyph
-                    ? <span className="settings-view__nav-glyph">{it.glyph}</span>
-                    : <span className={cx('codicon', it.icon)} />}
-              </span>
-              <span className="settings-view__nav-label">{t(`settings.tabs.${it.key}`)}</span>
-            </button>
-          ))}
+          {navItems.map((it) => {
+            const label = t(`settings.tabs.${it.key}`)
+            // 电脑控制/四字全中文标签：降一档字号并单独限宽，长译文在原栏宽内折行（不撑开侧栏）
+            const compact = it.key === 'computer' || /^[\u4e00-\u9fff]{4,}$/.test(label)
+            return (
+              <button
+                key={it.key}
+                className={cx('settings-view__nav-item', compact && 'is-compact', tab === it.key && 'active', it.key === 'browser' && browserDown && 'down')}
+                onClick={() => setTab(it.key)}
+              >
+                <span className="settings-view__nav-icon">
+                  {it.kbIcon
+                    ? <KbIcon className="settings-view__nav-kb" />
+                    : it.glyph
+                      ? <span className="settings-view__nav-glyph">{it.glyph}</span>
+                      : <span className={cx('codicon', it.icon)} />}
+                </span>
+                <span className="settings-view__nav-label">{label}</span>
+              </button>
+            )
+          })}
         </aside>
 
         {/* 右侧内容区 */}

@@ -58,6 +58,17 @@ describe('设置页左栏与知识库跳转', () => {
     expect(idx('插件')).toBeLessThan(idx('MCP'))
     expect(idx('MCP')).toBeLessThan(idx('技能'))
     expect(idx('技能')).toBeLessThan(idx('钩子'))
+    // 12-02 顺序调整：进程紧随钩子后、知识库提到子代理前
+    expect(labels[idx('钩子') + 1]).toBe('进程')
+    expect(labels[idx('子代理') - 1]).toBe('知识库')
+  })
+
+  it('电脑控制为四字标签并套紧凑样式（保持既有栏宽）', () => {
+    const { container } = render(<SettingsView onBack={() => {}} />)
+    const computer = [...container.querySelectorAll('.settings-view__nav-label')]
+      .find((n) => n.textContent === '电脑控制')
+    expect(computer).toBeTruthy()
+    expect(computer!.closest('.settings-view__nav-item')!.className).toContain('is-compact')
   })
 
   it('跳转意图 kb：切到知识库分区、焦点落在远端地址输入框、意图被消费', () => {

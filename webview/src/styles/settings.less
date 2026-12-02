@@ -129,6 +129,21 @@
       max-width: 100%;
     }
 
+    /* 电脑控制/四字全中文标签：字号降一档 + 收窄左右间距 + 标签限宽。
+       fit-content 侧栏按子项 max-content 撑宽，长英文译文（Computer Control）
+       若不限宽会把整栏顶到 84px 上限；限宽后让它在原栏宽内折行。 */
+    &.is-compact {
+      margin: 0 2px;
+      padding-left: 1px;
+      padding-right: 1px;
+
+      .settings-view__nav-label {
+        font-size: calc(var(--fs-hint) - 1px);
+        letter-spacing: -0.2px;
+        max-width: 52px;
+      }
+    }
+
     &:hover {
       background: var(--bg-hover, rgba(128, 128, 128, 0.12));
       color: var(--text-primary);
