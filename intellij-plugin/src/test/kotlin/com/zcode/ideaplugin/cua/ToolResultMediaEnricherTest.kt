@@ -214,4 +214,39 @@ class ToolResultMediaEnricherTest {
         val out = ToolResultMediaEnricher.enrichMessagesWithRoots(sid, messages, listOf(tempDir))
         assertSame(messages, out, "已有 media 的 part 不动")
     }
+
+    /**
+     * 2026-12-02「后台进程异常中断」回归：工具输出里的 URL/UNC 形态（双斜杠开头、
+     * 图像扩展名结尾）在 Windows 上是 UNC 路径，isFile/length 会走 SMB 解析
+     * （实测 17.1s + 5.4s），且 enrich 跑在协议 reader 线程上——阻塞即拖死 app-server。
+     * 白名单必须先做纯字面判定，任何文件系统访问之前。
+     */
+    @Test
+    fun `lexical root check rejects UNC and URL shaped paths before filesystem access`() {
+        val uncLike = File("//" + "host/share/pic" + ".png")
+        val urlLike = File("https://" + "example.com/a/pic" + ".png")
+        val under = File(tempDir, "nested/pic" + ".png")
+
+        assertTrue(ToolResultMediaEnricher.isLexicallyUnderRoots(under, listOf(tempDir)))
+        assertFalse(ToolResultMediaEnricher.isLexicallyUnderRoots(uncLike, listOf(tempDir)))
+        assertFalse(ToolResultMediaEnricher.isLexicallyUnderRoots(urlLike, listOf(tempDir)))
+        assertFalse(
+            ToolResultMediaEnricher.isLexicallyUnderRoots(
+                File(tempDir, ".." + File.separator + "escape" + ".png"),
+                listOf(tempDir),
+            ),
+            "normalize 后越界的路径不应通过",
+        )
+    }
+
+    @Test
+    fun `url shaped image path in output is ignored and local artifact still injected`() {
+        val png = writePng(File(tempDir, "call_unc-tool-result" + ".png"), 40, 30)
+        val uncLike = "//" + "host/share/pic" + ".png"
+        val payload = resultPayload("call_unc", "remote: $uncLike\nlocal: ${png.absolutePath}")
+        val out = ToolResultMediaEnricher.enrichWithRoots(sid, payload, listOf(tempDir))
+        val media = out["result"]!!.jsonObject["display"]!!.jsonObject["media"]!!.jsonArray
+        assertEquals(1, media.size, "只应注入本地产物图，URL/UNC 形态跳过")
+        assertEquals("image/png", media[0].jsonObject["mimeType"]!!.jsonPrimitive.content)
+    }
 }
