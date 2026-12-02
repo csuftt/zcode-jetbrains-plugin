@@ -739,12 +739,18 @@ export type JavaRequest =  | { op: 'askUserPendingState' }
   | { op: 'mcpAddServer'; scope: 'user' | 'project'; name: string; entry: Record<string, unknown>; previousName?: string; workspacePath?: string }
   /** 删除自定义 MCP 服务器（仅 user/project；确认在弹窗，落盘回滚在 Kotlin）*/
   | { op: 'mcpDeleteServer'; scope: 'user' | 'project'; name: string; workspacePath?: string }
+  /** 启用/停用用户或项目级 MCP 服务器（写条目 enabled 字段，其余键保留）*/
+  | { op: 'mcpSetServerEnabled'; name: string; scope: 'user' | 'project'; enabled: boolean; workspacePath?: string }
   /** 工作区 MCP 信任授予（untrusted 卡片「信任」按钮；digest 来自列表 trustReview 原样带回）*/
   | { op: 'mcpTrustServer'; name: string; declarationDigest: string; trusted?: boolean; workspacePath?: string }
   /** MCP 连接日志（CLI 落盘的 mcp.* 事件，今天+昨天文件尾部）*/
   | { op: 'getMcpLogs' }
   /** 插件市场总览（官方 plugins/overview；workspacePath 缺省回退项目根）*/
   | { op: 'pluginsOverview'; workspacePath?: string }
+  /** 插件展示元数据（MCP/技能页分组：显示名 + 图标；只读投影）*/
+  | { op: 'pluginMeta'; workspacePath?: string }
+  /** 单个插件的组件明细（详情页分区：MCP/技能/命令/子智能体/Hooks）*/
+  | { op: 'pluginsDescribe'; workspacePath?: string; pluginName: string; marketplace: string }
   | { op: 'pluginsInstall'; workspacePath?: string; pluginName: string; marketplace: string; scope?: 'user' | 'workspace' }
   | { op: 'pluginsSetEnabled'; workspacePath?: string; pluginId: string; enabled: boolean; scope?: 'user' | 'workspace' }
   | { op: 'pluginsUninstall'; workspacePath?: string; pluginId: string }
@@ -1114,6 +1120,56 @@ export interface PluginDiagnostic {
   pluginId?: string
 }
 
+/** 插件组件明细分区（plugins/describe）*/
+export type PluginComponentKind = 'agent' | 'command' | 'skill' | 'hook' | 'mcp'
+
+export interface PluginComponentItem {
+  name: string
+  /** frontmatter/manifest 描述；缺失时省略 */
+  description?: string
+}
+
+export interface PluginComponentGroup {
+  kind: PluginComponentKind
+  items: PluginComponentItem[]
+}
+
+/** plugins/describe 结果（未安装候选从缓存清单解析）*/
+export interface PluginsDescribeData {
+  components: PluginComponentGroup[]
+  /** 插件包 plugin.json 展示性回退字段（listing 缺失时兜底）*/
+  metadata?: {
+    author?: string
+    authorUrl?: string
+    homepage?: string
+    version?: string
+  }
+  diagnostics?: PluginDiagnostic[]
+}
+
+/** 插件展示元数据（MCP/技能页按插件分组：显示名 + 图标）*/
+export interface PluginMetaInfo {
+  /** 插件名（manifest name，与 mcp/skill 条目的 pluginName 对齐）*/
+  name: string
+  marketplace: string
+  displayName?: string
+  displayNameI18n?: Record<string, string>
+  icon?: string
+}
+
+/** plugins/list 条目（内置/已装插件清单；只取设置页展示需要的字段）*/
+export interface PluginListEntry {
+  id: string
+  name: string
+  description?: string
+  version?: string
+  enabled: boolean
+  /** official=内置，cache=从市场安装，inline/其它=本地目录 */
+  source: string
+  marketplace?: string
+  author?: string
+}
+
 export interface PluginsOverviewData {
   marketplaces: PluginMarketplaceSummary[]
   availablePlugins: PluginAvailableSummary[]
@@ -1121,6 +1177,8 @@ export interface PluginsOverviewData {
   restorableBuiltins: PluginAvailableSummary[]
   diagnostics: PluginDiagnostic[]
   capability: { supported: boolean; reason?: string }
+  /** plugins/list 全量清单（非 cache 源 = 内置插件，含 enabled 状态）*/
+  plugins?: PluginListEntry[]
 }
 
 /** 斜杠命令项（输入框 / 快捷选择，Kotlin 端磁盘扫描）*/
@@ -1317,6 +1375,8 @@ export interface McpServerInfo {
   /** 信任评审数据（mcp/list 的 workspaceTrust 原样；untrusted 条目的「信任」按钮数据源）*/
   trustReview?: { declarationDigest: string; sourcePaths?: string[]; display?: string; trusted?: boolean; configuredEnabled?: boolean; transport?: string }
   pluginName?: string
+  /** 展示名：runtime 命名空间 plugin:<插件>:<服务> 解出的服务名（缺省用 name）*/
+  displayName?: string
   /** connecting | connected | disabled | disconnected | failed | untrusted（null=未知）*/
   status?: string
   toolCount?: number
@@ -1799,12 +1859,18 @@ export type JavaResponse =
   | { op: 'mcpServerSaved'; ok: boolean; name?: string; scope: string; error?: string }
   /** op=mcpDeleteServer 的响应（ok=false 时 error = 列表红条展示）*/
   | { op: 'mcpServerDeleted'; ok: boolean; name?: string; scope?: string; error?: string }
+  /** op=mcpSetServerEnabled 的响应（ok=false 时 error = 列表红条展示）*/
+  | { op: 'mcpServerEnabled'; ok: boolean; name?: string; enabled?: boolean; scope?: string; error?: string }
   /** op=mcpTrustServer 的响应（ok=false 时 error = 列表红条展示；digest 过期提示刷新重试）*/
   | { op: 'mcpServerTrusted'; ok: boolean; name?: string; error?: string }
   /** MCP 连接日志条目（McpLogReader 读 CLI jsonl，中文摘要已拼好）*/
   | { op: 'mcpLogs'; logs: McpLogEntry[] }
   /** 插件市场总览（supported=false = 当前 CLI 无插件市场能力）*/
   | { op: 'pluginsOverview'; supported: boolean; data?: PluginsOverviewData; error?: string }
+  /** 插件展示元数据（error 存在 = 读取失败；页面退回插件名与默认图标）*/
+  | { op: 'pluginMeta'; meta?: PluginMetaInfo[]; error?: string }
+  /** 插件组件明细（详情页；unsupported=true = 老 CLI 无 plugins/describe，只展示 listing）*/
+  | { op: 'pluginsDescribe'; pluginName?: string; ok?: boolean; unsupported?: boolean; result?: PluginsDescribeData; error?: string }
   /** 插件市场写操作回执（安装/启停/卸载/更新/恢复内置）*/
   | { op: 'pluginsOperation'; action: 'install' | 'setEnabled' | 'uninstall' | 'update' | 'restoreBuiltin'; ok: boolean; error?: string }
   /** 模型调用轨迹（ModelIoTrajectoryReader 读 model-io jsonl；error 存在 = 读取失败）*/

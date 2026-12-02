@@ -211,7 +211,7 @@ function AppUsageTab() {
           <h3 className="usage-view__section-title">{t('usage.app.title')}</h3>
           <span className="usage-view__refresh-time">{t('usage.app.source')}</span>
           <button
-            className="usage-view__icon-btn"
+            className="settings-refresh"
             onClick={() => {
               loadAppUsage()
               loadUsageByWorkspace()
@@ -219,6 +219,7 @@ function AppUsageTab() {
             title={t('usage.quota.refresh')}
           >
             <span className="codicon codicon-refresh" />
+            {t('common.refresh')}
           </button>
         </div>
 
@@ -390,12 +391,13 @@ function PlanUsageTab() {
             <span className="usage-view__refresh-time">{t('usage.quota.lastRefresh', { time: fmtTime(quotaFetchedAt) })}</span>
           )}
           <button
-            className="usage-view__icon-btn"
+            className="settings-refresh"
             onClick={() => loadQuota()}
             disabled={quotaLoading}
             title={t('usage.quota.refresh')}
           >
             <span className={cx('codicon codicon-refresh', quotaLoading && 'spin')} />
+            {t('common.refresh')}
           </button>
         </div>
         {/* 查询凭证提示：回退链可能落到非订阅渠道（API Key 渠道/第三方），数据口径不同需区分 */}

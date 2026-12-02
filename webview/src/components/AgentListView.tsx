@@ -585,7 +585,7 @@ export function AgentListView() {
         <div className="skill-list-view__tabs">
           <span className="agent-list-view__title">{t('agents.title')}</span>
         </div>
-        <div className="skill-list-view__search">
+        <div className="settings-search">
           <span className="codicon codicon-search" />
           <input
             value={query}
@@ -595,11 +595,12 @@ export function AgentListView() {
           />
         </div>
         <button
-          className="skill-list-view__refresh"
+          className="settings-refresh"
           onClick={() => loadAgents()}
           title={t('skills.toolbar.rescan')}
         >
           <span className="codicon codicon-refresh" />
+          {t('common.refresh')}
         </button>
         <button
           className="agent-list-view__new"

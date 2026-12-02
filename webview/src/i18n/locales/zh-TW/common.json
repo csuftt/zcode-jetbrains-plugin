@@ -32,5 +32,6 @@
   "actions": {
     "save": "儲存",
     "loading": "載入中…"
-  }
+  },
+  "refresh": "重新整理"
 }

@@ -32,6 +32,79 @@
     color: var(--text-muted);
   }
 
+  /* 分组区（zcode 风格）：「已安装」头 + 插件分组头（插件显示名 + 数量 + 分隔线）*/
+  &__section-head {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    flex-wrap: wrap;
+  }
+
+  &__section-title {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    flex: 1;
+    font-size: var(--fs-body);
+    font-weight: 600;
+    color: var(--text-primary);
+  }
+
+  &__count {
+    font-size: var(--fs-hint);
+    font-weight: 400;
+    color: var(--text-muted);
+    background: rgba(128, 128, 128, 0.15);
+    border-radius: 7px;
+    padding: 0 5px;
+    font-variant-numeric: tabular-nums;
+  }
+
+  &__group {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+  }
+
+  &__group-head {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    font-size: var(--fs-body);
+    font-weight: 600;
+    color: var(--text-primary);
+
+    &::after {
+      content: '';
+      flex: 1;
+      height: 1px;
+      background: var(--border-primary);
+    }
+  }
+
+  &__group-name {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  /* 没有手动安装的服务器（只有插件贡献）时的虚线空态 */
+  &__user-empty {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 14px 12px;
+    border: 1px dashed var(--border-primary);
+    border-radius: 8px;
+    color: var(--text-muted);
+    font-size: var(--fs-hint);
+
+    .codicon {
+      font-size: 16px;
+      color: var(--text-muted);
+    }
+  }
+
   /* 浏览目录行（多目录会话）：独占一行——工作区标签 + 下拉（切目录重扫清单）*/
   &__ws-row {
     display: flex;
@@ -475,6 +548,52 @@
     &.runtime {
       background: rgba(148, 163, 184, 0.18);
       color: #94a3b8;
+    }
+  }
+
+  /* 启停开关（zcode 风格滑动开关）*/
+  &__switch {
+    flex-shrink: 0;
+    width: 30px;
+    height: 16px;
+    padding: 0;
+    border: none;
+    border-radius: 8px;
+    background: var(--border-primary);
+    cursor: pointer;
+    position: relative;
+    transition: background 0.15s;
+
+    &.on {
+      background: var(--accent-primary, #3574f0);
+    }
+    &:disabled {
+      cursor: default;
+      opacity: 0.7;
+    }
+  }
+
+  &__switch-knob {
+    position: absolute;
+    top: 2px;
+    left: 2px;
+    width: 12px;
+    height: 12px;
+    border-radius: 50%;
+    background: #fff;
+    transition: transform 0.15s;
+
+    .on & {
+      transform: translateX(14px);
+    }
+    &.codicon {
+      font-size: 10px;
+      background: transparent;
+      color: #fff;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      transform: none;
     }
   }
 

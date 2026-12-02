@@ -4117,6 +4117,29 @@ class ZCodeProtocolClient private constructor(
         return r["result"]?.jsonObject ?: JsonObject(emptyMap())
     }
 
+    /**
+     * plugins/describe — 单个插件的组件明细（MCP 服务器/技能/命令/子智能体/Hooks）。
+     *
+     * 返回 {components:[{kind, items:[{name, description?}]}], metadata?{author, authorUrl,
+     * homepage, version}, diagnostics?}。市场候选（未安装）也能从缓存清单解析；老 CLI
+     * 无该方法时由调用方按 -32601 降级（详情页只展示 listing 信息）。
+     */
+    fun pluginsDescribe(
+        workspacePath: String,
+        pluginName: String,
+        marketplace: String,
+        timeoutMs: Long = 30_000,
+    ): JsonObject {
+        val params = buildJsonObject {
+            put("workspace", pluginWorkspaceRef(workspacePath))
+            put("pluginName", pluginName)
+            put("marketplace", marketplace)
+        }
+        val r = request("plugins/describe", params, timeoutMs)
+        requireOk(r)
+        return r["result"]?.jsonObject ?: JsonObject(emptyMap())
+    }
+
     /** plugins/install — 安装市场插件（写盘有副作用，不重试；下载可能较慢）*/
     fun pluginsInstall(
         workspacePath: String,

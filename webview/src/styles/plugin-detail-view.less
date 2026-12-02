@@ -1,0 +1,300 @@
+/**
+ * 插件详情页（设置页「插件」tab 内，点卡片进入）
+ *
+ * 对齐 ZCode 桌面端商店详情：上一步 → hero（图标/名称/徽标/描述）→
+ * 组件分区（MCP/技能/命令/子智能体/Hooks）→ 信息 → 高级信息折叠。
+ */
+
+.plugin-detail {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+.plugin-detail__topbar {
+  flex-shrink: 0;
+  padding: 4px 4px 8px;
+}
+
+.plugin-detail__back {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 28px;
+  padding: 0 10px;
+  border: 1px solid var(--border-primary);
+  border-radius: 6px;
+  background: transparent;
+  color: var(--text-secondary);
+  font-size: var(--fs-hint);
+  cursor: pointer;
+
+  .codicon {
+    font-size: 13px;
+  }
+
+  &:hover {
+    color: var(--text-primary);
+    border-color: var(--border-secondary);
+  }
+}
+
+.plugin-detail__scroll {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 18px;
+  padding: 2px 4px 24px;
+
+  &::-webkit-scrollbar {
+    width: 6px;
+  }
+  &::-webkit-scrollbar-thumb {
+    background: var(--scrollbar-thumb);
+    border-radius: 3px;
+  }
+}
+
+/* ── hero ─────────────────────────────────────────────────── */
+
+.plugin-detail__hero {
+  display: flex;
+  gap: 14px;
+  align-items: flex-start;
+}
+
+.plugin-detail__avatar {
+  /* 详情页 hero 尺寸（12-02 用户反馈偏大：56 → 44）*/
+  width: 44px;
+  height: 44px;
+  border-radius: 10px;
+
+  &.plugin-avatar--fallback {
+    font-size: 18px;
+
+    .codicon {
+      font-size: 19px;
+    }
+  }
+}
+
+.plugin-detail__hero-body {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.plugin-detail__title-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  min-width: 0;
+}
+
+.plugin-detail__name {
+  margin: 0;
+  /* 标题字号（12-02 用户反馈偏大：18 → 16）*/
+  font-size: 16px;
+  font-weight: 600;
+  color: var(--text-primary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  max-width: 100%;
+}
+
+/* 「编程套餐」徽标（对齐桌面端金色 chip）*/
+.plugin-detail__paid {
+  flex-shrink: 0;
+  font-size: var(--fs-hint);
+  color: #d9a03a;
+  border: 1px solid rgba(217, 160, 58, 0.55);
+  background: rgba(217, 160, 58, 0.12);
+  border-radius: 4px;
+  padding: 0 5px;
+  white-space: nowrap;
+}
+
+.plugin-detail__chip {
+  flex-shrink: 0;
+  font-size: var(--fs-hint);
+  color: var(--text-muted);
+  border: 1px solid var(--border-secondary);
+  border-radius: 4px;
+  padding: 0 5px;
+  white-space: nowrap;
+
+  &.is-warn {
+    color: var(--status-warning);
+    border-color: rgba(255, 152, 0, 0.5);
+  }
+}
+
+.plugin-detail__desc {
+  margin: 0;
+  font-size: var(--fs-body);
+  line-height: 1.6;
+  color: var(--text-secondary);
+}
+
+.plugin-detail__hint {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: var(--fs-hint);
+  color: var(--text-muted);
+
+  &.is-error {
+    color: var(--status-error);
+  }
+}
+
+/* ── 组件分区 ─────────────────────────────────────────────── */
+
+.plugin-detail__section {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.plugin-detail__section-title {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 0;
+  padding-bottom: 6px;
+  border-bottom: 1px solid var(--border-primary);
+  font-size: var(--fs-body);
+  font-weight: 600;
+  color: var(--text-primary);
+}
+
+.plugin-detail__count {
+  font-size: var(--fs-hint);
+  font-weight: 400;
+  color: var(--text-muted);
+  background: rgba(128, 128, 128, 0.15);
+  border-radius: 7px;
+  padding: 0 5px;
+  font-variant-numeric: tabular-nums;
+}
+
+.plugin-detail__rows {
+  display: flex;
+  flex-direction: column;
+}
+
+.plugin-detail__row {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  padding: 8px 2px;
+  min-width: 0;
+
+  & + & {
+    border-top: 1px solid var(--border-lighter, rgba(128, 128, 128, 0.15));
+  }
+}
+
+.plugin-detail__row-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+  border-radius: 6px;
+  background: var(--bg-tertiary);
+  flex-shrink: 0;
+
+  .codicon {
+    font-size: 15px;
+    color: var(--text-secondary);
+  }
+}
+
+.plugin-detail__row-body {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.plugin-detail__row-name {
+  font-size: var(--fs-body);
+  color: var(--text-primary);
+  font-family: var(--font-mono, Consolas, monospace);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.plugin-detail__row-desc {
+  font-size: var(--fs-hint);
+  color: var(--text-secondary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* ── 信息 ─────────────────────────────────────────────────── */
+
+.plugin-detail__info {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.plugin-detail__info-row {
+  display: flex;
+  gap: 12px;
+  font-size: var(--fs-body);
+  min-width: 0;
+}
+
+.plugin-detail__info-label {
+  width: 96px;
+  flex-shrink: 0;
+  color: var(--text-muted);
+}
+
+.plugin-detail__info-value {
+  flex: 1;
+  min-width: 0;
+  color: var(--text-primary);
+  word-break: break-all;
+}
+
+.plugin-detail__info--advanced .plugin-detail__info-value {
+  font-family: var(--font-mono, Consolas, monospace);
+  font-size: var(--fs-hint);
+}
+
+.plugin-detail__advanced-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 2px;
+  border: none;
+  background: transparent;
+  color: var(--text-secondary);
+  font-size: var(--fs-body);
+  font-weight: 600;
+  cursor: pointer;
+  align-self: flex-start;
+
+  .codicon {
+    font-size: 13px;
+    color: var(--text-muted);
+  }
+
+  &:hover {
+    color: var(--text-primary);
+  }
+}

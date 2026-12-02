@@ -43,6 +43,10 @@ object McpConfigReader {
         /** 来源配置文件绝对路径（「打开配置文件」跳转用）*/
         val configPath: String,
         val pluginName: String?,
+        /** 展示名：runtime 命名空间 plugin:<插件>:<服务> 解出的服务名；其它条目为空=用 name */
+        val displayName: String? = null,
+        /** 插件安装根目录（plugin.json/.mcp.json 里的 \${ZCODE_PLUGIN_ROOT} 展开用；非插件条目 null）*/
+        val pluginRoot: String? = null,
         /** 配置的 cwd（占位符原样，stdio 进程工作目录用）*/
         val cwd: String? = null,
         /** 磁盘原始条目 JSON（编辑弹窗无损回填用；host/runtime 无磁盘定义恒 null）*/
@@ -120,9 +124,28 @@ object McpConfigReader {
                         val servers = runCatching { json["mcpServers"]?.jsonObject }.getOrNull() ?: return@forEach
                         servers.forEach { (name, cfg) ->
                             if (name in out) return@forEach
-                            val info = parseServerEntry(name, cfg, "plugin", pluginName, file.absolutePath) ?: return@forEach
+                            val info = parseServerEntry(
+                                name, cfg, "plugin", pluginName, file.absolutePath, versionDir.absolutePath,
+                            ) ?: return@forEach
                             out[name] = info
                         }
+                    }
+                }
+                // 插件清单声明的 MCP（.zcode-plugin/plugin.json / .claude-plugin/plugin.json 的
+                // mcpServers）：CLI 运行时以 plugin:<插件>:<服务> 上报，磁盘没有 .mcp.json，
+                // 不读这里会导致工具列表/启停找不到服务器定义
+                for (manifest in listOf(
+                    File(versionDir, ".zcode-plugin/plugin.json"),
+                    File(versionDir, ".claude-plugin/plugin.json"),
+                )) {
+                    val json = readJson(manifest) ?: continue
+                    val servers = runCatching { json["mcpServers"]?.jsonObject }.getOrNull() ?: continue
+                    servers.forEach { (name, cfg) ->
+                        if (name in out) return@forEach
+                        val info = parseServerEntry(
+                            name, cfg, "plugin", pluginName, manifest.absolutePath, versionDir.absolutePath,
+                        ) ?: return@forEach
+                        out[name] = info
                     }
                 }
             } catch (_: Exception) {
@@ -138,6 +161,7 @@ object McpConfigReader {
         scope: String,
         pluginName: String?,
         configPath: String,
+        pluginRoot: String? = null,
     ): McpServerInfo? {
         val cfg = runCatching { element.jsonObject }.getOrNull() ?: return null
         val command = str(cfg["command"])
@@ -170,6 +194,7 @@ object McpConfigReader {
             enabled = enabled,
             configPath = configPath,
             pluginName = pluginName,
+            pluginRoot = pluginRoot,
             cwd = cwd,
             raw = cfg,
             status = null,
@@ -205,7 +230,8 @@ object McpConfigReader {
      * ${CLAUDE_PLUGIN_DATA}→插件数据目录、${user_config.*}→空串（未配置）。
      */
     private fun substitute(s: McpServerInfo, workspacePath: String, v: String): String {
-        val pluginRoot = File(s.configPath).parentFile?.absolutePath ?: ""
+        val pluginRoot = s.pluginRoot?.takeIf { it.isNotBlank() }
+            ?: File(s.configPath).parentFile?.absolutePath ?: ""
         return v
             .replace("\${CLAUDE_PLUGIN_ROOT}", pluginRoot)
             .replace("\${ZCODE_PLUGIN_ROOT}", pluginRoot)

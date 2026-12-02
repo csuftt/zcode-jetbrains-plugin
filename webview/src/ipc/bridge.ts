@@ -1003,6 +1003,8 @@ function mockModelProviders(): import('../types/messages').ModelManageProvider[]
 /** dev mock：插件市场状态（模块级有状态，安装/启停/卸载后列表即时反映）*/
 const _mockInstalledPlugins = new Set<string>(['zcode-guide@zcode-plugins-official'])
 const _mockDisabledPlugins = new Set<string>()
+/** dev mock：MCP 启停覆盖（键 scope:name），模拟写 config enabled 后重拉生效 */
+const _mockDisabledMcp = new Set<string>()
 
 function mockPluginsOverview(): import('../types/messages').PluginsOverviewData {
   const available: import('../types/messages').PluginAvailableSummary[] = [
@@ -1010,25 +1012,110 @@ function mockPluginsOverview(): import('../types/messages').PluginsOverviewData 
       id: 'zcode-guide@zcode-plugins-official', name: 'zcode-guide', marketplace: 'zcode-plugins-official',
       description: 'ZCode usage guide and diagnostics', version: '0.1.0',
       installed: _mockInstalledPlugins.has('zcode-guide@zcode-plugins-official'),
-      componentTypes: ['skill'], listing: { displayName: 'ZCode Guide', category: 'guides', publisherType: 'official' },
+      componentTypes: ['skill'], listing: {
+        displayName: 'ZCode Guide', displayNameI18n: { en: 'ZCode Guide', 'zh-CN': 'ZCode 指南' },
+        descriptionI18n: { en: 'ZCode usage guide and diagnostics', 'zh-CN': 'ZCode 使用指南与诊断' },
+        category: 'utilities', publisherType: 'official',
+      },
     },
     {
       id: 'github@zcode-plugins-official', name: 'github', marketplace: 'zcode-plugins-official',
       description: 'GitHub CLI workflows for commits, pull requests, issues, releases and Actions',
       version: '1.2.0', installed: _mockInstalledPlugins.has('github@zcode-plugins-official'),
-      componentTypes: ['skill', 'command', 'mcp'], listing: { displayName: 'GitHub', category: 'developer-tools', publisherType: 'official' },
+      componentTypes: ['skill', 'command', 'mcp'], listing: {
+        displayName: 'GitHub', category: 'developer-tools', publisherType: 'official',
+        descriptionI18n: {
+          en: 'GitHub CLI workflows for commits, pull requests, issues, releases and Actions',
+          'zh-CN': '基于 GitHub CLI 的工作流，覆盖提交、Pull Request、Issue、Release、Actions 等',
+        },
+      },
     },
     {
-      id: 'lark-cli@zcode-plugins-official', name: 'lark-cli', marketplace: 'zcode-plugins-official',
-      description: 'Lark CLI workflows for docs, sheets, Base, calendar and messaging',
-      version: '0.9.1', installed: _mockInstalledPlugins.has('lark-cli@zcode-plugins-official'),
-      componentTypes: ['skill', 'mcp'], listing: { displayName: 'Lark CLI', category: 'utilities', publisherType: 'official' },
+      id: 'mimosa@zcode-plugins-official', name: 'mimosa', marketplace: 'zcode-plugins-official',
+      description: 'Local-first security guardrails for ZCode', version: '1.0.4',
+      installed: _mockInstalledPlugins.has('mimosa@zcode-plugins-official'),
+      componentTypes: ['skill'], listing: {
+        displayName: 'Code Security Protection',
+        displayNameI18n: { en: 'Code Security Protection', 'zh-CN': '代码安全防护' },
+        descriptionI18n: {
+          en: 'Local-first security guardrails for ZCode',
+          'zh-CN': '面向 ZCode 的本地优先代码安全防线',
+        },
+        category: 'developer-tools', publisherType: 'official',
+      },
     },
     {
-      id: 'excalidraw@external-plugins', name: 'excalidraw', marketplace: 'external-plugins',
+      id: 'excalidraw@zcode-plugins-official', name: 'excalidraw', marketplace: 'zcode-plugins-official',
       description: 'Create and edit diagrams with Excalidraw', version: '0.2.3',
-      installed: _mockInstalledPlugins.has('excalidraw@external-plugins'),
+      installed: _mockInstalledPlugins.has('excalidraw@zcode-plugins-official'),
       componentTypes: ['ui'], listing: { displayName: 'Excalidraw', category: 'productivity', publisherType: 'community' },
+    },
+    {
+      id: 'presentations@zcode-plugins-official', name: 'presentations', marketplace: 'zcode-plugins-official',
+      description: 'Create and review presentation documents', version: '0.1.0',
+      installed: _mockInstalledPlugins.has('presentations@zcode-plugins-official'),
+      componentTypes: ['ui'], listing: {
+        displayName: '演示文档', displayNameI18n: { en: 'Presentations', 'zh-CN': '演示文档' },
+        descriptionI18n: { en: 'Create and review presentation documents', 'zh-CN': '创建、编辑与审阅演示文档' },
+        icon: 'https://cdn-zcode.z.ai/zcode/official-plugin/assets/presentations/icon.png',
+        category: 'productivity', publisherType: 'official',
+      },
+    },
+    {
+      id: 'wind@zcode-plugins-official', name: 'wind', marketplace: 'zcode-plugins-official',
+      description: 'Wind financial terminal data', version: '0.2.0',
+      installed: _mockInstalledPlugins.has('wind@zcode-plugins-official'),
+      componentTypes: ['mcp'], listing: {
+        displayName: 'Wind 万得', displayNameI18n: { en: 'Wind', 'zh-CN': 'Wind 万得' },
+        descriptionI18n: { en: 'Wind financial terminal data', 'zh-CN': '万得金融终端数据' },
+        category: 'finance', publisherType: 'official',
+      },
+    },
+    {
+      id: 'hyper3d-3d@zcode-plugins-official', name: 'hyper3d-3d', marketplace: 'zcode-plugins-official',
+      description: 'Generate 3D models from text or reference images', version: '0.1.0',
+      installed: _mockInstalledPlugins.has('hyper3d-3d@zcode-plugins-official'),
+      componentTypes: ['skill', 'mcp'], listing: {
+        displayName: 'Hyper3D',
+        descriptionI18n: {
+          en: 'Generate 3D models from text or reference images',
+          'zh-CN': '根据文字或参考图片生成 3D 模型',
+        },
+        category: '游戏/3D', publisherType: 'official',
+      },
+    },
+    {
+      id: 'browser-use@zcode-plugins-official', name: 'browser-use', marketplace: 'zcode-plugins-official',
+      description: 'Built-in browser automation runtime', version: '0.5.3',
+      installed: false, componentTypes: ['skill', 'mcp'], listing: {
+        displayName: 'Browser Use',
+        displayNameI18n: { en: 'Browser Use', 'zh-CN': '浏览器操作' },
+        descriptionI18n: {
+          en: 'Operate the built-in ZCode browser, inspect pages and verify interactions.',
+          'zh-CN': '操作 ZCode 内置浏览器，检查网页并验证交互',
+        },
+        icon: 'https://cdn-zcode.z.ai/zcode/official-plugin/assets/browser-use/icon.png',
+        category: 'productivity', publisherType: 'official',
+      },
+    },
+    {
+      id: 'image-generation@zcode-plugins-official', name: 'image-generation', marketplace: 'zcode-plugins-official',
+      description: 'Official ZCode image generation', version: '0.1.2', installed: false,
+      componentTypes: ['skill', 'mcp'], listing: {
+        displayName: 'Seedream', displayNameI18n: { en: 'Seedream', 'zh-CN': 'Seedream' },
+        descriptionI18n: {
+          en: 'Create an image from text, or edit one reference image',
+          'zh-CN': '用文字生成图片，或按一张参考图改图',
+        },
+        icon: 'https://cdn-zcode.z.ai/zcode/official-plugin/assets/image-generation/icon.png',
+        category: 'utilities', publisherType: 'official',
+      },
+    },
+    {
+      id: 'pdf@claude-plugins-official', name: 'pdf', marketplace: 'claude-plugins-official',
+      description: 'Create, edit and review PDF documents', version: '0.1.0',
+      installed: _mockInstalledPlugins.has('pdf@claude-plugins-official'),
+      componentTypes: ['skill'], listing: { displayName: 'PDF', category: 'productivity' },
     },
   ]
   const installed: import('../types/messages').PluginInstalledSummary[] = available
@@ -1047,13 +1134,31 @@ function mockPluginsOverview(): import('../types/messages').PluginsOverviewData 
     }))
   return {
     marketplaces: [
-      { id: 'zcode-plugins-official', name: 'ZCode Official', description: 'Official plugins', pluginCount: 3, isOfficial: true },
-      { id: 'external-plugins', name: 'External Plugins', description: 'Community UI plugins', pluginCount: 1 },
+      { id: 'zcode-plugins-official', name: 'zcode-plugins-official', description: 'Official ZCode plugins marketplace', pluginCount: 7, isOfficial: true },
+      { id: 'claude-plugins-official', name: 'claude-plugins-official', description: 'Claude Code extensions', pluginCount: 1, isOfficial: true },
     ],
     availablePlugins: available,
     installedPlugins: installed,
     restorableBuiltins: [],
     diagnostics: [],
+    // plugins/list 投影（dev mock）：非 cache 源 = 内置，随 CLI 自带
+    plugins: [
+      {
+        id: 'browser-use@zcode-plugins-official', name: 'browser-use',
+        description: 'Built-in browser automation runtime', version: '0.5.3',
+        enabled: true, source: 'official', marketplace: 'zcode-plugins-official', author: 'Z.ai',
+      },
+      {
+        id: 'presentations@zcode-plugins-official', name: 'presentations',
+        description: 'Create and review presentation documents', version: '0.1.0',
+        enabled: false, source: 'official', marketplace: 'zcode-plugins-official', author: 'Z.ai',
+      },
+      {
+        id: 'zcode-guide@zcode-plugins-official', name: 'zcode-guide',
+        description: 'ZCode usage guide and diagnostics', version: '0.1.0',
+        enabled: true, source: 'cache', marketplace: 'zcode-plugins-official', author: 'Z.ai',
+      },
+    ],
     capability: { supported: true },
   }
 }
@@ -1297,6 +1402,88 @@ function mockResponse(req: JavaRequest): JavaResponse | null {
       return { op: 'modelRemigrated', ok: true, migrated: ['BigModel Coding Plan'] }
     case 'pluginsOverview':
       return { op: 'pluginsOverview', supported: true, data: mockPluginsOverview() }
+    case 'pluginMeta': {
+      // mock：从 overview 投影插件展示元数据（与生产 Kotlin 投影同口径）
+      const ov = mockPluginsOverview()
+      const seen = new Set<string>()
+      const meta: import('../types/messages').PluginMetaInfo[] = []
+      for (const p of [...ov.installedPlugins, ...ov.availablePlugins]) {
+        if (seen.has(p.name)) continue
+        seen.add(p.name)
+        meta.push({
+          name: p.name,
+          marketplace: p.marketplace,
+          displayName: p.listing?.displayName,
+          displayNameI18n: p.listing?.displayNameI18n,
+          icon: p.listing?.icon,
+        })
+      }
+      return { op: 'pluginMeta', meta }
+    }
+    case 'pluginsDescribe': {
+      // mock：按插件名返回组件明细（真实 CLI 从清单/磁盘解析；这里给代表性样本）
+      const fixtures: Record<string, import('../types/messages').PluginsDescribeData> = {
+        'browser-use': {
+          components: [
+            { kind: 'mcp', items: [{ name: 'browser' }] },
+            {
+              kind: 'skill',
+              items: [
+                {
+                  name: 'control-browser',
+                  description: '操作 ZCode 内置浏览器：打开、导航、点击、截图与验证页面状态',
+                },
+              ],
+            },
+          ],
+          metadata: { author: 'Z.ai' },
+        },
+        'image-generation': {
+          components: [
+            { kind: 'mcp', items: [{ name: 'image_generation' }] },
+            {
+              kind: 'skill',
+              items: [
+                {
+                  name: 'generate-image',
+                  description: '用文字生成图片，或按一张参考图改图，结果保存到工作区',
+                },
+              ],
+            },
+          ],
+          metadata: { author: 'Z.ai' },
+        },
+        pdf: {
+          components: [
+            {
+              kind: 'skill',
+              items: [
+                {
+                  name: 'pdf',
+                  description:
+                    'Create, edit and review PDF documents end-to-end: extract text, split, merge, fill forms',
+                },
+              ],
+            },
+          ],
+          metadata: { author: 'Anthropic' },
+        },
+        github: {
+          components: [
+            { kind: 'mcp', items: [{ name: 'github' }] },
+            { kind: 'command', items: [{ name: 'pr', description: '创建/更新 Pull Request' }] },
+            { kind: 'skill', items: [{ name: 'gh-workflow', description: 'GitHub CLI 工作流' }] },
+          ],
+          metadata: { author: 'Z.ai' },
+        },
+      }
+      return {
+        op: 'pluginsDescribe',
+        pluginName: req.pluginName,
+        ok: true,
+        result: fixtures[req.pluginName] ?? { components: [], metadata: { author: 'Z.ai' } },
+      }
+    }
     case 'pluginsInstall': {
       _mockInstalledPlugins.add(`${req.pluginName}@${req.marketplace}`)
       return { op: 'pluginsOperation', action: 'install', ok: true }
@@ -2378,15 +2565,23 @@ flowchart LR
       return {
         op: 'mcpServers',
         mode: req.mode ?? 'status',
-        servers: [
+        servers: ([
           { name: 'context7', scope: 'user', transport: 'stdio', command: 'npx', args: ['-y', '@upstash/context7-mcp'], envKeys: ['DEFAULT_MINIMUM_TOKENS'], enabled: true, configPath: 'C:\\Users\\mock\\.zcode\\cli\\config.json', rawEntry: { command: 'npx', args: ['-y', '@upstash/context7-mcp'], env: { DEFAULT_MINIMUM_TOKENS: '30000' }, cwd: '~/mcp-work' }, status: 'connected', toolCount: 2, updatedAt: new Date().toISOString() },
           { name: 'web-reader', scope: 'user', transport: 'http', url: 'https://mcp.example.com/web-reader', enabled: true, configPath: 'C:\\Users\\mock\\.zcode\\cli\\config.json', rawEntry: { type: 'http', url: 'https://mcp.example.com/web-reader', headers: { Authorization: 'Bearer mock-token' } }, status: 'failed', toolCount: 0, statusError: 'connect ETIMEDOUT 1.2.3.4:443', updatedAt: new Date().toISOString() },
           { name: 'legacy-search', scope: 'project', transport: 'sse', url: 'https://mcp.example.com/sse', enabled: false, configPath: 'G:\\mock\\project\\zcode.json', status: 'disabled', toolCount: 0, updatedAt: new Date().toISOString() },
           { name: 'browser-tools', scope: 'plugin', transport: 'stdio', command: 'node', args: ['server.js'], enabled: true, configPath: 'C:\\Users\\mock\\.zcode\\cli\\plugins\\cache\\official\\browser-use\\0.2.1\\.mcp.json', pluginName: 'browser-use', status: 'connected', toolCount: 0 },
           { name: 'rpc-count-stale', scope: 'user', transport: 'http', url: 'https://mcp.example.com/stale', enabled: true, configPath: 'C:\\Users\\mock\\.zcode\\cli\\config.json', status: 'connected', toolCount: 0 },
+          { name: 'plugin:image-generation:image_generation', scope: 'runtime', transport: 'stdio', command: 'node', args: ['server.js'], enabled: true, configPath: '', pluginName: 'image-generation', displayName: 'image_generation', status: 'connected', toolCount: 0 },
           ...mockCustomMcpServers,
-        ],
+        ] as import('../types/messages').McpServerInfo[]).map((sv) =>
+          _mockDisabledMcp.has(`${sv.scope}:${sv.name}`) ? { ...sv, enabled: false, status: 'disabled' } : sv),
       }
+    case 'mcpSetServerEnabled': {
+      const key = `${req.scope}:${req.name}`
+      if (req.enabled) _mockDisabledMcp.delete(key)
+      else _mockDisabledMcp.add(key)
+      return { op: 'mcpServerEnabled', ok: true, name: req.name, enabled: req.enabled, scope: req.scope }
+    }
     case 'mcpServerTools':
       // mock：context7 正常返回（带 inputSchema 验收工具详情弹窗）；browser-tools 已连接
       // 但 0 工具（黄色警告态）；其余报错

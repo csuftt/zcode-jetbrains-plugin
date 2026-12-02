@@ -101,16 +101,15 @@ function MemorySearchBox() {
   }
 
   return (
-    <div className="memory-search">
-      <span className="codicon codicon-search memory-search__icon" />
+    <div className="settings-search">
+      <span className="codicon codicon-search" />
       <input
-        className="memory-search__input"
         value={value}
         onChange={(e) => onChange(e.target.value)}
         placeholder={t('memory.search.placeholder')}
       />
       {value ? (
-        <button className="memory-search__clear" onClick={() => onChange('')} title={t('memory.search.clear')}>
+        <button className="settings-search__clear" onClick={() => onChange('')} title={t('memory.search.clear')}>
           <span className="codicon codicon-close" />
         </button>
       ) : null}
@@ -307,12 +306,13 @@ export function MemoryView() {
           <h3 className="memory-view__section-title">{t('memory.global.title')}</h3>
           <span className="memory-view__hint">{t('memory.global.hint')}</span>
           <button
-            className="memory-view__icon-btn"
+            className="settings-refresh"
             onClick={() => loadMemoryFiles()}
             disabled={memoryLoading}
             title={t('memory.refresh')}
           >
             <span className={cx('codicon codicon-refresh', memoryLoading && 'spin')} />
+            {t('common.refresh')}
           </button>
         </div>
         {memoryError ? <div className="memory-view__error">{memoryError}</div> : null}

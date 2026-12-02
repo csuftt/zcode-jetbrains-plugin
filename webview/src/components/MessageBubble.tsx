@@ -723,8 +723,17 @@ function UserTextPreviewDialog({
  * 不阻断折叠，保留在结论之后渲染（折的是结论之前的过程）。
  * 折叠态只渲染结论+尾部，过程不进 DOM（性能收益 + 老会话减负）；
  * 会话内搜索靠 searchActive 强制展开兜底（与 UserBubble 长文折叠同策略）。
+ *
+ * 无结论态（lastTextIdx=-1 且 collapsible=true）：last text 之后还挂着成片过程件
+ * （工具/思考 > CONCLUSION_TAIL_EPSILON 个），说明它是过程性插播而非结论——典型形态：
+ * 回合开头的进度说明 + 大段工具执行，真结论在被排队消息隔开的下一段合并 run 里
+ * （2026-12-02 用户反馈「只有一个思考过程就折叠了，后面全是展开的」）。此时整体折叠：
+ * 折叠栏收全部过程（含该 text），折叠态不出「结论」，避免误把进度说明当结论外露。
  */
 const PROCESS_TYPES: ReadonlySet<string> = new Set(['text', 'reasoning', 'tool', 'image', 'file'])
+
+/** 结论之后残留的过程件容忍数：1~2 个算收尾动作（收纳面板等），更多即判定为过程插播 */
+const CONCLUSION_TAIL_EPSILON = 2
 
 function turnCollapseInfo(parts: MessagePart[]): { lastTextIdx: number; collapsible: boolean } {
   let lastTextIdx = -1
@@ -735,6 +744,10 @@ function turnCollapseInfo(parts: MessagePart[]): { lastTextIdx: number; collapsi
     }
   }
   if (lastTextIdx < 0) return { lastTextIdx, collapsible: false }
+  const tailProcess = parts
+    .slice(lastTextIdx + 1)
+    .filter((p) => p.type !== 'text' && PROCESS_TYPES.has(p.type)).length
+  if (tailProcess > CONCLUSION_TAIL_EPSILON) return { lastTextIdx: -1, collapsible: true }
   return { lastTextIdx, collapsible: parts.slice(0, lastTextIdx).some((p) => PROCESS_TYPES.has(p.type)) }
 }
 
@@ -861,24 +874,27 @@ function AssistantBubble({
   // 折的是结论之前的过程；结论之后挂的收尾动作（工具/思考）不折，保留在结论后面
   // 合并轮组（缺陷EG）：判定/统计/结论定位全部在跨段虚拟序列（allParts）上做
   const { lastTextIdx, collapsible } = useMemo(() => turnCollapseInfo(allParts), [allParts])
+  // 无结论态（lastTextIdx=-1 且可折叠）：整体折叠，折叠态只出折叠栏不出「结论」
+  const foldAll = collapsible && lastTextIdx < 0
   const autoCollapse = useAutoCollapseConfig()
   const [manualExpand, setManualExpand] = useState<boolean | null>(null)
   // 设置开 → 默认收起；手动点击过的意图（非 null）优先于设置默认值
   const expanded = manualExpand ?? !autoCollapse
   const collapsed = collapsible && !streaming && !expanded && !searchActive
-  // 折叠栏概览只统计结论之前的过程（尾部收尾动作不折，不计数）
+  // 折叠栏概览只统计结论之前的过程（尾部收尾动作不折，不计数）；无结论态统计全部
   const processParts = useMemo(
-    () => (collapsible ? allParts.slice(0, lastTextIdx) : allParts),
-    [collapsible, lastTextIdx, allParts],
+    () => (collapsible ? (foldAll ? allParts : allParts.slice(0, lastTextIdx)) : allParts),
+    [collapsible, foldAll, lastTextIdx, allParts],
   )
   // 折叠态下保留的尾部单元：整组/单个 part 全部落在结论之后（工具组是连续同类
-  // tool 的极大游程，text 不在其中，不会出现跨越结论的组）。
+  // tool 的极大游程，text 不在其中，不会出现跨越结论的组）；无结论态无尾部（全折）。
   // 合并轮组只看末段的收尾动作（索引相对其自身 parts，跨界组合并无意义）
   const renderedTailUnits = useMemo(() => {
-    if (!collapsible) return []
+    if (!collapsible || foldAll) return []
     if (segments && lastSeg) {
       const lp = lastSeg.msg.parts
       const lUnits = groupParts(lp)
+      // 末段无文本时 lLastTextIdx=-1：过滤条件恒真 = 末段整段算收尾（既有语义，保留）
       const lLastTextIdx = turnCollapseInfo(lp).lastTextIdx
       return renderPartUnits(
         lUnits.filter((u) => (u.kind === 'toolGroup' ? u.startIndex : u.index) > lLastTextIdx),
@@ -917,11 +933,13 @@ function AssistantBubble({
         )}
         {collapsed ? (
           <>
-            {/* 折叠态只留最终结论：同样打划词行标记（c 前缀区分于展开态的单元序号，
-                rowId 只做归属/去重锚点，不要求与展开态一致） */}
-            <div style={{ display: 'contents' }} {...selectionMark(`${info.id}-c${lastTextIdx}`, 'assistant')}>
-              <MarkdownBlock markdown={(allParts[lastTextIdx] as TextPart).text} />
-            </div>
+            {/* 折叠态只留最终结论（无结论态整折，只出上方折叠栏）：同样打划词行标记
+                （c 前缀区分于展开态的单元序号，rowId 只做归属/去重锚点，不要求与展开态一致） */}
+            {!foldAll && (
+              <div style={{ display: 'contents' }} {...selectionMark(`${info.id}-c${lastTextIdx}`, 'assistant')}>
+                <MarkdownBlock markdown={(allParts[lastTextIdx] as TextPart).text} />
+              </div>
+            )}
             {renderedTailUnits}
           </>
         ) : segments ? (

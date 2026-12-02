@@ -116,7 +116,6 @@
     "title": "本会话用量",
     "total": "Token 总量",
     "inputOutput": "输入 / 输出",
-    "cacheReasoning": "缓存读 / 思考",
     "requestsErrors": "请求 / 错误",
     "loading": "用量加载中…"
   },

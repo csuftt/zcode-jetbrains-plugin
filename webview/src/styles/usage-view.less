@@ -19,29 +19,36 @@
     border-radius: 3px;
   }
 
+  /* 主 tab：与基础设置页同一套凹槽等分样式 */
   &__main-tabs {
-    display: inline-flex;
-    gap: 4px;
-    padding-bottom: 4px;
-    border-bottom: 1px solid var(--border-primary);
+    display: flex;
+    background: var(--bg-secondary);
+    padding: 4px;
+    border: 1px solid var(--border-secondary);
+    border-radius: 6px;
   }
 
   &__main-tab {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    flex: 1;
+    padding: 6px 16px;
+    border: none;
+    border-radius: 4px;
     background: transparent;
-    border: 1px solid transparent;
-    border-radius: 6px;
-    padding: 5px 14px;
+    color: var(--text-primary);
     font-size: var(--fs-body);
-    color: var(--text-secondary);
     cursor: pointer;
-    transition: all 0.15s;
+    transition: all 0.2s;
 
     &:hover {
-      color: var(--text-primary);
+      background: var(--bg-hover);
     }
     &.active {
       background: var(--accent-primary, #3574f0);
-      color: #fff;
+      color: var(--color-button-text, #fff);
+      font-weight: 500;
     }
   }
 

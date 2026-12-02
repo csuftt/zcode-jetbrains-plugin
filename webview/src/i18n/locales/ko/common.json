@@ -32,5 +32,6 @@
   "actions": {
     "save": "저장",
     "loading": "불러오는 중…"
-  }
+  },
+  "refresh": "새로고침"
 }

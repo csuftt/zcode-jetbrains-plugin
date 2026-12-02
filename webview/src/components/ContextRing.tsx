@@ -295,12 +295,6 @@ export function ContextRing() {
                       </span>
                     </div>
                     <div className="ctx-popover__row">
-                      <span className="ctx-popover__label">{t('usage.session.cacheReasoning')}</span>
-                      <span className="ctx-popover__num">
-                        {fmtTokens(sessionUsage.cacheReadTokens)} / {fmtTokens(sessionUsage.reasoningTokens)}
-                      </span>
-                    </div>
-                    <div className="ctx-popover__row">
                       <span className="ctx-popover__label">{t('usage.session.requestsErrors')}</span>
                       <span className="ctx-popover__num">
                         {sessionUsage.modelRequestCount} / {sessionUsage.modelErrorCount}

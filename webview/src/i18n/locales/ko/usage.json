@@ -115,7 +115,6 @@
     "title": "현재 세션 사용량",
     "total": "총 토큰",
     "inputOutput": "입력 / 출력",
-    "cacheReasoning": "캐시 읽기 / 사고",
     "requestsErrors": "요청 / 오류",
     "loading": "사용량 불러오는 중…"
   },

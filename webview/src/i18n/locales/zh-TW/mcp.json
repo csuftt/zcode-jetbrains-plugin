@@ -12,6 +12,11 @@
   "loadingConfig": "正在讀取 MCP 配置…",
   "empty": "未配置任何 MCP 伺服器",
   "emptyHint": "在 ~/.zcode/cli/config.json 的 mcp.servers 節點新增，或安裝含 MCP 的外掛",
+  "installedSection": "已安裝",
+  "noUserServers": "還沒有手動安裝的 MCP 伺服器",
+  "enableHint": "啟用該伺服器",
+  "disableHint": "停用該伺服器",
+  "toggleFailed": "啟停失敗：{{error}}",
   "scope": {
     "user": "全域性",
     "project": "專案",

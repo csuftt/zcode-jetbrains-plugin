@@ -116,7 +116,6 @@
     "title": "Session usage",
     "total": "Total tokens",
     "inputOutput": "Input / Output",
-    "cacheReasoning": "Cache read / Reasoning",
     "requestsErrors": "Requests / Errors",
     "loading": "Loading usage…"
   },

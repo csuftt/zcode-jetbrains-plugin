@@ -15,7 +15,7 @@
  *       配置）；删除仅 user/project 条目（确认后 McpConfigWriter 落盘）
  */
 
-import { useEffect, useState } from 'react'
+import { useEffect, useMemo, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import type { TFunction } from 'i18next'
 import { useStore } from '@/store/useStore'
@@ -25,6 +25,8 @@ import { McpLogDialog } from './McpLogDialog'
 import { McpServerEditDialog } from './McpServerEditDialog'
 import { McpToolDetailDialog } from './McpToolDetailDialog'
 import { ConfirmDialog } from './ConfirmDialog'
+import { PluginAvatar } from './PluginAvatar'
+import { pluginMetaDisplayName } from '@/utils/pluginMeta'
 import { fmtTime, wsBasename } from '@/utils/format'
 import '../styles/mcp-list-view.less'
 
@@ -183,15 +185,24 @@ function ToolsSection({ server, onToolClick }: { server: McpServerInfo; onToolCl
 /** 单个服务器卡片（手风琴展开）*/
 function ServerCard({
   server,
+  pluginIcon,
   expanded,
+  toggling,
   onToggleExpand,
+  onToggle,
   onRequestDelete,
   onEdit,
   onTrust,
   onToolClick,
 }: {
   server: McpServerInfo
+  /** 插件贡献的服务器：插件图标（缺省回退默认服务器图标）*/
+  pluginIcon?: string
   expanded: boolean
+  /** 启停开关 loading */
+  toggling?: boolean
+  /** 用户/项目级服务器启停（plugin/host/runtime 无开关）*/
+  onToggle?: (enabled: boolean) => void
   onToggleExpand: () => void
   onRequestDelete: (server: McpServerInfo) => void
   onEdit: (server: McpServerInfo) => void
@@ -216,8 +227,9 @@ function ServerCard({
     <div className={cx('mcp-card', expanded && 'expanded', !server.enabled && 'off')}>
       <div className="mcp-card__header" onClick={onToggleExpand}>
         <span className={cx('codicon mcp-card__chevron', expanded && 'open', 'codicon-chevron-right')} />
+        <PluginAvatar icon={pluginIcon} fallbackIcon="codicon-plug" small />
         <span className={cx('mcp-card__status-dot', meta.cls)} title={server.statusError ? t('mcp.statusWithError', { label: meta.label, error: server.statusError }) : meta.label} />
-        <span className="mcp-card__name">{server.name}</span>
+        <span className="mcp-card__name" title={server.displayName ? server.name : undefined}>{server.displayName ?? server.name}</span>
         <span className={cx('mcp-card__status-text', meta.cls)}>{meta.label}</span>
         {server.status === 'failed' && server.statusError && (
           <span className="mcp-card__err-brief" title={server.statusError}>
@@ -232,7 +244,23 @@ function ServerCard({
           </span>
         )}
         {zeroToolsWarning && <span className="mcp-card__tools warn" title={t('mcp.zeroToolsTitle')}>{t('mcp.zeroTools')}</span>}
-        <span className={cx('mcp-card__scope', server.scope)}>{scopeLabel(server.scope, t)}</span>
+        {!server.pluginName && <span className={cx('mcp-card__scope', server.scope)}>{scopeLabel(server.scope, t)}</span>}
+        {onToggle && (
+          <button
+            className={cx('mcp-card__switch', server.enabled && 'on')}
+            type="button"
+            role="switch"
+            aria-checked={server.enabled}
+            disabled={toggling}
+            onClick={(e) => {
+              e.stopPropagation()
+              onToggle(!server.enabled)
+            }}
+            title={server.enabled ? t('mcp.disableHint') : t('mcp.enableHint')}
+          >
+            <span className={cx('mcp-card__switch-knob', toggling && 'codicon codicon-loading spin')} />
+          </button>
+        )}
         <span className="codicon mcp-card__chevron" style={{ visibility: 'hidden' }} />
       </div>
 
@@ -323,7 +351,8 @@ function ServerCard({
 }
 
 export function McpListView() {
-  const { t } = useTranslation()
+  const { t, i18n } = useTranslation()
+  const locale = i18n.language
   const mcpServers = useStore((s) => s.mcpServers)
   const mcpLoading = useStore((s) => s.mcpLoading)
   const mcpChecking = useStore((s) => s.mcpChecking)
@@ -335,9 +364,15 @@ export function McpListView() {
   const projectPath = useStore((s) => s.projectPath)
   const mcpWorkspace = useStore((s) => s.mcpWorkspace)
   const loadMcpServers = useStore((s) => s.loadMcpServers)
+  const pluginMeta = useStore((s) => s.pluginMeta)
+  const loadPluginMeta = useStore((s) => s.loadPluginMeta)
   const loadMcpLogs = useStore((s) => s.loadMcpLogs)
   const deleteMcpServer = useStore((s) => s.deleteMcpServer)
   const clearMcpDeleteError = useStore((s) => s.clearMcpDeleteError)
+  const mcpTogglingName = useStore((s) => s.mcpTogglingName)
+  const mcpToggleError = useStore((s) => s.mcpToggleError)
+  const setMcpServerEnabled = useStore((s) => s.setMcpServerEnabled)
+  const clearMcpToggleError = useStore((s) => s.clearMcpToggleError)
   const mcpTrustError = useStore((s) => s.mcpTrustError)
   const trustMcpServer = useStore((s) => s.trustMcpServer)
   const clearMcpTrustError = useStore((s) => s.clearMcpTrustError)
@@ -351,6 +386,7 @@ export function McpListView() {
 
   useEffect(() => {
     loadMcpServers('status')
+    loadPluginMeta()
     // dev 辅助：#mcp/<服务器名> 直达并自动展开该卡片（点击通道在 IAB 里不稳定，
     // 验收靠 hash；JCEF 内 hash 恒空不影响生产）
     if (!isInJcef()) {
@@ -365,6 +401,33 @@ export function McpListView() {
   }, [mcpSavedSignal])
 
   const servers = mcpServers ?? []
+  const metaByName = useMemo(
+    () => new Map((pluginMeta ?? []).map((m) => [m.name, m])),
+    [pluginMeta],
+  )
+  // 用户自建（user/project/runtime，无 pluginName）与插件贡献分组展示
+  const { userServers, pluginGroups } = useMemo(() => {
+    const user: McpServerInfo[] = []
+    const groups = new Map<string, McpServerInfo[]>()
+    for (const s of servers) {
+      if (s.pluginName) {
+        const arr = groups.get(s.pluginName) ?? []
+        arr.push(s)
+        groups.set(s.pluginName, arr)
+      } else {
+        user.push(s)
+      }
+    }
+    return {
+      userServers: user,
+      pluginGroups: [...groups.entries()].map(([name, items]) => ({
+        name,
+        label: pluginMetaDisplayName(metaByName.get(name), name, locale),
+        icon: metaByName.get(name)?.icon,
+        items,
+      })),
+    }
+  }, [servers, metaByName, locale])
 
   // 状态汇总（检测连接后一眼看清连上几台/挂了几台）
   const summary = servers.reduce<Record<string, number>>((acc, s) => {
@@ -377,6 +440,17 @@ export function McpListView() {
   const openLogs = () => {
     setLogOpen(true)
     if (!mcpLogs) loadMcpLogs()
+  }
+
+  // 只有 user/project + 可写 config.json 的条目有开关（plugin/host/runtime 无磁盘定义）
+  const toggleProps = (srv: McpServerInfo) => {
+    const canToggle = (srv.scope === 'user' || srv.scope === 'project') && editableTarget(srv)
+    return {
+      onToggle: canToggle
+        ? (enabled: boolean) => setMcpServerEnabled(srv.name, srv.scope as 'user' | 'project', enabled)
+        : undefined,
+      toggling: mcpTogglingName === srv.name,
+    }
   }
 
   return (
@@ -400,8 +474,11 @@ export function McpListView() {
           </select>
         </div>
       )}
-      <div className="mcp-list-view__toolbar">
-        <span className="mcp-list-view__hint">{t('mcp.toolbarHint')}</span>
+      <div className="mcp-list-view__section-head">
+        <span className="mcp-list-view__section-title">
+          {t('mcp.installedSection')}
+          <span className="mcp-list-view__count">{userServers.length}</span>
+        </span>
         <button className="mcp-list-view__btn" onClick={() => setAddOpen(true)} title={t('mcp.edit.title')}>
           <span className="codicon codicon-add" />
           {t('mcp.addServer')}
@@ -421,12 +498,13 @@ export function McpListView() {
           {mcpLogs && mcpLogs.length > 0 && <span className="mcp-list-view__log-badge">{mcpLogs.length}</span>}
         </button>
         <button
-          className="mcp-list-view__icon-btn"
+          className="settings-refresh"
           onClick={() => loadMcpServers('status')}
           disabled={mcpLoading || mcpChecking}
           title={t('mcp.refreshTitle')}
         >
           <span className={cx('codicon', mcpLoading ? 'codicon-loading spin' : 'codicon-refresh')} />
+          {t('common.refresh')}
         </button>
       </div>
 
@@ -465,6 +543,16 @@ export function McpListView() {
         </div>
       )}
 
+      {mcpToggleError && (
+        <div className="mcp-list-view__delete-error">
+          <span className="codicon codicon-error" />
+          <span className="mcp-list-view__delete-error-text">{t('mcp.toggleFailed', { error: mcpToggleError })}</span>
+          <button className="mcp-list-view__delete-error-close" onClick={clearMcpToggleError} title={t('mcp.toolDetail.close')}>
+            <span className="codicon codicon-close" />
+          </button>
+        </div>
+      )}
+
       {mcpTrustError && (
         <div className="mcp-list-view__delete-error">
           <span className="codicon codicon-error" />
@@ -488,20 +576,55 @@ export function McpListView() {
           </span>
         </div>
       ) : (
-        <div className="mcp-list-view__list">
-          {servers.map((s) => (
-            <ServerCard
-              key={s.name}
-              server={s}
-              expanded={expandedName === s.name}
-              onToggleExpand={() => setExpandedName(expandedName === s.name ? null : s.name)}
-              onRequestDelete={setDeleteTarget}
-              onEdit={setEditTarget}
-              onTrust={(srv) => srv.trustReview?.declarationDigest && trustMcpServer(srv.name, srv.trustReview.declarationDigest)}
-              onToolClick={(serverName, tool) => setToolDetail({ serverName, tool })}
-            />
+        <>
+          {userServers.length === 0 ? (
+            <div className="mcp-list-view__user-empty">
+              <span className="codicon codicon-server-process" />
+              <span className="mcp-list-view__user-empty-text">{t('mcp.noUserServers')}</span>
+            </div>
+          ) : (
+            <div className="mcp-list-view__list">
+              {userServers.map((s) => (
+                <ServerCard
+                  key={s.name}
+                  server={s}
+                  {...toggleProps(s)}
+                  expanded={expandedName === s.name}
+                  onToggleExpand={() => setExpandedName(expandedName === s.name ? null : s.name)}
+                  onRequestDelete={setDeleteTarget}
+                  onEdit={setEditTarget}
+                  onTrust={(srv) => srv.trustReview?.declarationDigest && trustMcpServer(srv.name, srv.trustReview.declarationDigest)}
+                  onToolClick={(serverName, tool) => setToolDetail({ serverName, tool })}
+                />
+              ))}
+            </div>
+          )}
+
+          {pluginGroups.map((group) => (
+            <section className="mcp-list-view__group" key={group.name}>
+              <div className="mcp-list-view__group-head">
+                <span className="mcp-list-view__group-name">{group.label}</span>
+                <span className="mcp-list-view__count">{group.items.length}</span>
+              </div>
+              <div className="mcp-list-view__list">
+                {group.items.map((s) => (
+                  <ServerCard
+                    key={s.name}
+                    server={s}
+                    pluginIcon={group.icon}
+                    {...toggleProps(s)}
+                    expanded={expandedName === s.name}
+                    onToggleExpand={() => setExpandedName(expandedName === s.name ? null : s.name)}
+                    onRequestDelete={setDeleteTarget}
+                    onEdit={setEditTarget}
+                    onTrust={(srv) => srv.trustReview?.declarationDigest && trustMcpServer(srv.name, srv.trustReview.declarationDigest)}
+                    onToolClick={(serverName, tool) => setToolDetail({ serverName, tool })}
+                  />
+                ))}
+              </div>
+            </section>
           ))}
-        </div>
+        </>
       )}
 
       {logOpen && <McpLogDialog onClose={() => setLogOpen(false)} />}

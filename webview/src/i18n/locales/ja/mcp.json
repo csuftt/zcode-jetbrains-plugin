@@ -12,6 +12,11 @@
   "loadingConfig": "MCP 設定を読み込み中…",
   "empty": "MCP サーバーが設定されていません",
   "emptyHint": "~/.zcode/cli/config.json の mcp.servers に追加するか、MCP を含むプラグインをインストールしてください",
+  "installedSection": "インストール済み",
+  "noUserServers": "手動で追加した MCP サーバーはまだありません",
+  "enableHint": "このサーバーを有効にする",
+  "disableHint": "このサーバーを無効にする",
+  "toggleFailed": "切り替えに失敗しました：{{error}}",
   "scope": {
     "user": "グローバル",
     "project": "プロジェクト",

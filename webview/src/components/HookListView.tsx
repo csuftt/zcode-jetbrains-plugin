@@ -368,7 +368,7 @@ export function HookListView() {
       </div>
       {/* 工具行（固定第二行）：搜索撑满 + 打开配置 + 刷新——窄面板不挤第一行 */}
       <div className="hook-list__toolbar-tools">
-        <div className="hook-list__search">
+        <div className="settings-search">
           <span className="codicon codicon-search" />
           <input
             value={query}
@@ -379,21 +379,23 @@ export function HookListView() {
         </div>
         <button
           type="button"
-          className="hook-list__icon-btn"
+          className="settings-btn"
           onClick={openConfig}
           disabled={!configOpenable}
           title={t('hooks.openConfig')}
         >
           <span className="codicon codicon-json" />
+          {t('hooks.openConfig')}
         </button>
         <button
           type="button"
-          className="hook-list__refresh"
+          className="settings-refresh"
           onClick={() => requestScope(scope)}
           disabled={busy}
           title={t('hooks.refresh')}
         >
           <span className="codicon codicon-refresh" />
+          {t('hooks.refresh')}
         </button>
         <button
           type="button"

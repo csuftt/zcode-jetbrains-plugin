@@ -428,7 +428,7 @@ describe('钩子脚本入口与无工作区', () => {
     const { container } = render(<HookListView />)
     pushError('CLI 执行失败')
     expect(container.textContent).toContain('CLI 执行失败')
-    fireEvent.click(container.querySelector('.hook-list__refresh')!)
+    fireEvent.click(container.querySelector('.settings-refresh')!)
     expect(sendToJavaMock).toHaveBeenCalledWith({ op: 'workspaceHooksList', workspace: 'G:\\mock', scope: 'workspace' })
   })
 
@@ -607,7 +607,7 @@ describe('用户级作用域（~/.zcode/cli/config.json，无信任准入）', (
     pushUserStatus([makeUserItem()])
     gotoUserScope()
     sendToJavaMock.mockClear()
-    fireEvent.click(document.querySelector('.hook-list__refresh')!)
+    fireEvent.click(document.querySelector('.settings-refresh')!)
     expect(sendToJavaMock).toHaveBeenCalledTimes(1)
     expect(sendToJavaMock).toHaveBeenCalledWith({ op: 'workspaceHooksList', scope: 'user' })
   })
@@ -616,12 +616,12 @@ describe('用户级作用域（~/.zcode/cli/config.json，无信任准入）', (
     render(<HookListView />)
     pushStatus(makeStatus())
     const openBtnTitle = '打开配置文件'
-    fireEvent.click(document.querySelector(`.hook-list__icon-btn[title="${openBtnTitle}"]`)!)
+    fireEvent.click(document.querySelector(`.settings-btn[title="${openBtnTitle}"]`)!)
     expect(sendToJavaMock).toHaveBeenCalledWith({ op: 'openFile', filePath: 'G:\\mock/.zcode/config.json' })
 
     gotoUserScope()
     pushUserStatus([makeUserItem()])
-    fireEvent.click(document.querySelector(`.hook-list__icon-btn[title="${openBtnTitle}"]`)!)
+    fireEvent.click(document.querySelector(`.settings-btn[title="${openBtnTitle}"]`)!)
     expect(sendToJavaMock).toHaveBeenCalledWith({ op: 'openFile', filePath: USER_CONFIG })
   })
 })

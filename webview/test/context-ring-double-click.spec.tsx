@@ -144,10 +144,11 @@ describe('本会话用量', () => {
     render(<ContextRing />)
     fireEvent.mouseEnter(ring())
     expect(screen.getByText('本会话用量')).toBeTruthy()
-    // 每行一组数据（不再有「本轮」重复区块）
-    for (const label of ['Token 总量', '输入 / 输出', '缓存读 / 思考', '请求 / 错误']) {
+    // 每行一组数据（不再有「本轮」重复区块；缓存读/思考 2026-12-02 移除——用户反馈意义不大）
+    for (const label of ['Token 总量', '输入 / 输出', '请求 / 错误']) {
       expect(screen.getByText(label)).toBeTruthy()
     }
+    expect(screen.queryByText('缓存读 / 思考')).toBeNull()
     expect(screen.getByText(/46\s*\/\s*1/)).toBeTruthy()
     expect(screen.queryByText('本轮')).toBeNull()
   })

@@ -1437,8 +1437,11 @@ if (!window.__ZCODE_LOG_HOOK__) {
                         "mcpAddServer" -> handleMcpAddServer(msg)
                         "mcpTrustServer" -> handleMcpTrustServer(msg)
                         "mcpDeleteServer" -> handleMcpDeleteServer(msg)
+                        "mcpSetServerEnabled" -> handleMcpSetServerEnabled(msg)
                         "getMcpLogs" -> handleGetMcpLogs(msg)
                         "pluginsOverview" -> handlePluginsOverview(msg)
+                        "pluginMeta" -> handlePluginMeta(msg)
+                        "pluginsDescribe" -> handlePluginsDescribe(msg)
                         "pluginsInstall" -> handlePluginsInstall(msg)
                         "pluginsSetEnabled" -> handlePluginsSetEnabled(msg)
                         "pluginsUninstall" -> handlePluginsUninstall(msg)
@@ -10338,17 +10341,19 @@ if (!window.__ZCODE_LOG_HOOK__) {
         val client = project.zCodeService().getClient()
         if (!client.isPluginMarketplaceSupported()) {
             // 规范要求老 CLI 仍能看已安装列表：退回 plugins/list（只读，不提供安装/启停）
-            val installed = runCatching { client.listPlugins(workspace)["plugins"]?.jsonArray }
+            val listedPlugins = runCatching { client.listPlugins(workspace)["plugins"]?.jsonArray }
                 .onFailure { log.warn("plugins/list fallback failed: ${LogRedactor.redact(it.message ?: "")}") }
                 .getOrNull()
-                ?.mapNotNull { pluginInstalledFromList(it) }
-                ?: emptyList()
+                ?: JsonArray(emptyList())
+            val installed = listedPlugins.mapNotNull { pluginInstalledFromList(it) }
             val data = buildJsonObject {
                 put("marketplaces", JsonArray(emptyList()))
                 put("availablePlugins", JsonArray(emptyList()))
                 put("installedPlugins", JsonArray(installed))
                 put("restorableBuiltins", JsonArray(emptyList()))
                 put("diagnostics", JsonArray(emptyList()))
+                // 内置插件清单（source != cache）：设置页「已装插件」页的内置分组与启停
+                put("plugins", listedPlugins)
                 put("capability", buildJsonObject {
                     put("supported", false)
                     put("reason", "pluginDiscoveryUi")
@@ -10363,10 +10368,16 @@ if (!window.__ZCODE_LOG_HOOK__) {
         }
         return try {
             val data = client.pluginsOverview(workspace)
+            // 内置插件清单（含 enabled 状态）：与桌面端一致，插件管理列表来自 plugins/list，
+            // 非 cache 源即内置；市场安装项的 source 为 cache，不在此列。
+            val listedPlugins = runCatching { client.listPlugins(workspace)["plugins"]?.jsonArray }
+                .onFailure { log.warn("plugins/list for builtins failed: ${LogRedactor.redact(it.message ?: "")}") }
+                .getOrNull()
+                ?: JsonArray(emptyList())
             buildJsonObject {
                 put("op", "pluginsOverview")
                 put("supported", true)
-                put("data", data)
+                put("data", JsonObject(data + ("plugins" to listedPlugins)))
             }
         } catch (e: Exception) {
             log.warn("pluginsOverview failed: ${LogRedactor.redact(e.message ?: "")}")
@@ -10374,6 +10385,97 @@ if (!window.__ZCODE_LOG_HOOK__) {
                 put("op", "pluginsOverview")
                 put("supported", true)
                 put("error", e.message ?: "读取插件市场失败")
+            }
+        }
+    }
+
+    /**
+     * op=pluginMeta — 插件展示元数据（MCP/技能设置页按插件分组用）
+     *
+     * 从 plugins/overview 的 installed/available 条目投影 {name, marketplace,
+     * displayName, displayNameI18n, icon}，按插件名去重。只读；老 CLI 无市场能力
+     * 或 RPC 失败时回空数组（页面退回原始插件名与默认图标）。
+     */
+    private fun handlePluginMeta(msg: JsonObject): JsonObject {
+        val workspace = effectiveWorkspacePath(msg)
+        val client = project.zCodeService().getClient()
+        return try {
+            val data = client.pluginsOverview(workspace)
+            val seen = LinkedHashSet<String>()
+            val meta = buildJsonArray {
+                for (key in listOf("installedPlugins", "availablePlugins")) {
+                    val list = runCatching { data[key]?.jsonArray }.getOrNull() ?: continue
+                    for (el in list) {
+                        val p = runCatching { el.jsonObject }.getOrNull() ?: continue
+                        val name = p["name"]?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() } ?: continue
+                        if (!seen.add(name)) continue
+                        val listing = runCatching { p["listing"]?.jsonObject }.getOrNull()
+                        add(buildJsonObject {
+                            put("name", name)
+                            put("marketplace", p["marketplace"]?.jsonPrimitive?.contentOrNull ?: "")
+                            listing?.get("displayName")?.let { put("displayName", it) }
+                            listing?.get("displayNameI18n")?.let { put("displayNameI18n", it) }
+                            listing?.get("icon")?.let { put("icon", it) }
+                        })
+                    }
+                }
+            }
+            buildJsonObject {
+                put("op", "pluginMeta")
+                put("meta", meta)
+            }
+        } catch (e: Exception) {
+            log.warn("pluginMeta failed: ${LogRedactor.redact(e.message ?: "")}")
+            buildJsonObject {
+                put("op", "pluginMeta")
+                put("error", e.message ?: "读取插件元数据失败")
+            }
+        }
+    }
+
+    /**
+     * op=pluginsDescribe — 单个插件的组件明细（详情页 MCP/技能/命令/子智能体/Hooks 分区）。
+     *
+     * 复用 plugins/describe 公共 RPC（已安装与市场候选都支持，候选从缓存清单解析）。
+     * 老 CLI 无插件市场能力时回 unsupported=true，前端只展示 listing 信息（不弹错）。
+     */
+    private fun handlePluginsDescribe(msg: JsonObject): JsonObject {
+        val workspace = effectiveWorkspacePath(msg)
+        val pluginName = msg["pluginName"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
+        val marketplace = msg["marketplace"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
+        if (workspace.isBlank() || pluginName.isEmpty() || marketplace.isEmpty()) {
+            return buildJsonObject {
+                put("op", "pluginsDescribe")
+                put("pluginName", pluginName)
+                put("ok", false)
+                put("error", "缺少插件名或市场标识")
+            }
+        }
+        val client = project.zCodeService().getClient()
+        if (!client.isPluginMarketplaceSupported()) {
+            return buildJsonObject {
+                put("op", "pluginsDescribe")
+                put("pluginName", pluginName)
+                put("ok", false)
+                put("unsupported", true)
+            }
+        }
+        return try {
+            val data = client.pluginsDescribe(workspace, pluginName, marketplace)
+            buildJsonObject {
+                put("op", "pluginsDescribe")
+                // 回显归属：前端可能已切到别的插件详情，按名字丢弃过期应答
+                put("pluginName", pluginName)
+                put("ok", true)
+                put("result", data)
+            }
+        } catch (e: Exception) {
+            log.warn("pluginsDescribe failed: ${LogRedactor.redact(e.message ?: "")}")
+            buildJsonObject {
+                put("op", "pluginsDescribe")
+                put("pluginName", pluginName)
+                put("ok", false)
+                put("error", e.message ?: "读取插件详情失败")
             }
         }
     }
@@ -10556,6 +10658,10 @@ if (!window.__ZCODE_LOG_HOOK__) {
                 statuses.forEach { (name, st) ->
                     if (name in known) return@forEach
                     val so = runCatching { st.jsonObject }.getOrNull() ?: return@forEach
+                    // 插件贡献的 MCP 以 plugin:<插件名>:<服务名> 上报：解出插件归属
+                    // 供设置页按插件分组，展示名用短服务名（与桌面端一致）
+                    val ns = name.split(':')
+                    val nsPlugin = if (ns.size == 3 && ns[0] == "plugin") ns[1] else null
                     servers.add(
                         McpConfigReader.McpServerInfo(
                             name = name,
@@ -10565,7 +10671,8 @@ if (!window.__ZCODE_LOG_HOOK__) {
                             envValues = emptyMap(), headerValues = emptyMap(),
                             enabled = true,
                             configPath = "",
-                            pluginName = null,
+                            pluginName = nsPlugin,
+                            displayName = if (nsPlugin != null) ns[2] else null,
                             status = so["status"]?.jsonPrimitive?.contentOrNull,
                             toolCount = so["toolCount"]?.jsonPrimitive?.contentOrNull?.toIntOrNull(),
                             statusError = so["error"]?.jsonPrimitive?.contentOrNull,
@@ -10633,6 +10740,7 @@ if (!window.__ZCODE_LOG_HOOK__) {
                     s.raw?.let { put("rawEntry", it) }
                     s.trustReview?.let { put("trustReview", it) }
                     s.pluginName?.let { put("pluginName", it) }
+                    s.displayName?.let { put("displayName", it) }
                     s.status?.let { put("status", it) }
                     s.toolCount?.let { put("toolCount", it) }
                     s.statusError?.let { put("statusError", it) }
@@ -10710,7 +10818,15 @@ if (!window.__ZCODE_LOG_HOOK__) {
         // 磁盘三来源（按浏览目录）+ 宿主内置插件条目（node_repl 等不在磁盘配置，plugins/list 合成）
         val basePath = msg["workspacePath"]?.jsonPrimitive?.contentOrNull
             ?.takeIf { it.isNotBlank() } ?: project.basePath
-        var server = McpConfigReader.scan(basePath).find { it.name == name }
+        val scanned = McpConfigReader.scan(basePath)
+        var server = scanned.find { it.name == name }
+        // 运行时可能以 plugin:<插件>:<服务> 上报名称；回到清单按插件名+服务名匹配
+        if (server == null) {
+            val ns = name.split(':')
+            if (ns.size == 3 && ns[0] == "plugin") {
+                server = scanned.find { it.scope == "plugin" && it.pluginName == ns[1] && it.name == ns[2] }
+            }
+        }
         if (server == null && basePath != null) {
             val hostServers = mutableListOf<McpConfigReader.McpServerInfo>()
             runCatching { appendHostPluginMcpServers(hostServers, project.zCodeService().getClient(), basePath) }
@@ -10818,6 +10934,43 @@ if (!window.__ZCODE_LOG_HOOK__) {
             put("op", "mcpServerDeleted")
             put("ok", true)
             put("name", name)
+            put("scope", scope)
+        }
+    }
+
+    /**
+     * op=mcpSetServerEnabled — 启用/停用用户或项目级 MCP 服务器（设置页卡片开关）
+     *
+     * 只写条目内的 enabled 字段（~/.zcode/cli/config.json 或 <项目>/.zcode/config.json），
+     * 其余键与备份纪律同新增/删除；plugin/host/runtime/injected 无磁盘定义不支持。
+     */
+    private fun handleMcpSetServerEnabled(msg: JsonObject): JsonObject {
+        fun failed(name: String?, err: String) = buildJsonObject {
+            put("op", "mcpServerEnabled")
+            put("ok", false)
+            name?.let { put("name", it) }
+            put("error", err)
+        }
+        val scope = msg["scope"]?.jsonPrimitive?.contentOrNull
+            ?: return failed(null, "缺少 scope")
+        if (scope !in setOf("user", "project")) return failed(null, "该来源的条目不由本插件托管，无法启停")
+        val name = msg["name"]?.jsonPrimitive?.contentOrNull?.trim()
+            ?: return failed(null, "缺少 name")
+        val enabled = msg["enabled"]?.jsonPrimitive?.booleanOrNull
+            ?: return failed(name, "缺少 enabled")
+        val file = McpConfigWriter.resolveFile(scope, msg["workspacePath"]?.jsonPrimitive?.contentOrNull
+            ?.takeIf { it.isNotBlank() } ?: project.basePath)
+            ?: return failed(name, "项目路径不可用")
+        // 项目来源也可能是 zcode.json（writer 只托管 .zcode/config.json），写错文件会造出重复定义
+        if (!file.name.endsWith("config.json")) return failed(name, "该配置文件不支持启停")
+        val err = McpConfigWriter.setEnabled(file, name, enabled)
+        if (err != null) return failed(name, err)
+        log.info("MCP server enabled=$enabled: $name (scope=$scope, file=${file.absolutePath})")
+        return buildJsonObject {
+            put("op", "mcpServerEnabled")
+            put("ok", true)
+            put("name", name)
+            put("enabled", enabled)
             put("scope", scope)
         }
     }

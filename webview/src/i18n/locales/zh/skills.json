@@ -5,6 +5,8 @@
     "project": "项目",
     "plugin": "插件"
   },
+  "installedSection": "已安装",
+  "noUserSkills": "还没有手动安装的技能",
   "card": {
     "disableHint": "点击禁用（写入 config skill 节点）",
     "enableHint": "点击启用",
@@ -14,6 +16,7 @@
     "whenLabel": "触发时机",
     "sourceLabel": "来源",
     "pluginSuffix": "插件 {{name}}",
+    "pathLabel": "路径",
     "openInEditor": "在编辑器中打开",
     "openTitle": "在 IDEA 编辑器中打开 SKILL.md（查看或编辑）"
   },

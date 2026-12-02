@@ -12,6 +12,11 @@
   "loadingConfig": "Reading MCP configuration…",
   "empty": "No MCP servers configured",
   "emptyHint": "Add servers under mcp.servers in ~/.zcode/cli/config.json, or install a plugin that includes MCP servers",
+  "installedSection": "Installed",
+  "noUserServers": "No manually added MCP servers yet",
+  "enableHint": "Enable this server",
+  "disableHint": "Disable this server",
+  "toggleFailed": "Failed to toggle: {{error}}",
   "scope": {
     "user": "Global",
     "project": "Project",

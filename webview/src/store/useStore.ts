@@ -16,7 +16,7 @@ import { create } from 'zustand'
 import { onMessage, onStreamEvent, onStreamBatch, sendToJava, initBridge, isInJcef, getWorkspacePath, getInitialSessionId, getTabWorkspacePath } from '@/ipc/bridge'
 import { parseGoalCommand } from '@/utils/goalCommand'
 import { extractTitleExcerpt } from '@/utils/titleExcerpt'
-import type { JavaResponse, SessionInfo, OpenTabInfo, ZCodeMessage, StreamEvent, ModelOption, ModelManageProvider, ProviderSaveDraft, ProviderModelMeta, TodoItem, AgentItem, FileChangeItem, QuotaData, QuotaHistorySample, ModelUsageData, ToolUsageData, UsageRange, AppUsageData, AppUsageRange, UsageByWorkspaceData, ContextBreakdownItem, ContextSource, SessionDebugSummary, SessionUsageData, ThoughtLevelInfo, SubagentActivity, SubagentInfo, ToolUpdatedPayload, MemoryFileInfo, MemoryDirInfo, MemorySearchHitInfo, SkillInfo, McpServerInfo, McpToolsState, McpLogEntry, TrajectoryRecord, EnvStatus, BrowserClearedSite, BrowserDataOverview, AgentDef, AgentDefInput, BuiltinAgentInfo, AgentModelSelection, ImageAttachmentInput, CurrentFileAttachmentInput, SendAttachmentInput, GoalState, AutoArchiveRecord, ToolPart, SlashCommand, MessagePart, TurnFileChangesMap, TurnFileChangeSummary, WorktreeMeta } from '@/types/messages'
+import type { JavaResponse, SessionInfo, OpenTabInfo, ZCodeMessage, StreamEvent, ModelOption, ModelManageProvider, ProviderSaveDraft, ProviderModelMeta, TodoItem, AgentItem, FileChangeItem, QuotaData, QuotaHistorySample, ModelUsageData, ToolUsageData, UsageRange, AppUsageData, AppUsageRange, UsageByWorkspaceData, ContextBreakdownItem, ContextSource, SessionDebugSummary, SessionUsageData, ThoughtLevelInfo, SubagentActivity, SubagentInfo, ToolUpdatedPayload, MemoryFileInfo, MemoryDirInfo, MemorySearchHitInfo, SkillInfo, McpServerInfo, McpToolsState, PluginMetaInfo, McpLogEntry, TrajectoryRecord, EnvStatus, BrowserClearedSite, BrowserDataOverview, AgentDef, AgentDefInput, BuiltinAgentInfo, AgentModelSelection, ImageAttachmentInput, CurrentFileAttachmentInput, SendAttachmentInput, GoalState, AutoArchiveRecord, ToolPart, SlashCommand, MessagePart, TurnFileChangesMap, TurnFileChangeSummary, WorktreeMeta } from '@/types/messages'
 import { applyStreamEvent, isSubagentToolEvent, applySubagentToolEvent, markActivityOutcome, finalizeActivitiesFromNotifications, asSubagentLifecycle, asGoalTargetPayload, looksLikeQuotaError, asSteerDrainedInputs, appendSteerUserMessages, appendMidTurnNotification } from '@/utils/streamReducer'
 import type { TurnErrorInfo, SubagentLifecyclePayload } from '@/utils/streamReducer'
 import { classifyQuotaError, bannerTriggerKey, providerLimitedMessage } from '@/utils/quotaWindows'
@@ -1737,6 +1737,8 @@ interface StoreState {
   /** 正在切换启用状态的技能路径（卡片开关 loading + 防重复点击）*/
   skillTogglingPath: string | null
   skillsError: string | null
+  /** 插件展示元数据（MCP/技能页按插件分组：显示名/图标；null=未加载）*/
+  pluginMeta: PluginMetaInfo[] | null
 
   // 斜杠命令/技能名清单（Kotlin 磁盘扫描，kind 区分技能与命令）。
   // 消息气泡把 /name 引用 chip 化时按此清单精确匹配防误判
@@ -1794,6 +1796,10 @@ interface StoreState {
   mcpTrustingName: string | null
   /** 信任授予失败文案（列表红条展示，可手动关闭）*/
   mcpTrustError: string | null
+  /** 启停进行中的服务器名（开关 loading；null = 空闲）*/
+  mcpTogglingName: string | null
+  /** 启停失败文案（列表红条展示，可手动关闭）*/
+  mcpToggleError: string | null
   // MCP 连接日志（CLI 落盘 mcp.* 事件，McpLogReader 读）
   mcpLogs: McpLogEntry[] | null
   // 模型调用轨迹（CLI 落盘 model-io，ModelIoTrajectoryReader 读；null=未加载）
@@ -2097,6 +2103,8 @@ interface StoreState {
   clearBrowserError: () => void
   /** 拉取技能清单（设置视图「技能」条目）*/
   loadSkills: (path?: string) => void
+  /** 拉取插件展示元数据（MCP/技能页分组；已加载不重拉，force 重拉）*/
+  loadPluginMeta: (force?: boolean) => void
   /** 启用/禁用技能（写 config skill 节点，CLI 下次发现生效）*/
   toggleSkill: (path: string, enabled: boolean) => void
 
@@ -2142,6 +2150,10 @@ interface StoreState {
   trustMcpServer: (name: string, declarationDigest: string, trusted?: boolean) => void
   /** 清除信任失败红条 */
   clearMcpTrustError: () => void
+  /** 启用/停用用户或项目级 MCP 服务器（写条目 enabled 字段）*/
+  setMcpServerEnabled: (name: string, scope: 'user' | 'project', enabled: boolean) => void
+  /** 清除启停失败红条 */
+  clearMcpToggleError: () => void
   /** 拉取会话的模型调用轨迹（CLI 落盘 model-io，直读文件非协议 RPC）*/
   loadTrajectory: (sessionId: string) => void
   /** 拉取模型管理清单（设置视图「模型」条目，config.json 只读结构）*/
@@ -2502,6 +2514,7 @@ export const useStore = create<StoreState>((set, get) => ({
   skillsWorkspace: '',
   skillTogglingPath: null,
   skillsError: null,
+  pluginMeta: null,
   slashCommands: null,
   slashCommandsRequested: false,
 
@@ -2518,6 +2531,8 @@ export const useStore = create<StoreState>((set, get) => ({
   mcpDeleteError: null,
   mcpTrustingName: null,
   mcpTrustError: null,
+  mcpTogglingName: null,
+  mcpToggleError: null,
   mcpLogs: null,
   mcpLogsLoading: false,
   trajectory: null,
@@ -4195,6 +4210,12 @@ export const useStore = create<StoreState>((set, get) => ({
     sendToJava({ op: 'toggleSkill', path, enabled, workspacePath: get().skillsWorkspace || get().projectPath })
   },
 
+  loadPluginMeta: (force = false) => {
+    if (!force && get().pluginMeta) return
+    if (force) set({ pluginMeta: null })
+    sendToJava({ op: 'pluginMeta', workspacePath: get().currentWorkspacePath || get().projectPath })
+  },
+
   loadMcpServers: (mode = 'status', path) => {
     // 浏览目录：显式传参=切换（工具直连缓存按服务器名存，目录切换后同名服务器
     // 配置可能不同，缓存随切换失效）；无参=延续当前作用域（同 loadSkills）
@@ -4244,6 +4265,20 @@ export const useStore = create<StoreState>((set, get) => ({
   },
 
   clearMcpTrustError: () => set({ mcpTrustError: null }),
+
+  setMcpServerEnabled: (name, scope, enabled) => {
+    if (get().mcpTogglingName) return
+    set({ mcpTogglingName: name, mcpToggleError: null })
+    sendToJava({
+      op: 'mcpSetServerEnabled',
+      name,
+      scope,
+      enabled,
+      workspacePath: get().mcpWorkspace || get().projectPath,
+    })
+  },
+
+  clearMcpToggleError: () => set({ mcpToggleError: null }),
 
   loadTrajectory: (sessionId) => {
     set({ trajectoryLoading: true, trajectoryError: null, trajectory: null })
@@ -7094,6 +7129,11 @@ export function handleResponse(
       break
     }
 
+    case 'pluginMeta':
+      // 失败回空数组：页面退回插件名 + 默认图标，不阻塞 MCP/技能列表
+      set({ pluginMeta: msg.meta ?? [] })
+      break
+
     case 'mcpServers':
       set({
         mcpServers: msg.servers,
@@ -7304,6 +7344,16 @@ export function handleResponse(
         get().loadMcpServers('status')
       } else {
         set({ mcpDeletingName: null, mcpDeleteError: msg.error ?? '删除失败' })
+      }
+      break
+
+    case 'mcpServerEnabled':
+      // 启停回包：成功重拉清单（enabled/状态会变）；失败红条展示
+      if (msg.ok) {
+        set({ mcpTogglingName: null, mcpToggleError: null })
+        get().loadMcpServers('status')
+      } else {
+        set({ mcpTogglingName: null, mcpToggleError: msg.error ?? '启停失败' })
       }
       break
 

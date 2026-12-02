@@ -46,6 +46,7 @@ import { resolveWorktreeSource } from '@/utils/worktreeSource'
 import { APP_VERSION } from '@/version/version'
 import './styles/global.less'
 import './styles/buttons.less'
+import './styles/settings-controls.less'
 
 type View = 'chat' | 'history' | 'settings'
 
