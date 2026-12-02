@@ -1036,7 +1036,10 @@ let autoCompactFloor: { sid: string; used: number } | null = null
  *  已关掉则不动） */
 let autoCompactNotice: string | null = null
 const AUTO_COMPACT_REGROWTH_RATIO = 1.2
-const AUTO_COMPACT_ARMED_TIMEOUT_MS = 8000
+/** 受理后等压缩回合起跑的耐心：必须盖住 Kotlin 侧 3×8s 请求超时 + 2×1.5s 间隔
+ *  （最坏约 27s）——重试才受理时前端若提前 abort，压缩回合会以普通回合起跑，
+ *  压缩指示与排队消息压住逻辑全部失效。超时且服务端仍报无活动回合才恢复常态。 */
+const AUTO_COMPACT_ARMED_TIMEOUT_MS = 30_000
 const AUTO_COMPACT_RECHECK_DELAY_MS = 3000
 /** 回合结束后补判定时器：turn 结束瞬间 contextUsage 可能还是本回合最后一次轮询的
  *  旧值（最终 tokens 在 300ms 后的 loadUsage 才回），等一轮用量刷新后再判一次。
@@ -1871,8 +1874,8 @@ interface StoreState {
   providerSaveError: string | null
   /** 供应商模型拉取中（编辑弹窗「拉取模型」按钮 loading）*/
   providerModelsFetching: boolean
-  /** 供应商模型拉取结果（弹窗内选择列表；null=未拉取）*/
-  providerModelsFetchResult: { ok: boolean; models: string[]; meta?: Record<string, ProviderModelMeta>; error?: string } | null
+  /** 供应商模型拉取结果（弹窗内选择列表；null=未拉取；失败为结构化原因，文案在弹窗内渲染）*/
+  providerModelsFetchResult: { ok: boolean; models: string[]; meta?: Record<string, ProviderModelMeta>; errorKind?: string; errorStatus?: number; errorDetail?: string } | null
   /** 连通性测试进行中的「providerId|modelId」组合键（按钮 loading + 防重复）*/
   connectivityTestingId: string | null
   /** 连通性测试结果（「providerId|modelId」组合键 → 结果，模型行徽章；重测覆盖，未测无键）*/
@@ -7000,7 +7003,11 @@ export function handleResponse(
       // 切范围后的迟到应答丢弃（按应答里的范围与当前选择比对）
       if (msg.data && msg.data.range !== get().appUsageRange) break
       if (msg.error) {
-        set({ usageByWorkspace: null, usageByWorkspaceError: msg.error, usageByWorkspaceLoading: false })
+        // schemaMismatch=用量库与当前 CLI 结构不符：协议层只给英文诊断，文案按语言渲染
+        const text = msg.reason === 'schemaMismatch'
+          ? i18n.t('usage.app.workspace.schemaMismatch')
+          : msg.error
+        set({ usageByWorkspace: null, usageByWorkspaceError: text, usageByWorkspaceLoading: false })
       } else if (msg.data) {
         set({ usageByWorkspace: msg.data, usageByWorkspaceError: null, usageByWorkspaceLoading: false })
       } else {
@@ -7177,8 +7184,9 @@ export function handleResponse(
     }
 
     case 'pluginMeta':
-      // 失败回空数组：页面退回插件名 + 默认图标，不阻塞 MCP/技能列表
-      set({ pluginMeta: msg.meta ?? [] })
+      // 成功才落数组；失败落 null 让下次挂载（loadPluginMeta 的 !pluginMeta 判定）重试。
+      // 不能落 []：空数组是 truthy，一次失败会让 MCP/技能页整个进程生命周期都不再拉取。
+      set({ pluginMeta: msg.error ? null : (msg.meta ?? []) })
       break
 
     case 'mcpServers':
@@ -7346,7 +7354,14 @@ export function handleResponse(
     case 'providerModelsFetched': {
       set({
         providerModelsFetching: false,
-        providerModelsFetchResult: { ok: msg.ok, models: msg.models ?? [], meta: msg.meta, error: msg.error },
+        providerModelsFetchResult: {
+          ok: msg.ok,
+          models: msg.models ?? [],
+          meta: msg.meta,
+          errorKind: msg.errorKind,
+          errorStatus: msg.errorStatus,
+          errorDetail: msg.errorDetail,
+        },
       })
       break
     }

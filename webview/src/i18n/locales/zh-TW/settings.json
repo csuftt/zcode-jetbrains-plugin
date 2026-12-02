@@ -64,6 +64,9 @@
     "confirmUninstallTitle": "解除安裝外掛",
     "confirmUninstallBody": "確定解除安裝「{{name}}」？其技能、命令、MCP 與鉤子將一併移除。",
     "opFailed": "操作失敗：{{error}}",
+    "cancelOperation": "取消",
+    "cancelling": "取消中…",
+    "cancelUnavailable": "該操作已完成或無法取消",
     "newSessionHint": "安裝或啟停後，新會話生效",
     "diagnostics": "診斷",
     "showAll": "顯示全部（{{count}}）",
@@ -278,6 +281,11 @@
       "onHint": "點擊關閉自動壓縮",
       "offHint": "點擊開啟自動壓縮",
       "thresholdLabel": "閾值（視窗佔比 %）"
+    },
+    "sendTimeoutTitle": "傳送確認",
+    "sendTimeout": {
+      "label": "傳送確認逾時（秒）",
+      "hint": "傳送後等待伺服器受理的時長。逾時不代表失敗：訊息可能仍在伺服器排隊，外掛會繼續確認是否送達，不會自動重傳。大型會話/慢機器可調大。"
     },
     "enhanceTitle": "提示詞潤色",
     "enhanceEnabled": {

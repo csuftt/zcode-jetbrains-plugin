@@ -4092,12 +4092,7 @@ class ZCodeProtocolClient private constructor(
      * 自动拉起，磁盘配置扫描天然读不到。
      */
     fun listPlugins(workspacePath: String, timeoutMs: Long = 15000): JsonObject {
-        val params = buildJsonObject {
-            put("workspace", buildJsonObject {
-                put("workspacePath", workspacePath)
-                put("workspaceKey", workspacePath)
-            })
-        }
+        val params = buildJsonObject { put("workspace", pluginWorkspaceRef(workspacePath)) }
         val r = requestWithRetry("plugins/list", params, timeoutMs, maxAttempts = 2, backoffMs = longArrayOf(500))
         requireOk(r)
         return r["result"]?.jsonObject ?: JsonObject(emptyMap())
@@ -4147,12 +4142,14 @@ class ZCodeProtocolClient private constructor(
         return r["result"]?.jsonObject ?: JsonObject(emptyMap())
     }
 
-    /** plugins/install — 安装市场插件（写盘有副作用，不重试；下载可能较慢）*/
+    /** plugins/install — 安装市场插件（写盘有副作用，不重试；下载可能较慢）。
+     *  operationId 非空时服务端登记 AbortController，可用 [pluginsCancelOperation] 中止。*/
     fun pluginsInstall(
         workspacePath: String,
         pluginName: String,
         marketplace: String,
         scope: String = "user",
+        operationId: String? = null,
         timeoutMs: Long = 180_000,
     ): JsonObject {
         val params = buildJsonObject {
@@ -4160,18 +4157,21 @@ class ZCodeProtocolClient private constructor(
             put("pluginName", pluginName)
             put("marketplace", marketplace)
             put("scope", scope)
+            operationId?.let { put("operationId", it) }
         }
         val r = request("plugins/install", params, timeoutMs)
         requireOk(r)
         return r["result"]?.jsonObject ?: JsonObject(emptyMap())
     }
 
-    /** plugins/setEnabled — 启用/停用已安装插件（写 config，不重试）*/
+    /** plugins/setEnabled — 启用/停用已安装插件（写 config，不重试）。
+     *  operationId 非空时可被 [pluginsCancelOperation] 中止。*/
     fun pluginsSetEnabled(
         workspacePath: String,
         pluginId: String,
         enabled: Boolean,
         scope: String = "user",
+        operationId: String? = null,
         timeoutMs: Long = 60_000,
     ): JsonObject {
         val params = buildJsonObject {
@@ -4179,8 +4179,22 @@ class ZCodeProtocolClient private constructor(
             put("pluginId", pluginId)
             put("enabled", enabled)
             put("scope", scope)
+            operationId?.let { put("operationId", it) }
         }
         val r = request("plugins/setEnabled", params, timeoutMs)
+        requireOk(r)
+        return r["result"]?.jsonObject ?: JsonObject(emptyMap())
+    }
+
+    /**
+     * plugins/cancelOperation — 按 operationId 中止在途插件操作（官方 4.0.0 公共 RPC）。
+     * 返回 {operationId, cancelled}；cancelled=false 表示该 id 无在途操作（已完成/不存在）。
+     * 只对带 operationId 发起且服务端登记了 AbortController 的操作有效（install/setEnabled/
+     * marketplace add·update）；update/uninstall/restoreBuiltin 无取消通道。
+     */
+    fun pluginsCancelOperation(operationId: String, timeoutMs: Long = 10_000): JsonObject {
+        val params = buildJsonObject { put("operationId", operationId) }
+        val r = request("plugins/cancelOperation", params, timeoutMs)
         requireOk(r)
         return r["result"]?.jsonObject ?: JsonObject(emptyMap())
     }

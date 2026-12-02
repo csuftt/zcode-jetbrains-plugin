@@ -65,6 +65,12 @@ import {
   readAutoCompactConfig,
   writeAutoCompactConfig,
 } from '@/utils/autoCompactConfig'
+import {
+  SEND_TIMEOUT_SECONDS_MAX,
+  SEND_TIMEOUT_SECONDS_MIN,
+  readSendTimeoutConfig,
+  writeSendTimeoutConfig,
+} from '@/utils/sendTimeoutConfig'
 import { readCommitPromptConfig, writeCommitPromptConfig } from '@/utils/commitPromptConfig'
 import { readCurrentFileConfig, writeCurrentFileConfig } from '@/utils/currentFileConfig'
 import { readNewSessionConfig, writeNewSessionConfig } from '@/utils/newSessionConfig'
@@ -86,6 +92,9 @@ export function BehaviorSettings() {
   const [autoCompact, setAutoCompact] = useState(readAutoCompactConfig)
   // 阈值输入框本地态：允许编辑中间态（空串），合法整数才落配置，失焦回显
   const [autoCompactInput, setAutoCompactInput] = useState(() => String(readAutoCompactConfig().thresholdPercent))
+  // 发送确认超时（persist kv 配置，默认 30s；读取方 = Kotlin handleSend）
+  const [sendTimeout, setSendTimeout] = useState(readSendTimeoutConfig)
+  const [sendTimeoutInput, setSendTimeoutInput] = useState(() => String(readSendTimeoutConfig().timeoutSeconds))
   // 文件上下文新会话自动点亮（persist kv 配置，默认关；读取方 = store.resetToNewSession）
   const [currentFileAuto, setCurrentFileAuto] = useState(readCurrentFileConfig)
   // 新会话按钮免确认直接覆盖（persist kv 配置，默认关；读取方 = App.tsx handleNewSession）
@@ -118,6 +127,12 @@ export function BehaviorSettings() {
     const next = { ...autoCompact, ...patch }
     setAutoCompact(next)
     writeAutoCompactConfig(next)
+  }
+
+  const updateSendTimeout = (patch: Partial<typeof sendTimeout>) => {
+    const next = { ...sendTimeout, ...patch }
+    setSendTimeout(next)
+    writeSendTimeoutConfig(next)
   }
 
   const updateCurrentFileAuto = (patch: Partial<typeof currentFileAuto>) => {
@@ -264,6 +279,35 @@ export function BehaviorSettings() {
           <span>
             {t(autoCompact.enabled ? 'settings.behavior.autoCompact.enabledHint' : 'settings.behavior.autoCompact.hint')}
           </span>
+        </small>
+      </section>
+      <section className="basic-settings__section">
+        <div className="basic-settings__field-header">
+          <span className="basic-settings__field-label">{t('settings.behavior.sendTimeoutTitle')}</span>
+        </div>
+        <div className="basic-settings__path-row">
+          <span className="basic-settings__field-label">
+            {t('settings.behavior.sendTimeout.label')}
+          </span>
+          <input
+            type="number"
+            className="basic-settings__path-input"
+            min={SEND_TIMEOUT_SECONDS_MIN}
+            max={SEND_TIMEOUT_SECONDS_MAX}
+            value={sendTimeoutInput}
+            onChange={(e) => {
+              setSendTimeoutInput(e.target.value)
+              const v = Number(e.target.value)
+              if (e.target.value !== '' && Number.isInteger(v) && v >= SEND_TIMEOUT_SECONDS_MIN) {
+                updateSendTimeout({ timeoutSeconds: Math.min(v, SEND_TIMEOUT_SECONDS_MAX) })
+              }
+            }}
+            onBlur={() => setSendTimeoutInput(String(sendTimeout.timeoutSeconds))}
+          />
+        </div>
+        <small className="basic-settings__hint">
+          <span className="codicon codicon-info" />
+          <span>{t('settings.behavior.sendTimeout.hint')}</span>
         </small>
       </section>
       <section className="basic-settings__section">

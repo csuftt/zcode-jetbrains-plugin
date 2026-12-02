@@ -52,8 +52,9 @@ class UsageByWorkspaceStore(
         val workspaces: List<WorkspaceUsage>,
     )
 
-    /** 用量库结构与当前 CLI 不符（缺必需列），按工作区聚合不可用 */
-    class UnavailableException : RuntimeException("ZCode 用量库结构与当前 CLI 不符，按工作区聚合不可用")
+    /** 用量库结构与当前 CLI 不符（缺必需列），按工作区聚合不可用。
+     *  消息只作英文诊断；用户文案由宿主按此类型/原因渲染（0.4.4 文案上移规则）。 */
+    class UnavailableException : RuntimeException("usage database schema mismatch")
 
     // 读缓存：库指纹（主库+WAL 的 mtime:size）+ 范围 → 快照，TTL 内复用。CLI 每次写库都变
     // 指纹（在跑的会话不会被缓存挡住）；指纹不变时同一范围 30s 内不重复起 node 进程

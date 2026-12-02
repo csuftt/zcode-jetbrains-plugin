@@ -255,9 +255,9 @@ describe('模型自动拉取', () => {
   })
 
   it('接口错误在面板内提示，不阻塞手填', () => {
-    useStore.setState({ providerModelsFetchResult: { ok: false, models: [], error: 'HTTP 401' } })
+    useStore.setState({ providerModelsFetchResult: { ok: false, models: [], errorKind: 'auth', errorStatus: 401 } })
     setup('edit')
-    expect(screen.getByText(/拉取失败：HTTP 401/)).toBeTruthy()
+    expect(screen.getByText(/拉取失败：API Key 无效或无权限（HTTP 401）/)).toBeTruthy()
     // 原模型行仍在，可继续手填保存
     expect(screen.getByDisplayValue('deepseek-chat')).toBeTruthy()
   })

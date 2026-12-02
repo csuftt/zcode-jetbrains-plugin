@@ -47,7 +47,7 @@ class ProviderModelFetcherTest {
     fun `openai compatible parses data ids and sends bearer`() {
         withServer({ ex -> ex.reply(200, """{"data":[{"id":"m-b"},{"id":"m-a"},{"id":"m-a"}]}""") }) { base, auth, _ ->
             val r = ProviderModelFetcher.fetch(base, "openai-compatible", "sk-test")
-            assertNull(r.error)
+            assertNull(r.failure)
             assertEquals(listOf("m-a", "m-b"), r.models)
             assertEquals("Bearer sk-test", auth.get())
         }
@@ -60,7 +60,7 @@ class ProviderModelFetcherTest {
             else ex.reply(200, """{"models":[{"name":"qwen3"},{"name":"glm-5"}]}""")
         }) { base, _, _ ->
             val r = ProviderModelFetcher.fetch(base, "openai-compatible", "sk-test")
-            assertNull(r.error)
+            assertNull(r.failure)
             assertEquals(listOf("glm-5", "qwen3"), r.models)
         }
     }
@@ -73,7 +73,7 @@ class ProviderModelFetcherTest {
             ex.reply(200, """{"data":[{"id":"claude-sonnet"}]}""")
         }) { base, _, apiKey ->
             val r = ProviderModelFetcher.fetch(base, "anthropic", "sk-ant")
-            assertNull(r.error)
+            assertNull(r.failure)
             assertEquals(listOf("claude-sonnet"), r.models)
             assertEquals("sk-ant", apiKey.get())
             assertEquals("2023-06-01", version.get())
@@ -84,31 +84,32 @@ class ProviderModelFetcherTest {
     fun `401 returns readable auth error without key`() {
         withServer({ ex -> ex.reply(401, """{"error":"unauthorized"}""") }) { base, _, _ ->
             val r = ProviderModelFetcher.fetch(base, "openai-compatible", "sk-secret")
-            assertNotNull(r.error)
-            assertTrue(r.error!!.contains("401"))
-            assertTrue(!r.error!!.contains("sk-secret"))
+            assertNotNull(r.failure)
+            assertEquals(ProviderModelFetcher.FetchFailure.Kind.Auth, r.failure!!.kind)
+            assertEquals(401, r.failure!!.status)
+            assertTrue(!(r.failure!!.detail ?: "").contains("sk-secret"))
             assertTrue(r.models.isEmpty())
         }
     }
 
     @Test
     fun `empty or non-http base returns validation error`() {
-        assertNotNull(ProviderModelFetcher.fetch("", "openai-compatible", "sk").error)
-        assertNotNull(ProviderModelFetcher.fetch("ftp://x", "openai-compatible", "sk").error)
-        assertNotNull(ProviderModelFetcher.fetch("https://x", "openai-compatible", " ").error)
+        assertEquals(ProviderModelFetcher.FetchFailure.Kind.InvalidUrl, ProviderModelFetcher.fetch("", "openai-compatible", "sk").failure?.kind)
+        assertEquals(ProviderModelFetcher.FetchFailure.Kind.InvalidUrl, ProviderModelFetcher.fetch("ftp://x", "openai-compatible", "sk").failure?.kind)
+        assertEquals(ProviderModelFetcher.FetchFailure.Kind.MissingKey, ProviderModelFetcher.fetch("https://x", "openai-compatible", " ").failure?.kind)
     }
 
     @Test
     fun `network failure message names exception class and host`() {
         // JDK HttpClient 连接失败常抛 message=null 的 ConnectException，旧文案只剩「unknown」
         assertEquals(
-            "网络请求失败：ConnectException（api.example.com）",
-            ProviderModelFetcher.networkFailureMessage(java.net.ConnectException(), "https://api.example.com/models"),
+            "ConnectException（api.example.com）",
+            ProviderModelFetcher.networkFailureDetail(java.net.ConnectException(), "https://api.example.com/models"),
         )
         // message 非空时类名与原文都保留；host 带非默认端口
         assertEquals(
-            "网络请求失败：HttpConnectTimeoutException：HTTP connect timed out（proxy.internal:8080）",
-            ProviderModelFetcher.networkFailureMessage(
+            "HttpConnectTimeoutException：HTTP connect timed out（proxy.internal:8080）",
+            ProviderModelFetcher.networkFailureDetail(
                 java.net.http.HttpConnectTimeoutException("HTTP connect timed out"),
                 "http://proxy.internal:8080/models",
             ),
@@ -145,7 +146,7 @@ class ProviderModelFetcherTest {
             ex.reply(200, """{"data":[{"id":"glm-5.3-flash","context_length":1000000,"max_tokens":131072}]}""")
         }) { base, _, _ ->
             val r = ProviderModelFetcher.fetch(base, "openai-compatible", "sk-test")
-            assertNull(r.error)
+            assertNull(r.failure)
             assertEquals(listOf("glm-5.3-flash"), r.models)
             assertEquals(1_000_000L, r.modelMeta.getValue("glm-5.3-flash").contextTokens)
             assertEquals(131_072L, r.modelMeta.getValue("glm-5.3-flash").maxOutputTokens)

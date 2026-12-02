@@ -1502,6 +1502,9 @@ function mockResponse(req: JavaRequest): JavaResponse | null {
       return { op: 'pluginsOperation', action: 'update', ok: true }
     case 'pluginsRestoreBuiltin':
       return { op: 'pluginsOperation', action: 'restoreBuiltin', ok: true }
+    case 'pluginsCancelOperation':
+      // mock：安装/启停为同步即回，这里恒回 cancelled=true 供 UI 验取消流程
+      return { op: 'pluginsOperationCancelled', cancelled: true }
     case 'getUsage':
       // mock：27.9% 上下文使用率（与真实场景接近）
       return { op: 'usage', sessionId: req.sessionId, used: 278937, size: 1000000, hitRate: 0.988 }

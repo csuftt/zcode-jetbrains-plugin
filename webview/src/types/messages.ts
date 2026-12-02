@@ -756,6 +756,8 @@ export type JavaRequest =  | { op: 'askUserPendingState' }
   | { op: 'pluginsUninstall'; workspacePath?: string; pluginId: string }
   | { op: 'pluginsUpdate'; workspacePath?: string; pluginId: string }
   | { op: 'pluginsRestoreBuiltin'; workspacePath?: string; pluginId: string }
+  /** 中止在途可取消插件操作（install/setEnabled）；Kotlin 按当前在途 operationId 取消 */
+  | { op: 'pluginsCancelOperation' }
   /** 模型调用轨迹（CLI 落盘的 model-io jsonl，debug+rollout 双目录尾部）*/
   | { op: 'getModelTrajectory'; sessionId: string }
   /** ::visualize 内联可视化打开：校验白名单路径换 /viz/<token> URL（singlefile 降级回 html 走 srcdoc）*/
@@ -1774,8 +1776,9 @@ export type JavaResponse =
   | { op: 'modelSetProviderKey'; ok: boolean; providerId: string; cleared: boolean }
   /** 自定义渠道增/改/删回包：ok=false 时 error 在编辑弹窗内提示（不进全局错误条）*/
   | { op: 'modelProviderSaved'; ok: boolean; action: 'add' | 'update' | 'remove'; providerId: string; error?: string }
-  /** 渠道模型拉取回包：models 去重排序；meta 为可选的上下文/输出能力；ok=false 时 error 在编辑弹窗内提示 */
-  | { op: 'providerModelsFetched'; ok: boolean; models: string[]; meta?: Record<string, ProviderModelMeta>; error?: string }
+  /** 渠道模型拉取回包：models 去重排序；meta 为可选的上下文/输出能力；ok=false 时
+   *  errorKind/errorStatus/errorDetail 为结构化失败原因（文案在弹窗内按语言渲染） */
+  | { op: 'providerModelsFetched'; ok: boolean; models: string[]; meta?: Record<string, ProviderModelMeta>; errorKind?: string; errorStatus?: number; errorDetail?: string }
   | { op: 'modelProvidersReordered'; ok: boolean }
   /** 重迁回包：migrated = 迁入渠道显示名（空 = 旧配置无可迁移渠道）；ok=false 时 error 有文案 */
   | { op: 'modelRemigrated'; ok: boolean; migrated?: string[]; error?: string }
@@ -1812,8 +1815,9 @@ export type JavaResponse =
   /** 额度历史采样（op=getQuotaHistory 的响应，ts 升序）*/
   | { op: 'quotaHistory'; data?: QuotaHistorySample[]; error?: string }
   | { op: 'appUsage'; data?: AppUsageData | null; error?: string }
-  /** getUsageByWorkspace 应答：error=库结构不符/读取失败（只在区块内提示，不影响应用用量）*/
-  | { op: 'usageByWorkspace'; data?: UsageByWorkspaceData | null; error?: string }
+  /** getUsageByWorkspace 应答：error=库结构不符/读取失败（只在区块内提示，不影响应用用量）；
+   *  reason='schemaMismatch' = 用量库与当前 CLI 结构不符（前端按语言渲染）*/
+  | { op: 'usageByWorkspace'; data?: UsageByWorkspaceData | null; error?: string; reason?: string }
   | { op: 'modelUsage'; data?: ModelUsageData | null; error?: string; providerId?: string; providerName?: string; providerKeyMasked?: string }
   | { op: 'toolUsage'; data?: ToolUsageData | null; error?: string; providerId?: string; providerName?: string; providerKeyMasked?: string }
   | { op: 'fileOpened' }
@@ -1873,6 +1877,9 @@ export type JavaResponse =
   | { op: 'pluginsDescribe'; pluginName?: string; ok?: boolean; unsupported?: boolean; result?: PluginsDescribeData; error?: string }
   /** 插件市场写操作回执（安装/启停/卸载/更新/恢复内置）*/
   | { op: 'pluginsOperation'; action: 'install' | 'setEnabled' | 'uninstall' | 'update' | 'restoreBuiltin'; ok: boolean; error?: string }
+  /** 取消在途插件操作回执：cancelled=true 已中止（随后 pluginsOperation 会带失败到达）；
+   *  false=无在途操作（已完成/不存在）*/
+  | { op: 'pluginsOperationCancelled'; cancelled: boolean; error?: string }
   /** 模型调用轨迹（ModelIoTrajectoryReader 读 model-io jsonl；error 存在 = 读取失败）*/
   | { op: 'modelTrajectoryResult'; sessionId: string; records?: TrajectoryRecord[]; sourceFiles?: string[]; truncated?: boolean; totalCount?: number; error?: string }
   /** envStatus 存在 = 环境前置检查失败（EnvCheckException），前端据此刷新环境提醒条；

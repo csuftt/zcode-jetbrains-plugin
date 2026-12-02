@@ -64,6 +64,9 @@
     "confirmUninstallTitle": "플러그인 제거",
     "confirmUninstallBody": "「{{name}}」을(를) 제거할까요? 스킬, 명령, MCP, 훅도 함께 제거됩니다.",
     "opFailed": "작업 실패: {{error}}",
+    "cancelOperation": "취소",
+    "cancelling": "취소 중…",
+    "cancelUnavailable": "작업이 이미 완료되었거나 취소할 수 없습니다",
     "newSessionHint": "설치 또는 전환 후 새 세션에서 적용됩니다",
     "diagnostics": "진단",
     "showAll": "전체 표시({{count}})",
@@ -294,6 +297,11 @@
       "onHint": "클릭하여 자동 압축 끄기",
       "offHint": "클릭하여 자동 압축 켜기",
       "thresholdLabel": "임계값 (윈도우 대비 %)"
+    },
+    "sendTimeoutTitle": "전송 확인",
+    "sendTimeout": {
+      "label": "전송 확인 시간 초과(초)",
+      "hint": "전송 후 서버가 수락할 때까지 기다리는 시간입니다. 시간 초과는 실패가 아닙니다: 메시지가 아직 서버 측에서 대기 중일 수 있으며, 플러그인은 전달 여부를 계속 확인하고 자동 재전송하지 않습니다. 큰 세션/느린 머신에서는 늘리세요."
     },
     "enhanceTitle": "프롬프트 개선",
     "enhanceEnabled": {

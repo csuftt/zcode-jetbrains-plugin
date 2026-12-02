@@ -315,7 +315,8 @@ describe('自动压缩回合的生命周期（单推路径）', () => {
     vi.advanceTimersByTime(5000)
     pushUsage(700_000)
     expect(useStore.getState().compacting).toBe(true)
-    vi.advanceTimersByTime(5000)
+    // 超时窗口要盖住 Kotlin 侧 3×8s 重试（最坏 ~27s），30s 后才判「没起来」
+    vi.advanceTimersByTime(26_000)
     pushUsage(700_000)
     const st = useStore.getState()
     expect(st.compacting).toBe(false)

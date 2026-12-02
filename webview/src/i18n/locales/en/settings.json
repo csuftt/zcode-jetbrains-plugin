@@ -64,6 +64,9 @@
     "confirmUninstallTitle": "Uninstall plugin",
     "confirmUninstallBody": "Uninstall \"{{name}}\"? Its skills, commands, MCP servers and hooks will be removed.",
     "opFailed": "Operation failed: {{error}}",
+    "cancelOperation": "Cancel",
+    "cancelling": "Cancelling…",
+    "cancelUnavailable": "Operation already finished or cannot be cancelled",
     "newSessionHint": "New sessions pick up changes after install or toggle",
     "diagnostics": "Diagnostics",
     "showAll": "Show all ({{count}})",
@@ -294,6 +297,11 @@
       "onHint": "Click to disable auto-compact",
       "offHint": "Click to enable auto-compact",
       "thresholdLabel": "Threshold (% of window)"
+    },
+    "sendTimeoutTitle": "Send confirmation",
+    "sendTimeout": {
+      "label": "Send confirmation timeout (seconds)",
+      "hint": "How long to wait for the server to accept a send. A timeout is not a failure: the message may still be queued server-side; the plugin keeps verifying delivery and will not auto-resend. Increase for large sessions or slow machines."
     },
     "enhanceTitle": "Prompt Enhancer",
     "enhanceEnabled": {

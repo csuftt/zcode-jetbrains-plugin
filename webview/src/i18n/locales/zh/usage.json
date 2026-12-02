@@ -56,7 +56,8 @@
       "source": "按会话所在目录统计",
       "colName": "工作区",
       "empty": "所选范围内没有用量记录",
-      "badResponse": "读取失败（应答为空）"
+      "badResponse": "读取失败（应答为空）",
+      "schemaMismatch": "用量库结构与当前 CLI 不符，暂时无法按工作区统计"
     },
     "tool": {
       "title": "工具调用",

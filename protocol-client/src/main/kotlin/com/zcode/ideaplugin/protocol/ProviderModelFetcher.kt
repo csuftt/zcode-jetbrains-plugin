@@ -22,18 +22,41 @@ import java.time.Duration
  *   404 后再问同厂商 OpenAI 兼容面的目录端点（见 [vendorFallbackUrls]）
  * - 解析 `data[].id` / `models[].id|name` / 顶层数组，去重排序
  *
- * 不落盘、不写日志；apiKey 只在本次 HTTP 请求头里使用，错误文案不回显 key。
- * 渠道不支持模型目录时返回可读错误，由前端回退手填，不阻塞渠道保存。
+ * 不落盘、不写日志；apiKey 只在本次 HTTP 请求头里使用，诊断细节不回显 key。
+ * 失败返回结构化原因（见 [FetchFailure]），用户文案由 webview 按语言渲染；
+ * 渠道不支持模型目录时前端回退手填，不阻塞渠道保存。
  */
 object ProviderModelFetcher {
 
     data class Result(
         val models: List<String>,
-        /** null = 成功；非 null = 可直接展示给用户的错误文案（不含密钥）*/
-        val error: String?,
+        /** null = 成功；非 null = 结构化失败原因（用户文案由宿主 UI 多语言渲染）*/
+        val failure: FetchFailure?,
         /** 渠道接口附带的模型能力（context/output），供前端新增行时预填；未知字段不出现 */
         val modelMeta: Map<String, ModelEntry> = emptyMap(),
     )
+
+    /**
+     * 拉取失败的结构化原因：协议层不写用户文案（0.4.4 文案上移规则），
+     * kind 由 webview 按语言映射；status/detail 只作诊断补充，detail 不含密钥。
+     */
+    data class FetchFailure(
+        val kind: Kind,
+        val status: Int? = null,
+        val detail: String? = null,
+    ) {
+        enum class Kind(val wire: String) {
+            InvalidUrl("invalidUrl"),
+            MissingKey("missingKey"),
+            BadUrl("badUrl"),
+            EmptyList("emptyList"),
+            Auth("auth"),
+            NotSupported("notSupported"),
+            Http("http"),
+            Network("network"),
+            NoEndpoint("noEndpoint"),
+        }
+    }
 
     /** 一条模型目录项：id + 接口能提供的上下文/最大输出（token） */
     data class ModelEntry(val id: String, val contextTokens: Long? = null, val maxOutputTokens: Long? = null)
@@ -66,17 +89,22 @@ object ProviderModelFetcher {
     ): Result {
         val base = baseURL.trim().trimEnd('/')
         if (base.isBlank() || (!base.startsWith("http://") && !base.startsWith("https://"))) {
-            return Result(emptyList(), "接口地址必须以 http(s):// 开头")
+            return Result(emptyList(), FetchFailure(FetchFailure.Kind.InvalidUrl))
         }
-        if (apiKey.isBlank()) return Result(emptyList(), "API Key 不能为空")
+        if (apiKey.isBlank()) {
+            return Result(emptyList(), FetchFailure(FetchFailure.Kind.MissingKey))
+        }
 
         val candidates = candidateUrls(base, kind)
-        var lastError: String? = null
+        var lastFailure: FetchFailure? = null
         for (candidate in candidates) {
             val request = try {
                 buildRequest(candidate, apiKey, timeoutMs)
             } catch (e: Exception) {
-                return Result(emptyList(), "接口地址格式不正确：${e.message ?: candidate.url}")
+                return Result(
+                    emptyList(),
+                    FetchFailure(FetchFailure.Kind.BadUrl, detail = e.message ?: candidate.url),
+                )
             }
             try {
                 val response = httpClient.send(request, HttpResponse.BodyHandlers.ofString())
@@ -87,37 +115,40 @@ object ProviderModelFetcher {
                         return Result(
                             models = entries.map { it.id },
                             modelMeta = entries.associateBy { it.id },
-                            error = null,
+                            failure = null,
                         )
                     }
-                    lastError = "接口返回的模型列表为空"
+                    lastFailure = FetchFailure(FetchFailure.Kind.EmptyList)
                     continue
                 }
                 if (code == 401 || code == 403) {
                     // 不立即收口：Anthropic 兼容入口对不存在的路径也可能先回 401/403，
                     // 继续尝试后续候选（含厂商兜底），全部失败时再报鉴权错误
-                    lastError = "API Key 无效或无权限（HTTP $code）"
+                    lastFailure = FetchFailure(FetchFailure.Kind.Auth, status = code)
                     continue
                 }
                 if (code == 404) {
-                    lastError = "该接口不支持模型列表（HTTP 404），请手动添加"
+                    lastFailure = FetchFailure(FetchFailure.Kind.NotSupported, status = code)
                     continue
                 }
-                lastError = "拉取失败（HTTP $code）"
+                lastFailure = FetchFailure(FetchFailure.Kind.Http, status = code)
             } catch (e: Exception) {
-                lastError = networkFailureMessage(e, candidate.url)
+                lastFailure = FetchFailure(
+                    FetchFailure.Kind.Network,
+                    detail = networkFailureDetail(e, candidate.url),
+                )
             }
         }
-        return Result(emptyList(), lastError ?: "未找到可用的模型列表接口，请手动添加")
+        return Result(emptyList(), lastFailure ?: FetchFailure(FetchFailure.Kind.NoEndpoint))
     }
 
     /**
-     * 网络层失败文案：JDK HttpClient 对连接失败（含 DNS 解析失败、代理连不上）
+     * 网络层失败的诊断细节：JDK HttpClient 对连接失败（含 DNS 解析失败、代理连不上）
      * 常抛 message=null 的 ConnectException，直接拼 message 只会得到「unknown」
-     * （用户真机 2026-12 反馈）。改为带上异常类名与目标主机，排障时能区分
-     * DNS/连接超时/代理问题；不含密钥。
+     * （用户真机 2026-12 反馈）。带上异常类名与目标主机，排障时能区分 DNS/连接
+     * 超时/代理问题；不含密钥。文案前缀由 UI 层按语言拼接。
      */
-    internal fun networkFailureMessage(e: Exception, url: String): String {
+    internal fun networkFailureDetail(e: Exception, url: String): String {
         val uri = runCatching { URI.create(url) }.getOrNull()
         val host = uri?.host?.let { h ->
             uri.port.takeIf { it > 0 }?.let { "$h:$it" } ?: h
@@ -126,7 +157,7 @@ object ProviderModelFetcher {
             append(e.javaClass.simpleName)
             e.message?.takeIf { it.isNotBlank() }?.let { append("：").append(it) }
         }
-        return "网络请求失败：$detail" + (host?.let { "（$it）" } ?: "")
+        return detail + (host?.let { "（$it）" } ?: "")
     }
 
     /**

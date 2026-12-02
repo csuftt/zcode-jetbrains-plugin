@@ -64,6 +64,9 @@
     "confirmUninstallTitle": "卸载插件",
     "confirmUninstallBody": "确定卸载「{{name}}」？其技能、命令、MCP 与钩子将一并移除。",
     "opFailed": "操作失败：{{error}}",
+    "cancelOperation": "取消",
+    "cancelling": "取消中…",
+    "cancelUnavailable": "该操作已完成或无法取消",
     "newSessionHint": "安装或启停后，新会话生效",
     "diagnostics": "诊断",
     "showAll": "显示全部（{{count}}）",
@@ -294,6 +297,11 @@
       "onHint": "点击关闭自动压缩",
       "offHint": "点击开启自动压缩",
       "thresholdLabel": "阈值（窗口占比 %）"
+    },
+    "sendTimeoutTitle": "发送确认",
+    "sendTimeout": {
+      "label": "发送确认超时（秒）",
+      "hint": "发送后等待服务端受理的时长。超时不代表失败：消息可能仍在服务端排队，插件会继续确认是否送达，不会自动重发。大会话/慢机器可调大。"
     },
     "enhanceTitle": "提示词润色",
     "enhanceEnabled": {

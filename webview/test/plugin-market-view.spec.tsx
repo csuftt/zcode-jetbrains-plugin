@@ -231,6 +231,34 @@ describe('插件管理 UI', () => {
     expect(excalBtn.disabled).toBe(true)
   })
 
+  it('安装在途可取消：点取消发 pluginsCancelOperation，操作回执后收起取消按钮', () => {
+    render(<PluginMarketView />)
+    pushOverview()
+    openMarketTab()
+    const github = screen.getByText('GitHub').closest('.plugin-card') as HTMLElement
+    const githubBtn = Array.from(github.querySelectorAll('button')).find((b) => /安装|Install/.test(b.textContent ?? ''))! as HTMLButtonElement
+    fireEvent.click(githubBtn)
+    // 在途 install → 工具栏出现「取消」
+    const cancelBtn = screen.getByRole('button', { name: '取消' })
+    fireEvent.click(cancelBtn)
+    expect(bridge.send).toHaveBeenCalledWith(expect.objectContaining({ op: 'pluginsCancelOperation' }))
+    // 取消中…（防重复点）
+    expect(screen.getByRole('button', { name: '取消中…' })).toBeTruthy()
+    // 取消受理回执：不报错
+    act(() => bridge.cb!({ op: 'pluginsOperationCancelled', cancelled: true }))
+    // 随后安装失败回执到达：清 busy，取消按钮收起
+    act(() => bridge.cb!({ op: 'pluginsOperation', action: 'install', ok: false, error: 'aborted' }))
+    expect(screen.queryByRole('button', { name: '取消' })).toBeNull()
+    expect(screen.queryByRole('button', { name: '取消中…' })).toBeNull()
+  })
+
+  it('无在途操作时取消回执 cancelled=false 提示', () => {
+    render(<PluginMarketView />)
+    pushOverview()
+    act(() => bridge.cb!({ op: 'pluginsOperationCancelled', cancelled: false }))
+    expect(screen.getByText(/该操作已完成或无法取消/)).toBeTruthy()
+  })
+
   it('已安装插件可启停（发 pluginsSetEnabled）', () => {
     render(<PluginMarketView />)
     pushOverview()

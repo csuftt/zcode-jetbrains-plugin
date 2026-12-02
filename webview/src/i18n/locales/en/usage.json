@@ -56,7 +56,8 @@
       "source": "Grouped by each session's directory",
       "colName": "Workspace",
       "empty": "No usage in the selected range",
-      "badResponse": "Read failed (empty response)"
+      "badResponse": "Read failed (empty response)",
+      "schemaMismatch": "The usage database schema does not match the current CLI; per-workspace stats are unavailable."
     },
     "tool": {
       "title": "Tool Calls",

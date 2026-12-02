@@ -15,7 +15,7 @@ import { useStore } from '@/store/useStore'
 import { sendToJava } from '@/ipc/bridge'
 import type { SkillInfo } from '@/types/messages'
 import { wsBasename } from '@/utils/format'
-import { pluginMetaDisplayName } from '@/utils/pluginMeta'
+import { groupByPlugin } from '@/utils/pluginGrouping'
 import { PluginAvatar } from './PluginAvatar'
 import '../styles/skill-list-view.less'
 
@@ -177,33 +177,11 @@ export function SkillListView() {
     })
   }, [skills, scopeFilter, query])
 
-  const metaByName = useMemo(
-    () => new Map((pluginMeta ?? []).map((m) => [m.name, m])),
-    [pluginMeta],
+  // 「已安装」= 用户/项目技能；插件技能按插件分组（组标题用插件显示名，规则共用 util）
+  const { userItems: userSkills, pluginGroups } = useMemo(
+    () => groupByPlugin(visible, pluginMeta, locale),
+    [visible, pluginMeta, locale],
   )
-  // 「已安装」= 用户/项目技能；插件技能按插件分组（组标题用插件显示名）
-  const { userSkills, pluginGroups } = useMemo(() => {
-    const user: SkillInfo[] = []
-    const groups = new Map<string, SkillInfo[]>()
-    for (const s of visible) {
-      if (s.pluginName) {
-        const arr = groups.get(s.pluginName) ?? []
-        arr.push(s)
-        groups.set(s.pluginName, arr)
-      } else {
-        user.push(s)
-      }
-    }
-    return {
-      userSkills: user,
-      pluginGroups: [...groups.entries()].map(([name, items]) => ({
-        name,
-        label: pluginMetaDisplayName(metaByName.get(name), name, locale),
-        icon: metaByName.get(name)?.icon,
-        items,
-      })),
-    }
-  }, [visible, metaByName, locale])
 
   const showUserSection = scopeFilter !== 'plugin'
   const showPluginGroups = scopeFilter === 'all' || scopeFilter === 'plugin'

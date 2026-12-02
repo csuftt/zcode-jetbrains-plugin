@@ -1439,14 +1439,15 @@ if (!window.__ZCODE_LOG_HOOK__) {
                         "mcpDeleteServer" -> handleMcpDeleteServer(msg)
                         "mcpSetServerEnabled" -> handleMcpSetServerEnabled(msg)
                         "getMcpLogs" -> handleGetMcpLogs(msg)
-                        "pluginsOverview" -> handlePluginsOverview(msg)
-                        "pluginMeta" -> handlePluginMeta(msg)
-                        "pluginsDescribe" -> handlePluginsDescribe(msg)
-                        "pluginsInstall" -> handlePluginsInstall(msg)
-                        "pluginsSetEnabled" -> handlePluginsSetEnabled(msg)
-                        "pluginsUninstall" -> handlePluginsUninstall(msg)
-                        "pluginsUpdate" -> handlePluginsUpdate(msg)
-                        "pluginsRestoreBuiltin" -> handlePluginsRestoreBuiltin(msg)
+                        "pluginsOverview" -> pluginMarket.overview(msg)
+                        "pluginMeta" -> pluginMarket.meta(msg)
+                        "pluginsDescribe" -> pluginMarket.describe(msg)
+                        "pluginsInstall" -> pluginMarket.install(msg)
+                        "pluginsSetEnabled" -> pluginMarket.setEnabled(msg)
+                        "pluginsUninstall" -> pluginMarket.uninstall(msg)
+                        "pluginsUpdate" -> pluginMarket.update(msg)
+                        "pluginsRestoreBuiltin" -> pluginMarket.restoreBuiltin(msg)
+                        "pluginsCancelOperation" -> pluginMarket.cancelOperation(msg)
                         "getModelTrajectory" -> handleGetModelTrajectory(msg)
                         "vizOpen" -> handleVizOpen(msg)
                         "askUserResponse" -> handleAskUserResponse(msg)
@@ -5941,11 +5942,12 @@ if (!window.__ZCODE_LOG_HOOK__) {
         )
         log.info(
             "modelFetchModels: base=${LogRedactor.redact(baseURL)} proxy=${proxyConfig.logSummary} " +
-                "models=${result.models.size} error=${LogRedactor.redact(result.error ?: "")}"
+                "models=${result.models.size} failure=${result.failure?.kind?.wire ?: "none"} " +
+                "detail=${LogRedactor.redact(result.failure?.detail ?: "")}"
         )
         return buildJsonObject {
             put("op", "providerModelsFetched")
-            put("ok", result.error == null)
+            put("ok", result.failure == null)
             put("models", JsonArray(result.models.map { JsonPrimitive(it) }))
             // 接口给出的上下文/最大输出：前端新增模型行时预填（未知字段不下发）
             put("modelMeta", buildJsonObject {
@@ -5956,7 +5958,12 @@ if (!window.__ZCODE_LOG_HOOK__) {
                     })
                 }
             })
-            result.error?.let { put("error", it) }
+            // 结构化失败原因：文案由 webview 按语言渲染（协议层不写用户文案）
+            result.failure?.let { f ->
+                put("errorKind", f.kind.wire)
+                f.status?.let { put("errorStatus", it) }
+                f.detail?.takeIf { it.isNotBlank() }?.let { put("errorDetail", LogRedactor.redact(it)) }
+            }
         }
     }
 
@@ -6335,10 +6342,11 @@ if (!window.__ZCODE_LOG_HOOK__) {
         }
     }
 
-    /** 用量查询的局部错误响应（带 op，不污染全局 error）*/
-    private fun usageErrorResponse(op: String, msg: String): JsonObject = buildJsonObject {
+    /** 用量查询的局部错误响应（带 op，不污染全局 error；reason=机器可读原因供前端多语言渲染）*/
+    private fun usageErrorResponse(op: String, msg: String, reason: String? = null): JsonObject = buildJsonObject {
         put("op", op)
         put("error", msg)
+        if (reason != null) put("reason", reason)
     }
 
     /**
@@ -6530,7 +6538,8 @@ if (!window.__ZCODE_LOG_HOOK__) {
             }
         } catch (e: UsageByWorkspaceStore.UnavailableException) {
             log.info("usageByWorkspace unavailable: ${e.message}")
-            usageErrorResponse("usageByWorkspace", "${e.message}")
+            // 结构化原因：文案由 webview 按语言渲染（协议层只给英文诊断）
+            usageErrorResponse("usageByWorkspace", e.message ?: "schemaMismatch", reason = "schemaMismatch")
         } catch (e: Exception) {
             log.warn("usageByWorkspace failed: ${e.message}")
             usageErrorResponse("usageByWorkspace", "按工作区聚合用量异常: ${e.message}")
@@ -7668,9 +7677,12 @@ if (!window.__ZCODE_LOG_HOOK__) {
         val attachments = parseAttachments(msg["attachments"])
 
         val client = project.zCodeService().getClient()
+        // 发送确认超时（issue#58 可配置，默认 30s）：超时=受理未知，由前端落位看门狗
+        // 继续确认送达与否，不当失败退回队列。首发与恢复重试用同一档位。
+        val sendTimeoutMs = ZCodeSendTimeoutConfig.readConfig().timeoutSeconds * 1000L
 
         val accepted = try {
-            client.send(sessionId, text, workspacePath, providerId = providerId, modelId = modelId, thoughtLevel = thoughtLevel, attachments = attachments)
+            client.send(sessionId, text, workspacePath, timeoutMs = sendTimeoutMs, providerId = providerId, modelId = modelId, thoughtLevel = thoughtLevel, attachments = attachments)
         } catch (e: ZCodeProtocolException) {
             // 冷会话 send：CLI 升级/重启后的新进程里会话未激活（-32004 Session is not
             // active）。与 resumeAndReadMessages 同一模式——先 resume 激活再重试一次，
@@ -7716,7 +7728,7 @@ if (!window.__ZCODE_LOG_HOOK__) {
                     runCatching { client.subscribe(sessionId, onEvent = null) }
                         .onSuccess { subscribedSessions.add(sessionId) }
                 }
-                client.send(sessionId, text, workspacePath, providerId = providerId, modelId = modelId, thoughtLevel = thoughtLevel, attachments = attachments)
+                client.send(sessionId, text, workspacePath, timeoutMs = sendTimeoutMs, providerId = providerId, modelId = modelId, thoughtLevel = thoughtLevel, attachments = attachments)
             } catch (e2: Exception) {
                 // 恢复重试后的超时同样是未知态（issue#58）：不再判失败退回队列
                 if (ZCodeProtocolException.isRequestTimeout(e2)) {
@@ -10310,267 +10322,12 @@ if (!window.__ZCODE_LOG_HOOK__) {
         )
     }
 
-    // ============ 插件市场（设置页「插件」tab，官方 app-server plugins/* RPC）============
-
-    /** 插件市场操作失败回执（前端在卡片/工具栏内提示，不进全局错误条）*/
-    private fun pluginOpResult(action: String, ok: Boolean, error: String? = null): JsonObject = buildJsonObject {
-        put("op", "pluginsOperation")
-        put("action", action)
-        put("ok", ok)
-        error?.let { put("error", it) }
-    }
-
-    /**
-     * op=pluginsOverview — 插件市场总览（plugins/overview）。
-     *
-     * 能力位 pluginDiscoveryUi 为 false（老 CLI）时返回 supported=false，
-     * 前端显示“当前 CLI 不支持插件市场”，不把 -32601 当故障弹错。
-     * 市场刷新/远程 Git 可能较慢，RPC 给 60s；失败保留已安装列表不覆盖。
-     */
-    /** 老 CLI 无插件市场能力时，把 plugins/list 的已安装清单投影成市场 installedPlugins 形态（只读）*/
-    private fun pluginInstalledFromList(el: JsonElement): JsonObject? {
-        val p = el as? JsonObject ?: return null
-        val id = p["id"]?.jsonPrimitive?.contentOrNull?.trim()?.takeIf { it.isNotEmpty() } ?: return null
-        return buildJsonObject {
-            put("id", id)
-            put("name", p["name"]?.jsonPrimitive?.contentOrNull?.trim()?.takeIf { it.isNotEmpty() } ?: id)
-            put("marketplace", p["marketplace"]?.jsonPrimitive?.contentOrNull?.trim()?.takeIf { it.isNotEmpty() } ?: "unknown")
-            p["description"]?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() }?.let { put("description", it) }
-            p["version"]?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() }?.let { put("version", it) }
-            put("enabled", p["enabled"]?.jsonPrimitive?.booleanOrNull ?: true)
-            put("scope", "user")
-            val types = (p["components"] as? JsonArray)
-                ?.mapNotNull { (it as? JsonObject)?.get("kind")?.jsonPrimitive?.contentOrNull?.trim() }
-                ?.filter { it.isNotEmpty() }
-                ?.distinct()
-            if (!types.isNullOrEmpty()) put("componentTypes", JsonArray(types.map { JsonPrimitive(it) }))
-            put("updateStatus", "none")
-        }
-    }
-
-    private fun handlePluginsOverview(msg: JsonObject): JsonObject {
-        val workspace = effectiveWorkspacePath(msg)
-        if (workspace.isBlank()) {
-            return buildJsonObject {
-                put("op", "pluginsOverview")
-                put("supported", false)
-                put("error", "缺少工作区路径")
-            }
-        }
-        val client = project.zCodeService().getClient()
-        if (!client.isPluginMarketplaceSupported()) {
-            // 规范要求老 CLI 仍能看已安装列表：退回 plugins/list（只读，不提供安装/启停）
-            val listedPlugins = runCatching { client.listPlugins(workspace)["plugins"]?.jsonArray }
-                .onFailure { log.warn("plugins/list fallback failed: ${LogRedactor.redact(it.message ?: "")}") }
-                .getOrNull()
-                ?: JsonArray(emptyList())
-            val installed = listedPlugins.mapNotNull { pluginInstalledFromList(it) }
-            val data = buildJsonObject {
-                put("marketplaces", JsonArray(emptyList()))
-                put("availablePlugins", JsonArray(emptyList()))
-                put("installedPlugins", JsonArray(installed))
-                put("restorableBuiltins", JsonArray(emptyList()))
-                put("diagnostics", JsonArray(emptyList()))
-                // 内置插件清单（source != cache）：设置页「已装插件」页的内置分组与启停
-                put("plugins", listedPlugins)
-                put("capability", buildJsonObject {
-                    put("supported", false)
-                    put("reason", "pluginDiscoveryUi")
-                })
-            }
-            return buildJsonObject {
-                put("op", "pluginsOverview")
-                put("supported", false)
-                put("error", "当前 ZCode CLI 版本不支持插件市场，已回退到已安装列表")
-                put("data", data)
-            }
-        }
-        return try {
-            val data = client.pluginsOverview(workspace)
-            // 内置插件清单（含 enabled 状态）：与桌面端一致，插件管理列表来自 plugins/list，
-            // 非 cache 源即内置；市场安装项的 source 为 cache，不在此列。
-            val listedPlugins = runCatching { client.listPlugins(workspace)["plugins"]?.jsonArray }
-                .onFailure { log.warn("plugins/list for builtins failed: ${LogRedactor.redact(it.message ?: "")}") }
-                .getOrNull()
-                ?: JsonArray(emptyList())
-            buildJsonObject {
-                put("op", "pluginsOverview")
-                put("supported", true)
-                put("data", JsonObject(data + ("plugins" to listedPlugins)))
-            }
-        } catch (e: Exception) {
-            log.warn("pluginsOverview failed: ${LogRedactor.redact(e.message ?: "")}")
-            buildJsonObject {
-                put("op", "pluginsOverview")
-                put("supported", true)
-                put("error", e.message ?: "读取插件市场失败")
-            }
-        }
-    }
-
-    /**
-     * op=pluginMeta — 插件展示元数据（MCP/技能设置页按插件分组用）
-     *
-     * 从 plugins/overview 的 installed/available 条目投影 {name, marketplace,
-     * displayName, displayNameI18n, icon}，按插件名去重。只读；老 CLI 无市场能力
-     * 或 RPC 失败时回空数组（页面退回原始插件名与默认图标）。
-     */
-    private fun handlePluginMeta(msg: JsonObject): JsonObject {
-        val workspace = effectiveWorkspacePath(msg)
-        val client = project.zCodeService().getClient()
-        return try {
-            val data = client.pluginsOverview(workspace)
-            val seen = LinkedHashSet<String>()
-            val meta = buildJsonArray {
-                for (key in listOf("installedPlugins", "availablePlugins")) {
-                    val list = runCatching { data[key]?.jsonArray }.getOrNull() ?: continue
-                    for (el in list) {
-                        val p = runCatching { el.jsonObject }.getOrNull() ?: continue
-                        val name = p["name"]?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() } ?: continue
-                        if (!seen.add(name)) continue
-                        val listing = runCatching { p["listing"]?.jsonObject }.getOrNull()
-                        add(buildJsonObject {
-                            put("name", name)
-                            put("marketplace", p["marketplace"]?.jsonPrimitive?.contentOrNull ?: "")
-                            listing?.get("displayName")?.let { put("displayName", it) }
-                            listing?.get("displayNameI18n")?.let { put("displayNameI18n", it) }
-                            listing?.get("icon")?.let { put("icon", it) }
-                        })
-                    }
-                }
-            }
-            buildJsonObject {
-                put("op", "pluginMeta")
-                put("meta", meta)
-            }
-        } catch (e: Exception) {
-            log.warn("pluginMeta failed: ${LogRedactor.redact(e.message ?: "")}")
-            buildJsonObject {
-                put("op", "pluginMeta")
-                put("error", e.message ?: "读取插件元数据失败")
-            }
-        }
-    }
-
-    /**
-     * op=pluginsDescribe — 单个插件的组件明细（详情页 MCP/技能/命令/子智能体/Hooks 分区）。
-     *
-     * 复用 plugins/describe 公共 RPC（已安装与市场候选都支持，候选从缓存清单解析）。
-     * 老 CLI 无插件市场能力时回 unsupported=true，前端只展示 listing 信息（不弹错）。
-     */
-    private fun handlePluginsDescribe(msg: JsonObject): JsonObject {
-        val workspace = effectiveWorkspacePath(msg)
-        val pluginName = msg["pluginName"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
-        val marketplace = msg["marketplace"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
-        if (workspace.isBlank() || pluginName.isEmpty() || marketplace.isEmpty()) {
-            return buildJsonObject {
-                put("op", "pluginsDescribe")
-                put("pluginName", pluginName)
-                put("ok", false)
-                put("error", "缺少插件名或市场标识")
-            }
-        }
-        val client = project.zCodeService().getClient()
-        if (!client.isPluginMarketplaceSupported()) {
-            return buildJsonObject {
-                put("op", "pluginsDescribe")
-                put("pluginName", pluginName)
-                put("ok", false)
-                put("unsupported", true)
-            }
-        }
-        return try {
-            val data = client.pluginsDescribe(workspace, pluginName, marketplace)
-            buildJsonObject {
-                put("op", "pluginsDescribe")
-                // 回显归属：前端可能已切到别的插件详情，按名字丢弃过期应答
-                put("pluginName", pluginName)
-                put("ok", true)
-                put("result", data)
-            }
-        } catch (e: Exception) {
-            log.warn("pluginsDescribe failed: ${LogRedactor.redact(e.message ?: "")}")
-            buildJsonObject {
-                put("op", "pluginsDescribe")
-                put("pluginName", pluginName)
-                put("ok", false)
-                put("error", e.message ?: "读取插件详情失败")
-            }
-        }
-    }
-
-    /** 所有写操作共用的能力门控 + 回执（插件安装/启停/卸载/更新/恢复内置）*/
-    private fun runPluginMutation(
-        action: String,
-        workspace: String,
-        block: (ZCodeProtocolClient) -> Unit,
-    ): JsonObject {
-        if (workspace.isBlank()) return pluginOpResult(action, false, "缺少工作区路径")
-        val client = project.zCodeService().getClient()
-        if (!client.isPluginMarketplaceSupported()) {
-            return pluginOpResult(action, false, "当前 ZCode CLI 版本不支持插件市场，请升级后重试")
-        }
-        return try {
-            block(client)
-            log.info("plugins/$action ok: workspace=${LogRedactor.redact(workspace)}")
-            pluginOpResult(action, true)
-        } catch (e: Exception) {
-            log.warn("plugins/$action failed: ${LogRedactor.redact(e.message ?: "")}")
-            pluginOpResult(action, false, e.message ?: "操作失败")
-        }
-    }
-
-    private fun handlePluginsInstall(msg: JsonObject): JsonObject {
-        val workspace = effectiveWorkspacePath(msg)
-        val pluginName = msg["pluginName"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
-        val marketplace = msg["marketplace"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
-        val scope = msg["scope"]?.jsonPrimitive?.contentOrNull?.takeIf { it == "workspace" } ?: "user"
-        if (pluginName.isBlank() || marketplace.isBlank()) {
-            return pluginOpResult("install", false, "缺少插件名或市场名")
-        }
-        return runPluginMutation("install", workspace) { client ->
-            client.pluginsInstall(workspace, pluginName, marketplace, scope)
-        }
-    }
-
-    private fun handlePluginsSetEnabled(msg: JsonObject): JsonObject {
-        val workspace = effectiveWorkspacePath(msg)
-        val pluginId = msg["pluginId"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
-        val enabled = msg["enabled"]?.jsonPrimitive?.booleanOrNull
-            ?: return pluginOpResult("setEnabled", false, "缺少 enabled")
-        val scope = msg["scope"]?.jsonPrimitive?.contentOrNull?.takeIf { it == "workspace" } ?: "user"
-        if (pluginId.isBlank()) return pluginOpResult("setEnabled", false, "缺少 pluginId")
-        return runPluginMutation("setEnabled", workspace) { client ->
-            client.pluginsSetEnabled(workspace, pluginId, enabled, scope)
-        }
-    }
-
-    private fun handlePluginsUninstall(msg: JsonObject): JsonObject {
-        val workspace = effectiveWorkspacePath(msg)
-        val pluginId = msg["pluginId"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
-        if (pluginId.isBlank()) return pluginOpResult("uninstall", false, "缺少 pluginId")
-        return runPluginMutation("uninstall", workspace) { client ->
-            client.pluginsUninstall(workspace, pluginId)
-        }
-    }
-
-    private fun handlePluginsUpdate(msg: JsonObject): JsonObject {
-        val workspace = effectiveWorkspacePath(msg)
-        val pluginId = msg["pluginId"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
-        if (pluginId.isBlank()) return pluginOpResult("update", false, "缺少 pluginId")
-        return runPluginMutation("update", workspace) { client ->
-            client.pluginsUpdate(workspace, pluginId)
-        }
-    }
-
-    private fun handlePluginsRestoreBuiltin(msg: JsonObject): JsonObject {
-        val workspace = effectiveWorkspacePath(msg)
-        val pluginId = msg["pluginId"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
-        if (pluginId.isBlank()) return pluginOpResult("restoreBuiltin", false, "缺少 pluginId")
-        return runPluginMutation("restoreBuiltin", workspace) { client ->
-            client.pluginsRestoreBuiltin(workspace, pluginId)
-        }
-    }
+    // 插件市场 handler 族拆至 PluginMarketController（Divergent Change）；依赖以注入缝传入
+    private val pluginMarket = PluginMarketController(
+        { project.zCodeService().getClient() },
+        { effectiveWorkspacePath(it) },
+        log,
+    )
 
     /**
      * op=listMcpServers — MCP 服务器清单（设置页「MCP」条目）

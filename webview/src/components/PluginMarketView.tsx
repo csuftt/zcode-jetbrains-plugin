@@ -327,6 +327,8 @@ export function PluginMarketView() {
   const [segment, setSegment] = useState<StoreSegment>('public')
   const [expandedGroups, setExpandedGroups] = useState<Set<string>>(() => new Set())
   const [busy, setBusy] = useState<string | null>(null)
+  // 已对当前在途操作点过「取消」（按钮置灰防重复点；操作回执到达后复位）
+  const [cancelRequested, setCancelRequested] = useState(false)
   const [pendingUninstall, setPendingUninstall] = useState<PluginInstalledSummary | null>(null)
   // 详情页（点卡片进入）：plugin 快照 + plugins/describe 组件明细
   const [detail, setDetail] = useState<{ plugin: PluginSummary; builtin?: boolean } | null>(null)
@@ -366,6 +368,7 @@ export function PluginMarketView() {
         setData(msg.data ?? null)
       } else if (msg.op === 'pluginsOperation') {
         setBusy(null)
+        setCancelRequested(false)
         if (!msg.ok) setOpError(t('settings.plugins.opFailed', { error: msg.error ?? '' }))
         // 写操作后全量重拉（安装/启停/卸载/更新都会改 installed/available）
         if (msg.ok) {
@@ -377,6 +380,13 @@ export function PluginMarketView() {
           useStore.getState().loadPluginMeta(true)
         }
         load()
+      } else if (msg.op === 'pluginsOperationCancelled') {
+        // cancelled=true：中止已受理，随后 pluginsOperation 会带失败到达并清 busy；
+        // false：无在途操作（已完成/不存在），提示用户
+        if (!msg.cancelled) {
+          setCancelRequested(false)
+          setOpError(t('settings.plugins.cancelUnavailable'))
+        }
       } else if (msg.op === 'pluginsDescribe') {
         // 只处理当前详情的回执；返回/切卡片后到达的过期应答直接丢弃
         const current = detailRef.current
@@ -393,7 +403,13 @@ export function PluginMarketView() {
           setDescribeData(null)
           setDescribeError(msg.error ?? t('settings.plugins.detailFailed'))
         }
-      } else if (msg.op === 'error' && (pendingRef.current.loading || pendingRef.current.busy)) {
+      } else if (
+        msg.op === 'error' &&
+        (pendingRef.current.loading || pendingRef.current.busy) &&
+        // 只认本页发起的操作（sourceOp 由 Kotlin 回显原 op）：聊天/其它设置域的
+        // 全局错误不能把插件页的 loading/busy 清掉并顶一条无关错文
+        (msg.sourceOp?.startsWith('plugins'))
+      ) {
         // Kotlin 兜底 error（如 getClient 抛错）没有专属 op：收尾 loading/busy，避免永久转圈
         setLoading(false)
         setBusy(null)
@@ -415,8 +431,17 @@ export function PluginMarketView() {
   const run = (key: string, payload: Parameters<typeof sendToJava>[0]) => {
     if (busy) return
     setBusy(key)
+    setCancelRequested(false)
     setOpError('')
     sendToJava(payload)
+  }
+
+  // 可取消的在途操作：install / 启停（toggle、builtin）。update/uninstall/restore 无取消通道。
+  const busyCancellable = !!busy && /^(install|toggle|builtin):/.test(busy)
+  const cancelBusy = () => {
+    if (!busyCancellable || cancelRequested) return
+    setCancelRequested(true)
+    sendToJava({ op: 'pluginsCancelOperation' })
   }
 
   /** 点卡片进详情：拉 plugins/describe（组件分区）；同名卡片重复点直接复用当前详情 */
@@ -872,6 +897,17 @@ export function PluginMarketView() {
               />
             )}
           </div>
+          {busyCancellable && (
+            <button
+              className="plugin-market__btn"
+              onClick={cancelBusy}
+              disabled={cancelRequested}
+              title={t('settings.plugins.cancelOperation')}
+            >
+              <span className={cx('codicon', cancelRequested ? 'codicon-loading spin' : 'codicon-close')} />
+              {cancelRequested ? t('settings.plugins.cancelling') : t('settings.plugins.cancelOperation')}
+            </button>
+          )}
           <button
             className="settings-refresh"
             onClick={load}

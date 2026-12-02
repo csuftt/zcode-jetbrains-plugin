@@ -96,6 +96,34 @@ export function ProviderEditorDialog({ mode, initial, keyUrl, saving, error, onC
   const newModelCount = fetchedModels.filter((m) => !existingIds.has(m)).length
   const selectedNewCount = [...selectedModels].filter((m) => !existingIds.has(m)).length
 
+  // 结构化失败原因 → 多语言文案（Kotlin 侧只下发 errorKind/status/detail，不写用户文案）
+  const fetchErrorText = useMemo(() => {
+    const r = providerModelsFetchResult
+    if (!r || r.ok) return ''
+    switch (r.errorKind) {
+      case 'invalidUrl':
+        return t('models.editor.fetchErrInvalidUrl')
+      case 'missingKey':
+        return t('models.editor.fetchErrMissingKey')
+      case 'badUrl':
+        return t('models.editor.fetchErrBadUrl', { detail: r.errorDetail ?? '' })
+      case 'emptyList':
+        return t('models.editor.fetchErrEmptyList')
+      case 'auth':
+        return t('models.editor.fetchErrAuth', { status: r.errorStatus ?? '' })
+      case 'notSupported':
+        return t('models.editor.fetchErrNotSupported')
+      case 'http':
+        return t('models.editor.fetchErrHttp', { status: r.errorStatus ?? '' })
+      case 'network':
+        return t('models.editor.fetchErrNetwork', { detail: r.errorDetail ?? '' })
+      case 'noEndpoint':
+        return t('models.editor.fetchErrNoEndpoint')
+      default:
+        return t('models.editor.fetchErrUnknown') + (r.errorDetail ? `：${r.errorDetail}` : '')
+    }
+  }, [providerModelsFetchResult, t])
+
   useEffect(() => {
     if (!providerModelsFetchResult) return
     setPickOpen(true)
@@ -351,9 +379,9 @@ export function ProviderEditorDialog({ mode, initial, keyUrl, saving, error, onC
                   <span className="codicon codicon-close" />
                 </button>
               </div>
-              {providerModelsFetchResult.error ? (
+              {fetchErrorText ? (
                 <div className="provider-editor__fetch-error">
-                  {t('models.editor.fetchModelsError', { error: providerModelsFetchResult.error })}
+                  {t('models.editor.fetchModelsError', { error: fetchErrorText })}
                 </div>
               ) : newModelCount === 0 ? (
                 <div className="provider-editor__fetch-empty">{t('models.editor.fetchPickNone')}</div>

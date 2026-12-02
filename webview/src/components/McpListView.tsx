@@ -26,7 +26,7 @@ import { McpServerEditDialog } from './McpServerEditDialog'
 import { McpToolDetailDialog } from './McpToolDetailDialog'
 import { ConfirmDialog } from './ConfirmDialog'
 import { PluginAvatar } from './PluginAvatar'
-import { pluginMetaDisplayName } from '@/utils/pluginMeta'
+import { groupByPlugin } from '@/utils/pluginGrouping'
 import { fmtTime, wsBasename } from '@/utils/format'
 import '../styles/mcp-list-view.less'
 
@@ -401,33 +401,11 @@ export function McpListView() {
   }, [mcpSavedSignal])
 
   const servers = mcpServers ?? []
-  const metaByName = useMemo(
-    () => new Map((pluginMeta ?? []).map((m) => [m.name, m])),
-    [pluginMeta],
+  // 用户自建（user/project/runtime，无 pluginName）与插件贡献分组展示（规则共用 util）
+  const { userItems: userServers, pluginGroups } = useMemo(
+    () => groupByPlugin(servers, pluginMeta, locale),
+    [servers, pluginMeta, locale],
   )
-  // 用户自建（user/project/runtime，无 pluginName）与插件贡献分组展示
-  const { userServers, pluginGroups } = useMemo(() => {
-    const user: McpServerInfo[] = []
-    const groups = new Map<string, McpServerInfo[]>()
-    for (const s of servers) {
-      if (s.pluginName) {
-        const arr = groups.get(s.pluginName) ?? []
-        arr.push(s)
-        groups.set(s.pluginName, arr)
-      } else {
-        user.push(s)
-      }
-    }
-    return {
-      userServers: user,
-      pluginGroups: [...groups.entries()].map(([name, items]) => ({
-        name,
-        label: pluginMetaDisplayName(metaByName.get(name), name, locale),
-        icon: metaByName.get(name)?.icon,
-        items,
-      })),
-    }
-  }, [servers, metaByName, locale])
 
   // 状态汇总（检测连接后一眼看清连上几台/挂了几台）
   const summary = servers.reduce<Record<string, number>>((acc, s) => {

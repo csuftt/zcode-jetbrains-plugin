@@ -64,6 +64,9 @@
     "confirmUninstallTitle": "プラグインをアンインストール",
     "confirmUninstallBody": "「{{name}}」をアンインストールしますか？スキル、コマンド、MCP、フックも削除されます。",
     "opFailed": "操作失敗：{{error}}",
+    "cancelOperation": "キャンセル",
+    "cancelling": "キャンセル中…",
+    "cancelUnavailable": "操作は完了済みかキャンセルできません",
     "newSessionHint": "インストールまたは切り替え後、新しいセッションで反映されます",
     "diagnostics": "診断",
     "showAll": "すべて表示（{{count}}）",
@@ -294,6 +297,11 @@
       "onHint": "クリックで自動圧縮を無効化",
       "offHint": "クリックで自動圧縮を有効化",
       "thresholdLabel": "しきい値（ウィンドウ比 %）"
+    },
+    "sendTimeoutTitle": "送信確認",
+    "sendTimeout": {
+      "label": "送信確認タイムアウト（秒）",
+      "hint": "送信後にサーバーが受理するまで待つ時間。タイムアウトは失敗ではありません：メッセージはまだサーバー側で待機中の可能性があり、プラグインは送達を確認し続け、自動再送信しません。大きなセッション/低速マシンでは大きくしてください。"
     },
     "enhanceTitle": "プロンプト改善",
     "enhanceEnabled": {
