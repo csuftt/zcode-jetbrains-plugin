@@ -418,15 +418,20 @@ public final class KbMetaStore implements AutoCloseable {
         }
     }
 
-    /** 摘除条目：删登记、检索缓存与文档快照，绝不动源文件。id 不合法或条目不存在 = 无事发生 */
-    public void removeEntry(String id) throws IOException {
+    /**
+     * 摘除条目：删登记、检索缓存与文档快照，绝不动源文件。
+     *
+     * @return 条目此前是否存在（id 不合法或条目不存在 = 无事发生，返回 false）
+     */
+    public boolean removeEntry(String id) throws IOException {
         synchronized (lock) {
             if (!KbContent.isSafeId(id)) {
-                return;
+                return false;
             }
-            Files.deleteIfExists(entriesDir().resolve(id + ".json"));
+            boolean existed = Files.deleteIfExists(entriesDir().resolve(id + ".json"));
             Files.deleteIfExists(KbContent.textFile(root, id));
             KbContent.deleteSnapshot(root, id);
+            return existed;
         }
     }
 
