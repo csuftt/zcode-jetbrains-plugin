@@ -477,6 +477,45 @@ function failAdmission(id: string, kind: 'notLanded' | 'unresponsive' | 'sendErr
   })
 }
 
+/* 发送请求超时（issue#58）：超时≠未受理——JSON-RPC 请求早已写入 app-server stdin，
+ * 服务端可能只是忙窗口排队/大历史冷载入/事件循环卡顿而迟到处理（reporter 实测
+ * 10s 超时后消息照常落位并回复）。旧行为把超时当发送失败快路收尾：撤气泡 + 退回
+ * 队列头，回合结束 flushQueue 再把同一条发一遍 → 重复发送。
+ * 现行为：保留落位哨兵（气泡、队列都不动），把探测推迟一个验证窗口——原发送请求
+ * 可能仍在服务端队列，早探的「未落位」结论不可信；窗口内探测到落位即静默撤哨，
+ * 探测也失败才按原路退回。哨兵已被流事件认领（turn.started 带同文本先于错误回执）
+ * = 消息已落位，迟到的超时回执直接忽略。 */
+const SEND_TIMEOUT_VERIFY_MS = 30_000
+
+function noteSendTimeoutUnknown(sid: string): void {
+  let newestId: string | null = null
+  for (const [id, e] of pendingAdmissions) {
+    if (e.sid === sid) newestId = id
+  }
+  if (!newestId) {
+    diagWarn('[store] send timeout ignored: admission already claimed (message landed)')
+    return
+  }
+  const e = pendingAdmissions.get(newestId)!
+  // 撤销在途探测的裁决权（原 send 请求可能还在服务端排队，此时 messages 应答
+  // 只是旧转录），重新计一个验证窗口；窗口内探测应答若带回落位仍会正常撤哨
+  e.probing = false
+  e.probeDeadline = 0
+  e.deadline = Date.now() + SEND_TIMEOUT_VERIFY_MS
+  diagWarn(`[store] send timeout (acceptance unknown), verify landing in ${SEND_TIMEOUT_VERIFY_MS}ms: ${e.text.slice(0, 60)}`)
+  const st = useStore.getState()
+  if (sid !== st.currentSessionId) return
+  useStore.setState({
+    // 确认前没有落位信号：清掉发送时的乐观「生成中」（真落位时 turn.started/
+    // 流式帧会重新置位）。已有流式气泡或压缩静默回合（/compact 本就无气泡）
+    // 不动——超时回执可能只是迟到，别把正在跑的回合 UI 清掉
+    ...(st.streaming && st.streamingMessageId == null && !st.compacting
+      ? { streaming: false, waitingSince: null }
+      : {}),
+    lastNotice: i18n.t('input.queue.sendTimeoutVerifying'),
+  })
+}
+
 function startAdmissionProbe(e: PendingAdmission): void {
   e.probing = true
   e.probeDeadline = Date.now() + ADMISSION_PROBE_TIMEOUT_MS
@@ -6184,6 +6223,14 @@ export function handleResponse(
       break
 
     case 'error': {
+      // 发送请求超时（issue#58）：未知态不是失败——保留落位哨兵与乐观气泡，
+      // 推迟探测窗口，确认未落位再退回队列（见 noteSendTimeoutUnknown）。
+      // 不走下方错误全量收尾（清 streaming/弹红条/撤气泡/退回队列）
+      if (msg.sourceOp === 'send' && msg.reason === 'sendTimeout') {
+        console.warn('[store] 发送确认超时（未知态，等落位确认）:', msg.message)
+        noteSendTimeoutUnknown(msg.sessionId ?? get().currentSessionId ?? '')
+        break
+      }
       // 发送落位快路（缺陷FF）：sourceOp=send 的显式失败（10s 请求超时/管道断/
       // 恢复重试仍败）——对应凭据秒级收尾退回队列，不让乐观气泡悬死；sessionId
       // 由 Kotlin 携带（缺省回退当前会话最新一条在途凭据）

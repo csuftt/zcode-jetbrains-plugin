@@ -7684,6 +7684,13 @@ if (!window.__ZCODE_LOG_HOOK__) {
             // 不该两标签同时发）；不违反 requestWithRetry 的幂等约束（那是超时未知态）
             val promptRunning = e.code == -32010 || e.message?.contains("-32010") == true
             if (!coldSession && !promptRunning) {
+                // 请求超时是未知态（issue#58）：请求已写入 stdin，服务端可能只是忙窗口
+                // 排队/大历史冷载入而迟到处理——不能按发送失败退回队列（重发会重复）。
+                // 带 reason=sendTimeout 交前端保留落位看门狗继续确认送达与否。
+                if (ZCodeProtocolException.isRequestTimeout(e)) {
+                    log.warn("send timed out (acceptance unknown, awaiting landing probe): ${e.message}")
+                    return errorResponseFor(msg, "发送确认超时: ${e.message}", sessionId, reason = "sendTimeout")
+                }
                 log.error("send failed", e)
                 // sourceOp=send + sessionId：前端落位看门狗快路据此秒级退回队列（缺陷FF）
                 return errorResponseFor(msg, "发送失败: ${e.message}", sessionId)
@@ -7711,6 +7718,11 @@ if (!window.__ZCODE_LOG_HOOK__) {
                 }
                 client.send(sessionId, text, workspacePath, providerId = providerId, modelId = modelId, thoughtLevel = thoughtLevel, attachments = attachments)
             } catch (e2: Exception) {
+                // 恢复重试后的超时同样是未知态（issue#58）：不再判失败退回队列
+                if (ZCodeProtocolException.isRequestTimeout(e2)) {
+                    log.warn("send retry timed out (acceptance unknown, awaiting landing probe): ${e2.message}")
+                    return errorResponseFor(msg, "发送确认超时: ${e2.message}", sessionId, reason = "sendTimeout")
+                }
                 // -32004（槽位满时 LRU 踢掉刚 resume 的会话自己，缺陷BA）：恢复链路内
                 // 的预期失败降级 warn 不带堆栈，防 IDE 红色错误弹窗（新会话发送也走这里）
                 if (isSessionNotActiveError(e2)) {
@@ -9067,13 +9079,20 @@ if (!window.__ZCODE_LOG_HOOK__) {
      * 带 sourceOp 归属的错误应答：钩子族与 send 族 handler 用。全局 error 无来源标记，
      * 任何操作的失败都会被前端钩子域监听误吞；带 sourceOp 后前端只对对应域
      * 错误做乐观回退与展示。sessionId 可选（send 来源附带目标会话，前端落位
-     * 看门狗快路据此定位凭据，缺陷FF）。
+     * 看门狗快路据此定位凭据，缺陷FF）。reason 可选机器可读原因（如 sendTimeout），
+     * 前端按原因分流处置（超时≠失败，issue#58）。
      */
-    private fun errorResponseFor(msg: JsonObject, text: String, sessionId: String? = null): JsonObject = buildJsonObject {
+    private fun errorResponseFor(
+        msg: JsonObject,
+        text: String,
+        sessionId: String? = null,
+        reason: String? = null,
+    ): JsonObject = buildJsonObject {
         put("op", "error")
         put("sourceOp", msg["op"]?.jsonPrimitive?.contentOrNull ?: "")
         put("message", text)
         if (sessionId != null) put("sessionId", sessionId)
+        if (reason != null) put("reason", reason)
     }
 
     /** 新建标签页（前端「新标签页」按钮/多目录会话「新建会话」）：切 EDT 创建新 Content 并选中；

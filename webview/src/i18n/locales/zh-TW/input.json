@@ -66,6 +66,7 @@
     "promoteFailedUnknown": "「立即傳送」未生效：訊息可能仍停留在伺服器佇列中；若一直未出現，請重新傳送",
     "sendFailedRequeued": "傳送失敗，訊息已放回佇列，可重新傳送",
     "sendFailedSessionLost": "會話記錄已遺失，此會話無法再傳送；訊息已放回佇列——請新建會話後複製重發",
+    "sendTimeoutVerifying": "傳送確認逾時，正在確認訊息是否送達（未送達會自動放回佇列）",
     "admissionTimeoutRequeued": "訊息送出後一直未在伺服器生效，已放回佇列，可重新傳送",
     "admissionServerUnresponsive": "app-server 無回應：訊息已放回佇列，可在設定·程序管理重啟後再傳送"
   },

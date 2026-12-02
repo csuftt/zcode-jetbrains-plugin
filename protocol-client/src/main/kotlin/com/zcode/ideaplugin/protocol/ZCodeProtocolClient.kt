@@ -1705,7 +1705,10 @@ class ZCodeProtocolClient private constructor(
             future.get(timeoutMs, TimeUnit.MILLISECONDS)
         } catch (e: TimeoutException) {
             pendingResponses.remove(id)
-            throw ZCodeProtocolException("请求超时: $method (${timeoutMs}ms)")
+            // reason 机器可读：超时语义是「服务端是否受理未知」（请求早已写入 stdin，
+            // 可能只是忙窗口/事件循环卡顿而迟到处理），调用方不得当明确失败处置
+            //（session/send 尤甚：误判为失败会退回队列重发，issue#58 实测重复发送）
+            throw ZCodeProtocolException("请求超时: $method (${timeoutMs}ms)", reason = "requestTimeout")
         } catch (e: ExecutionException) {
             // readLoop 退出时集中 fail（进程退出/崩溃）：解包抛原始异常，
             // 避免 ExecutionException 的全限定类名前缀漏进用户可见文案
@@ -2432,12 +2435,16 @@ class ZCodeProtocolClient private constructor(
      *   优先用它构造 runtimeModel，避免恢复链路静默切回默认 provider（个人套餐）导致
      *   "显示百度千帆、实际走个人套餐"。null 时回退 runtimeModelFactory（默认 provider）。
      * @param modelId 同上，与 providerId 配对；两者都非 null 才走指定 provider 路径。
+     *
+     * 超时 30s（issue#58）：用户发消息是低频人工动作，服务端忙窗口/大历史冷载入时
+     * session/send 应答可能远超 10s（reporter 实测 10s 超时后服务端照常受理并回复）。
+     * 超时仍按未知态上抛（reason=requestTimeout），由 UI 落位看门狗确认是否送达。
      */
     fun send(
         sessionId: String,
         content: String,
         workspacePath: String? = null,
-        timeoutMs: Long = 10000,
+        timeoutMs: Long = 30_000,
         providerId: String? = null,
         modelId: String? = null,
         thoughtLevel: String? = null,
@@ -4888,6 +4895,15 @@ class ZCodeProtocolException(
          */
         fun isSessionStoppingText(message: String?): Boolean =
             message?.contains("fault.sessionLifecycle.stopping") == true
+
+        /**
+         * 请求级超时判据：request() 超时抛出（reason=requestTimeout）。语义是
+         * 「服务端是否受理未知」——超时≠未送达（请求已在服务端队列里，可能只是
+         * 处理慢），调用方按未知态处理（等落位探测），不得当明确失败退回重发。
+         */
+        fun isRequestTimeout(e: Throwable?): Boolean =
+            (e is ZCodeProtocolException && e.reason == "requestTimeout") ||
+                e?.message?.startsWith("请求超时") == true
     }
 }
 
