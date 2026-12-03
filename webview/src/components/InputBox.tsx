@@ -58,6 +58,7 @@ import { matchCopiedMessageImages } from '@/utils/copiedMessageClipboard'
 import { ImagePreview } from './ImagePreview'
 import { appendSelectionBlock } from '@/utils/conversationSelections'
 import { SelectionRefChip } from './SelectionRefChip'
+import { PetStage } from '@/pet/PetStage'
 import '../styles/input-box.less'
 import '../styles/agent-select.less'
 import '../styles/cua-entry.less'
@@ -142,6 +143,8 @@ export function InputBox({ onSend, isStreaming = false, onStop, disabled = false
   const { t } = useTranslation()
   const editorRef = useRef<HTMLDivElement>(null)
   const wrapperRef = useRef<HTMLDivElement>(null)
+  /** 输入卡片根元素：像素宠物舞台的 composer 地面线锚点 */
+  const inputCardRef = useRef<HTMLDivElement>(null)
   /** 当前 tooltip 宿主的内联 chip（删除 chip 后清理残留 tooltip 用）*/
   const tipChipRef = useRef<HTMLElement | null>(null)
   const [fileRefs, setFileRefs] = useState<string[]>([])
@@ -2016,7 +2019,7 @@ export function InputBox({ onSend, isStreaming = false, onStop, disabled = false
       )}
       {/* 拖拽调高手柄（顶部细条，向上拖增大）*/}
       <div className="input-box__resize-handle" onMouseDown={handleResizeStart} title={t('input.resizeHandle')} />
-      <div className="chat-input-box" onMouseDown={handleCardMouseDown}>
+      <div className="chat-input-box" ref={inputCardRef} onMouseDown={handleCardMouseDown}>
         {/* 定时消息（指定时间执行的提示词卡片，按时间升序；在排队消息上方）*/}
         <ScheduledMessages onReschedule={openReschedulePicker} />
 
@@ -2670,6 +2673,9 @@ export function InputBox({ onSend, isStreaming = false, onStop, disabled = false
           onCancel={cancelEnhanceAction}
         />
       )}
+
+      {/* 像素宠物舞台（portal 到 body；composer 模式以输入卡片上沿为地面线） */}
+      <PetStage cardRef={inputCardRef} />
     </div>
   )
 }

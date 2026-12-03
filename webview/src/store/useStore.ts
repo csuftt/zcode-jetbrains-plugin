@@ -27,6 +27,7 @@ import { mergeSessionsIndex } from '@/utils/sessionIndexMerge'
 import type { SessionIndexEntry } from '@/types/messages'
 import { validateAddSelection } from '@/utils/conversationSelections'
 import type { ConversationSelection, SelectionAddError, SelectionContentType } from '@/utils/conversationSelections'
+import type { PetTurnOutcome } from '@/pet/types'
 import i18n from '@/i18n/config'
 
 /** 渠道/模型启停变更（modelToggled 应答与 onModelsChanged 广播同源）合并进管理页清单。
@@ -1323,6 +1324,8 @@ interface StoreState {
   // 连接
   connectionStatus: ConnectionStatus
   lastError: string | null
+  /** 最近一次回合终态（宠物舞台用：按 sessionId+turnId 幂等庆祝/失败姿态；不落盘） */
+  lastTurnOutcome: PetTurnOutcome | null
   projectPath: string
 
   /** 关联目录列表（多目录会话·变体A：project 级 kv 持久化，Java getLinkedWorkspaces 应答）*/
@@ -1367,7 +1370,7 @@ interface StoreState {
   pathEnv: Record<string, string> | null
   /** 设置页跳转意图：App 切 settings 视图同时置位（EnvBanner「去设置」= env；AgentSelect/模型「管理」=
    *  agents/models；钩子横幅 = hooks；工具条「同步知识库」没配远端 = kb），各分区页消费后清除 */
-  pendingSettingsSection: 'env' | 'agents' | 'models' | 'hooks' | 'kb' | null
+  pendingSettingsSection: 'env' | 'agents' | 'models' | 'hooks' | 'kb' | 'pet' | null
 
   // 网络代理（与 ZCode 客户端共享 ~/.zcode/v2/setting.json，issue #12）
   /** null = 尚未拉取（进设置页环境 tab 时拉取）；restartPending=app-server 在跑、保存后需重启吃到新代理 */
@@ -2249,7 +2252,7 @@ interface StoreState {
   /** 清除驻留水位提醒（toast 自动消失/手动关闭）*/
   clearResidentPoolNotice: () => void
   /** 设置页跳转意图（EnvBanner / AgentSelect / 模型管理 / 钩子横幅 / 同步没配远端共用），分区页消费后清除 */
-  setPendingSettingsSection: (section: 'env' | 'agents' | 'models' | 'hooks' | 'kb' | null) => void
+  setPendingSettingsSection: (section: 'env' | 'agents' | 'models' | 'hooks' | 'kb' | 'pet' | null) => void
   /** 检测运行环境三件套（init 时 / 提醒条「重新检测」触发）*/
   checkEnv: () => void
   /** 拉取路径类环境变量白名单（占位符路径展开，缺陷 GY；幂等单飞+超窗重发） */
@@ -2375,6 +2378,7 @@ let bridgeInitialized = false
 export const useStore = create<StoreState>((set, get) => ({
   connectionStatus: 'connecting',
   lastError: null,
+  lastTurnOutcome: null,
   residentPoolNotice: null,
   titleRegeneratingSessionId: null,
   sessionTitleRegenError: null,
@@ -8304,6 +8308,8 @@ function handleStreamBatchDirect(
       const banner = quotaBannerTriggerFrom(get().currentModel?.providerId, turnError.code, turnError.message)
       if (banner) patch.quotaBannerError = banner
     }
+    // 宠物舞台：回合终态按 sessionId+turnId 幂等消费（失败姿态/成功庆祝一次）
+    patch.lastTurnOutcome = { sessionId, turnId: endedTurnId, kind: turnError ? 'failed' : 'success', at: Date.now() }
     // steer 插队 chip 活到回合结束：未落位（guide 降级队列被弃/命令失败等，罕见
     // 路径——实测 guide 命中时 steerDrained 早于 completed 到达），清 chip 并横幅
     // 提示可重发。带附件引导已砍（0.3.4 定案），不再有回合末促发分支。
@@ -8720,6 +8726,8 @@ function handleStreamEvent(
       streamingMessageId: null,
       waitingSince: null,
       compacting: false,
+      // 宠物舞台：单推路径同样落回合终态（批量路径对应 patch.lastTurnOutcome）
+      lastTurnOutcome: { sessionId, turnId: event.turnId ?? null, kind: turnError ? 'failed' : 'success', at: Date.now() },
       // 撤销竞态观察收口（缺陷BQ，同批量路径）：回合结束仍无 steerDrained
       // = 撤销真成功，条目留在队列正常 flush，观察记录作废
       steerCancelRestore: null,

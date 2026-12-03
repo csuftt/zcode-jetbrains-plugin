@@ -1,0 +1,184 @@
+/* 像素宠物舞台（portal 到 body，composer/free 两种摆法共用） */
+
+.pet-stage {
+  position: fixed;
+  inset: 0;
+  z-index: 60;
+  overflow: hidden;
+  pointer-events: none;
+}
+
+/* 移植引擎的宿主：固定覆盖输入卡矩形，引擎舞台挂在里面、落在卡片上沿 */
+.pet-mascot-host {
+  position: fixed;
+  left: 0;
+  top: 0;
+  z-index: 60;
+  pointer-events: none;
+}
+
+/* 自由停放舞台是引擎直接挂 body 的 fixed 层；抬到我们的浮层层级 */
+.zu-mascot-free {
+  z-index: 60 !important;
+}
+
+.pet-actor {
+  position: absolute;
+  top: 0;
+  left: 0;
+  will-change: transform;
+  pointer-events: none;
+}
+
+.pet-actor__canvas {
+  display: block;
+  pointer-events: none;
+  image-rendering: pixelated;
+  image-rendering: crisp-edges;
+}
+
+/* 透明画布只让不透明包围盒吃指针，避免挡住输入卡片 */
+.pet-actor__hit {
+  position: absolute;
+  pointer-events: auto;
+  cursor: grab;
+  touch-action: none;
+  border-radius: 4px;
+
+  &:active {
+    cursor: grabbing;
+  }
+}
+
+.pet-actor__zzz {
+  position: absolute;
+  right: -4px;
+  top: -10px;
+  font-family: var(--font-mono, monospace);
+  font-size: 11px;
+  font-weight: 700;
+  color: var(--text-secondary);
+  pointer-events: none;
+  animation: pet-zzz 2.4s ease-in-out infinite;
+}
+
+.pet-actor__bubble {
+  position: absolute;
+  left: 50%;
+  top: -18px;
+  transform: translateX(-50%);
+  padding: 1px 7px;
+  border-radius: 9px;
+  border: 1px solid var(--border-primary);
+  background: var(--bg-elevated);
+  color: var(--text-primary);
+  font-size: 11px;
+  line-height: 16px;
+  white-space: nowrap;
+  pointer-events: none;
+  animation: pet-bubble 0.9s ease-out forwards;
+}
+
+.pet-menu-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 70;
+  pointer-events: auto;
+}
+
+.pet-menu {
+  position: fixed;
+  z-index: 71;
+  min-width: 148px;
+  padding: 4px;
+  border-radius: 8px;
+  border: 1px solid var(--border-primary);
+  background: var(--bg-elevated);
+  box-shadow: var(--shadow-card);
+  pointer-events: auto;
+}
+
+.pet-menu__item {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  padding: 6px 8px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--text-primary);
+  font-size: 12px;
+  text-align: left;
+  cursor: pointer;
+
+  .codicon {
+    font-size: 13px;
+    color: var(--text-secondary);
+  }
+
+  &:hover {
+    background: var(--bg-hover);
+  }
+}
+
+.pet-menu__sep {
+  height: 1px;
+  margin: 4px 6px;
+  background: var(--border-primary);
+}
+
+.pet-notice {
+  position: fixed;
+  left: 50%;
+  bottom: 96px;
+  transform: translateX(-50%);
+  z-index: 72;
+  max-width: 70vw;
+  padding: 6px 12px;
+  border-radius: 8px;
+  border: 1px solid var(--border-primary);
+  background: var(--bg-elevated);
+  color: var(--text-primary);
+  font-size: 12px;
+  box-shadow: var(--shadow-card);
+  pointer-events: none;
+}
+
+.pet-file-input {
+  display: none;
+}
+
+@keyframes pet-zzz {
+  0%,
+  100% {
+    opacity: 0.35;
+    transform: translateY(0);
+  }
+  50% {
+    opacity: 1;
+    transform: translateY(-3px);
+  }
+}
+
+@keyframes pet-bubble {
+  0% {
+    opacity: 0;
+    transform: translate(-50%, 4px);
+  }
+  20% {
+    opacity: 1;
+    transform: translate(-50%, 0);
+  }
+  100% {
+    opacity: 0;
+    transform: translate(-50%, -6px);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .pet-actor__zzz,
+  .pet-actor__bubble {
+    animation: none;
+  }
+}

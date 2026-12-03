@@ -671,6 +671,8 @@ export type JavaRequest =  | { op: 'askUserPendingState' }
   /** 目标模式管理（session/goal 封装）：set/replace 带 objective，其余动作不带 */
   | { op: 'goalManage'; sessionId: string; action: 'set' | 'replace' | 'pause' | 'resume' | 'clear' | 'show'; objective?: string }
   | { op: 'pickFiles' }
+  /** 宠物 ZIP 导入：原生文件选择器 + 有界读取，分块回推（petZipChunk/petZipDone）*/
+  | { op: 'petImportZip'; nonce: string }
   /** light=流式轮询轻读：服务端只保留尾部窗口重建 snapshot（cache 聚合退化为尾窗值）*/
   | { op: 'getUsage'; sessionId: string; light?: boolean }
   | { op: 'getSessionDebug'; sessionId: string }
@@ -1755,6 +1757,9 @@ export type JavaResponse =
   /** IDE 侧推送文件引用（drag=OS 拖拽/menu=右键菜单/picker=附件按钮）；
    * 前端分流：仅 picker 进顶部附件栏，drag/menu 一律内联到光标处 */
   | { op: 'filesToInput'; refs: string[]; source?: 'drag' | 'menu' | 'picker' }
+  /** 宠物 ZIP 导入：分块 base64（index 从 0，total 固定；最后一条 petZipDone 收口）*/
+  | { op: 'petZipChunk'; nonce: string; index: number; total: number; data: string }
+  | { op: 'petZipDone'; nonce: string; ok: boolean; cancelled?: boolean; name?: string; bytes?: number; error?: string }
   /** IDE 侧推送纯文本正文（控制台选中日志等，issue #14）：光标处插文本，非引用语义 */
   | { op: 'textToInput'; text: string }
   | {

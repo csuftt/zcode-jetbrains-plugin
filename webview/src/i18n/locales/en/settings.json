@@ -16,7 +16,8 @@
     "processes": "Processes",
     "computer": "Computer Control",
     "kb": "Knowledge",
-    "plugins": "Plugins"
+    "plugins": "Plugins",
+    "pet": "Pet"
   },
   "plugins": {
     "refresh": "Refresh",
@@ -365,6 +366,78 @@
       "desc": "Show this turn’s input/output tokens under each assistant reply",
       "onHint": "Click to enable per-turn token labels",
       "offHint": "Click to disable per-turn token labels"
+    },
+    "petTitle": "Pixel pets",
+    "petEnabled": {
+      "title": "Show pixel pets",
+      "desc": "They think, type, celebrate, and nap with each turn; dock them above the input box or drag them anywhere. Right-click a pet for quick actions",
+      "onHint": "Click to hide pets",
+      "offHint": "Click to show pets"
+    },
+    "petPlacement": {
+      "label": "Placement",
+      "composer": "Above input",
+      "free": "Free placement"
+    },
+    "petScale": {
+      "label": "Size"
+    },
+    "petHover": {
+      "title": "Hover 300 ms to say hi",
+      "desc": "Hover for 300 ms to wave; idle for 60 s to nap (Zzz). Drag a pet anywhere and its spot is remembered."
+    },
+    "petLook": {
+      "title": "16-direction gaze (V2 atlas)"
+    },
+    "petSpecies": {
+      "title": "Pixel pet lineup",
+      "hint": "Click a card to put it on stage; Mini Crab includes cowboy/shades/wizard variants."
+    },
+    "petPresets": {
+      "duo": "Duo classic",
+      "quad": "Quad",
+      "quadCrabs": "Quad + 3 crabs",
+      "fiveCrabs": "Five + 3 crabs",
+      "off": "All rest"
+    },
+    "petHabitat": {
+      "title": "Day-night pixel props",
+      "auto": "Auto (follows day/night)",
+      "style": "Style",
+      "hint": "Shown at the far right of the input card's top edge; click a prop to switch."
+    },
+    "petPreview": {
+      "title": "Live state preview",
+      "idle": "Idle breathing",
+      "look": "Look around",
+      "wave": "Wave",
+      "laptop": "Type on laptop",
+      "walk": "Wander",
+      "think": "Think",
+      "typing": "Fast typing",
+      "building": "Build",
+      "music": "Listen to music",
+      "success": "Celebrate"
+    },
+    "petLibrary": {
+      "title": "My pets",
+      "count": "{{count}} / {{max}} on stage",
+      "builtin": "Built-in",
+      "local": "Local",
+      "enable": "Put on stage",
+      "disable": "Take a break",
+      "remove": "Remove (click again to confirm)",
+      "removeConfirm": "Click again to remove",
+      "import": "Import pet ZIP",
+      "importing": "Importing…",
+      "reset": "Reset positions",
+      "rest": "Rest all",
+      "hint": "Supports Codex pet atlas V1/V2 (pet.json + 1536×1872 or 1536×2288 WebP/PNG). Assets stay on this machine; up to 16 on stage.",
+      "maxReached": "At most {{max}} at once; let one rest first"
+    },
+    "petBuiltin": {
+      "zbot": "A teal terminal robot that lives on your input box.",
+      "momo": "A cream cat who naps after 60 seconds of silence."
     }
   }
 }

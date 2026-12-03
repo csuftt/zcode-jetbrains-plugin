@@ -165,5 +165,27 @@
   },
   "cuaEntry": {
     "tip": "點擊插入電腦控制技能（zcgui-computer-use），讓 AI 操作本機桌面"
+  },
+  "pet": {
+    "menuImport": "匯入寵物",
+    "menuSettings": "寵物設定",
+    "menuRest": "全員休息",
+    "importOk": "已匯入「{{name}}」並放上舞台",
+    "importReplaced": "已用新素材替換「{{name}}」",
+    "errors": {
+      "empty": "檔案是空的",
+      "tooLarge": "ZIP 超過 16 MB，裝不下",
+      "badZip": "ZIP 結構不合法（或含多餘檔案/加密/路徑穿越）",
+      "badManifest": "pet.json 不合法，或宣告的版本/尺寸與圖集對不上",
+      "badImage": "圖集解不開，或不是 PNG/WebP",
+      "animated": "不收動畫 WebP/APNG 圖集",
+      "format": "清單宣告的副檔名與實際圖片格式不一致",
+      "limit": "寵物庫已滿（最多 50 個），先移除一個再匯入",
+      "space": "素材總量超過 128 MB，先移除一些再匯入",
+      "oldBrowser": "目前 IDE 核心太舊，不支援解壓",
+      "notFound": "寵物不存在或已被移除",
+      "asset": "素材讀取失敗",
+      "unknown": "匯入失敗，請確認 ZIP 是 Codex 寵物包（pet.json + 圖集）"
+    }
   }
 }

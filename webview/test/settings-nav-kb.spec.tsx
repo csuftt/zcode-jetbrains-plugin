@@ -45,13 +45,13 @@ describe('设置页左栏与知识库跳转', () => {
     expect(icon).not.toBeNull()
     const kbItem = icon!.closest('.settings-view__nav-item')!
     expect(kbItem.querySelector('.codicon-book')).toBeNull()
-    expect(container.querySelectorAll('.settings-view__nav-item')).toHaveLength(14)
+    expect(container.querySelectorAll('.settings-view__nav-item')).toHaveLength(15)
   })
 
   it('左栏文字标签常显（不再只靠 hover），插件/MCP/技能/钩子按指定顺序连排', () => {
     const { container } = render(<SettingsView onBack={() => {}} />)
     const labels = [...container.querySelectorAll('.settings-view__nav-label')].map((n) => n.textContent ?? '')
-    expect(labels).toHaveLength(14)
+    expect(labels).toHaveLength(15)
     expect(labels.every((l) => l.length > 0)).toBe(true)
     const idx = (k: string) => labels.indexOf(k)
     expect(idx('插件')).toBeGreaterThan(-1)
@@ -61,6 +61,9 @@ describe('设置页左栏与知识库跳转', () => {
     // 12-02 顺序调整：进程紧随钩子后、知识库提到子代理前
     expect(labels[idx('钩子') + 1]).toBe('进程')
     expect(labels[idx('子代理') - 1]).toBe('知识库')
+    // 12-03 宠物独立一级页签：排在电脑控制之后、其他之前
+    expect(labels[idx('电脑控制') + 1]).toBe('宠物')
+    expect(labels[idx('宠物') + 1]).toBe('其他')
   })
 
   it('电脑控制为四字标签并套紧凑样式（保持既有栏宽）', () => {

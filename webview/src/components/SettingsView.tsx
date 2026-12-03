@@ -30,10 +30,11 @@ import { KbIcon } from './KbIcon'
 import { AgentListView } from './AgentListView'
 import { HookListView } from './HookListView'
 import { ProcessSettingsView } from './ProcessSettingsView'
+import { PetSettings } from '@/pet/PetSettings'
 import { isInJcef } from '@/ipc/bridge'
 import '../styles/settings.less'
 
-type SettingsTab = 'basic' | 'models' | 'usage' | 'memory' | 'skills' | 'plugins' | 'agents' | 'mcp' | 'hooks' | 'browser' | 'computer' | 'processes' | 'kb' | 'other'
+type SettingsTab = 'basic' | 'models' | 'usage' | 'memory' | 'skills' | 'plugins' | 'agents' | 'mcp' | 'hooks' | 'browser' | 'computer' | 'processes' | 'kb' | 'pet' | 'other'
 
 const cx = (...c: (string | false | null | undefined)[]) => c.filter(Boolean).join(' ')
 
@@ -47,7 +48,7 @@ export function SettingsView({ onBack }: Props) {
   // JCEF 内 hash 恒空不影响生产
   const hashTab = window.location.hash.replace('#', '').split('/')[0] as SettingsTab
   const initialTab: SettingsTab =
-    !isInJcef() && ['basic', 'models', 'usage', 'memory', 'skills', 'plugins', 'agents', 'mcp', 'hooks', 'browser', 'computer', 'processes', 'kb', 'other'].includes(hashTab)
+    !isInJcef() && ['basic', 'models', 'usage', 'memory', 'skills', 'plugins', 'agents', 'mcp', 'hooks', 'browser', 'computer', 'processes', 'kb', 'pet', 'other'].includes(hashTab)
       ? hashTab
       : 'basic'
   const [tab, setTab] = useState<SettingsTab>(initialTab)
@@ -65,7 +66,7 @@ export function SettingsView({ onBack }: Props) {
   const pendingSection = useStore((s) => s.pendingSettingsSection)
   const setPendingSection = useStore((s) => s.setPendingSettingsSection)
   useEffect(() => {
-    if (pendingSection === 'agents' || pendingSection === 'models' || pendingSection === 'hooks') {
+    if (pendingSection === 'agents' || pendingSection === 'models' || pendingSection === 'hooks' || pendingSection === 'pet') {
       setTab(pendingSection)
       setPendingSection(null)
     } else if (pendingSection === 'kb') {
@@ -92,6 +93,7 @@ export function SettingsView({ onBack }: Props) {
     { key: 'agents', icon: 'codicon-robot' },
     { key: 'browser', icon: 'codicon-globe' },
     { key: 'computer', icon: 'codicon-device-desktop' },
+    { key: 'pet', icon: 'codicon-squirrel' },
     { key: 'other', icon: 'codicon-ellipsis' },
   ]
 
@@ -146,6 +148,7 @@ export function SettingsView({ onBack }: Props) {
           {tab === 'hooks' && <HookListView />}
           {tab === 'browser' && <BrowserSettingsView />}
           {tab === 'computer' && <ComputerSettingsView />}
+          {tab === 'pet' && <PetSettings />}
           {tab === 'kb' && <KbSettingsView />}
           {tab === 'processes' && <ProcessSettingsView />}
           {tab === 'other' && <OtherSettingsView />}

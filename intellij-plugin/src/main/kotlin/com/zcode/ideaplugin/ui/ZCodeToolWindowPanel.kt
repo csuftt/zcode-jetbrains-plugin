@@ -14,6 +14,7 @@ import com.intellij.openapi.roots.ProjectFileIndex
 import com.intellij.openapi.fileEditor.FileEditorManager
 import com.intellij.openapi.fileChooser.FileChooser
 import com.intellij.openapi.fileChooser.FileChooserDescriptor
+import com.intellij.openapi.fileChooser.FileChooserDescriptorFactory
 import com.intellij.openapi.fileEditor.FileDocumentManager
 import com.intellij.openapi.vfs.LocalFileSystem
 import com.intellij.openapi.vfs.VirtualFile
@@ -85,6 +86,7 @@ import java.awt.datatransfer.DataFlavor
 import java.awt.dnd.DropTarget
 import java.awt.dnd.DropTargetAdapter
 import java.awt.dnd.DropTargetDropEvent
+import java.io.ByteArrayOutputStream
 import java.io.File
 import javax.swing.JComponent
 import javax.swing.JLabel
@@ -1494,6 +1496,10 @@ if (!window.__ZCODE_LOG_HOOK__) {
                         "setMode" -> handleSetMode(msg)
                         "goalManage" -> handleGoalManage(msg)
                         "pickFiles" -> handlePickFiles(msg)
+                        "petImportZip" -> {
+                            handlePetImportZip(msg)
+                            buildJsonObject { put("op", "petZipAccepted") }
+                        }
                         "getLinkedWorkspaces" -> handleGetLinkedWorkspaces()
                         "getProjectPath" -> handleGetProjectPath()
                         "addLinkedWorkspace" -> handleAddLinkedWorkspace(msg)
@@ -7352,6 +7358,83 @@ if (!window.__ZCODE_LOG_HOOK__) {
             put("source", "picker")
         })
         return buildJsonObject { put("op", "filesPicked"); put("count", refs.size) }
+    }
+
+    /**
+     * op=petImportZip — 宠物素材库导入：原生文件选择器 + 有界读取，分块 base64 推回。
+     *
+     * 不用 webview 的 <input type=file>：JCEF 对 HTML 文件选择器的支持依赖宿主 DialogHandler，
+     * 不同 IDE 版本行为不可控；Java 侧选择+读取保证全平台一致。webview 只收字节，不接触路径。
+     * 限制 16 MiB（与素材库 ZIP 入口同口径），每块 512 KiB base64，petZipDone 收口。
+     */
+    private fun handlePetImportZip(msg: JsonObject) {
+        val nonce = msg["nonce"]?.jsonPrimitive?.contentOrNull ?: return
+        var picked: VirtualFile? = null
+        ApplicationManager.getApplication().invokeAndWait {
+            val descriptor = FileChooserDescriptorFactory.createSingleFileDescriptor("zip")
+                .withTitle("导入宠物 ZIP")
+            picked = FileChooser.chooseFile(descriptor, project, null)
+        }
+        val vf = picked ?: run {
+            pushToWebview(buildJsonObject {
+                put("op", "petZipDone"); put("nonce", nonce); put("ok", true); put("cancelled", true)
+            })
+            return
+        }
+        ApplicationManager.getApplication().executeOnPooledThread {
+            val maxBytes = 16 * 1024 * 1024
+            try {
+                val out = ByteArrayOutputStream()
+                vf.inputStream.use { ins ->
+                    val buf = ByteArray(64 * 1024)
+                    while (true) {
+                        val n = ins.read(buf)
+                        if (n < 0) break
+                        if (out.size() + n > maxBytes) {
+                            pushToWebview(buildJsonObject {
+                                put("op", "petZipDone"); put("nonce", nonce); put("ok", false); put("error", "too_large")
+                            })
+                            return@executeOnPooledThread
+                        }
+                        out.write(buf, 0, n)
+                    }
+                }
+                val bytes = out.toByteArray()
+                if (bytes.isEmpty()) {
+                    pushToWebview(buildJsonObject {
+                        put("op", "petZipDone"); put("nonce", nonce); put("ok", false); put("error", "empty")
+                    })
+                    return@executeOnPooledThread
+                }
+                val b64 = java.util.Base64.getEncoder().encodeToString(bytes)
+                val chunk = 512 * 1024
+                val total = (b64.length + chunk - 1) / chunk
+                for (i in 0 until total) {
+                    val from = i * chunk
+                    val to = minOf(b64.length, from + chunk)
+                    pushToWebview(buildJsonObject {
+                        put("op", "petZipChunk")
+                        put("nonce", nonce)
+                        put("index", i)
+                        put("total", total)
+                        put("data", b64.substring(from, to))
+                    })
+                }
+                pushToWebview(buildJsonObject {
+                    put("op", "petZipDone")
+                    put("nonce", nonce)
+                    put("ok", true)
+                    put("name", vf.name)
+                    put("bytes", bytes.size)
+                })
+                log.info("pet zip imported: name=${vf.name} bytes=${bytes.size}")
+            } catch (e: Exception) {
+                log.warn("pet zip import failed: ${e.javaClass.name}: ${e.message}")
+                pushToWebview(buildJsonObject {
+                    put("op", "petZipDone"); put("nonce", nonce); put("ok", false); put("error", "io_error")
+                })
+            }
+        }
     }
 
     // ============ 关联目录（多目录会话，变体 A：历史页 chips 切换）============

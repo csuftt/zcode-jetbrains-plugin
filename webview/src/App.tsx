@@ -129,7 +129,7 @@ export default function App() {
   // 视图切换（dev 辅助：浏览器 mock 验收可带 #settings/#basic/#other/#skills/#mcp/#usage 直达，
   // 前缀需与 SettingsView 的页签 hash 白名单一致；#mcp/<服务器名> 直达并自动展开该卡片；
   // JCEF 内 hash 恒空不影响生产）
-  const settingsHashes = ['#settings', '#basic', '#models', '#other', '#skills', '#agents', '#mcp', '#usage', '#memory', '#hooks', '#browser', '#computer', '#processes', '#kb']
+  const settingsHashes = ['#settings', '#basic', '#models', '#other', '#skills', '#agents', '#mcp', '#usage', '#memory', '#hooks', '#browser', '#computer', '#processes', '#kb', '#pet']
   const isSettingsHash = settingsHashes.some(
     (h) => window.location.hash === h || window.location.hash.startsWith(h + '/'),
   )
@@ -159,6 +159,18 @@ export default function App() {
       }),
     [setPendingSettingsSection],
   )
+
+  // 页面内快捷入口（宠物右键菜单「宠物设置」）：与 Java 推送同一条跳转意图通道
+  useEffect(() => {
+    const onOpen = (e: Event) => {
+      const detail = (e as CustomEvent).detail
+      if (detail !== 'pet') return
+      setPendingSettingsSection('pet')
+      setCurrentView('settings')
+    }
+    window.addEventListener('zcode:open-settings', onOpen)
+    return () => window.removeEventListener('zcode:open-settings', onOpen)
+  }, [setPendingSettingsSection])
 
   // 手机远程状态初始拉取：入口图标颜色随 relay 状态联动，面板打开时要先取到
   // 当前态（重启自动恢复连接发生在面板打开之前，Kotlin 广播无人接收，须主动拉）；

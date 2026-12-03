@@ -169,5 +169,27 @@
   },
   "cuaEntry": {
     "tip": "Click to insert the computer control skill (zcgui-computer-use) and let AI operate this desktop"
+  },
+  "pet": {
+    "menuImport": "Import pet",
+    "menuSettings": "Pet settings",
+    "menuRest": "Rest all",
+    "importOk": "Imported \"{{name}}\" and put it on stage",
+    "importReplaced": "Replaced \"{{name}}\" with the new asset",
+    "errors": {
+      "empty": "The file is empty",
+      "tooLarge": "The ZIP exceeds 16 MB",
+      "badZip": "Invalid ZIP (extra files, encryption, or unsafe paths)",
+      "badManifest": "pet.json is invalid, or its declared version/size doesn't match the atlas",
+      "badImage": "The atlas can't be decoded, or isn't PNG/WebP",
+      "animated": "Animated WebP/APNG atlases aren't supported",
+      "format": "The declared extension doesn't match the actual image format",
+      "limit": "Pet library is full (50 max); remove one first",
+      "space": "Total assets exceed 128 MB; remove some first",
+      "oldBrowser": "The IDE browser engine is too old to unzip",
+      "notFound": "The pet doesn't exist or was removed",
+      "asset": "Failed to read the asset",
+      "unknown": "Import failed; make sure the ZIP is a Codex pet pack (pet.json + atlas)"
+    }
   }
 }

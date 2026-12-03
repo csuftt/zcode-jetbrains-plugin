@@ -16,7 +16,8 @@
     "processes": "进程",
     "computer": "电脑控制",
     "kb": "知识库",
-    "plugins": "插件"
+    "plugins": "插件",
+    "pet": "宠物"
   },
   "plugins": {
     "refresh": "刷新",
@@ -365,6 +366,78 @@
       "desc": "在每条助手回复底部显示本轮输入/输出 token",
       "onHint": "点击开启每轮 token 标注",
       "offHint": "点击关闭每轮 token 标注"
+    },
+    "petTitle": "像素宠物",
+    "petEnabled": {
+      "title": "显示像素宠物",
+      "desc": "随回合状态思考、打字、庆祝、打盹；可停在输入框上沿，也能拖到任意位置，右键宠物可快速设置",
+      "onHint": "点击关闭宠物",
+      "offHint": "点击开启宠物"
+    },
+    "petPlacement": {
+      "label": "摆放方式",
+      "composer": "输入框上沿",
+      "free": "自由停放"
+    },
+    "petScale": {
+      "label": "大小"
+    },
+    "petHover": {
+      "title": "悬停 300ms 打招呼",
+      "desc": "悬停 300ms 会挥手；闲置 60 秒会打盹（Zzz）；想换位置可直接拖走，落点会自动记住。"
+    },
+    "petLook": {
+      "title": "16 向环视（V2 图集）"
+    },
+    "petSpecies": {
+      "title": "像素伙伴阵容",
+      "hint": "点卡片切换上场；迷你小蟹角包含牛仔/墨镜/巫师三个变体。"
+    },
+    "petPresets": {
+      "duo": "双宠经典",
+      "quad": "四宠同台",
+      "quadCrabs": "四宠+三蟹",
+      "fiveCrabs": "五宠+三蟹",
+      "off": "全员休息"
+    },
+    "petHabitat": {
+      "title": "昼夜像素摆件",
+      "auto": "自动（随昼夜）",
+      "style": "款式",
+      "hint": "在输入卡顶缘最右侧展示；单击摆件可切换款式。"
+    },
+    "petPreview": {
+      "title": "全状态实时预览",
+      "idle": "待机呼吸",
+      "look": "左顾右盼",
+      "wave": "举钳打招呼",
+      "laptop": "抱本敲代码",
+      "walk": "水平漫步",
+      "think": "托腮思考",
+      "typing": "飞速打字",
+      "building": "搞建设",
+      "music": "戴耳机听歌",
+      "success": "撒花庆祝"
+    },
+    "petLibrary": {
+      "title": "我的宠物",
+      "count": "{{count}} / {{max}} 只在舞台上",
+      "builtin": "内置",
+      "local": "本地",
+      "enable": "放上舞台",
+      "disable": "让它休息",
+      "remove": "移除（再点确认）",
+      "removeConfirm": "再点一次移除",
+      "import": "导入宠物 ZIP",
+      "importing": "正在导入…",
+      "reset": "重置位置",
+      "rest": "全员休息",
+      "hint": "支持 Codex 宠物图集 V1/V2（pet.json + 1536×1872 或 1536×2288 的 WebP/PNG）；素材只存在本机 IDE，最多 16 只同台。",
+      "maxReached": "最多同时 {{max}} 只，先让一只休息"
+    },
+    "petBuiltin": {
+      "zbot": "青色终端小机器人，住在输入框上沿。",
+      "momo": "奶油色小猫，安静 60 秒就会打盹。"
     }
   }
 }

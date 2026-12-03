@@ -16,7 +16,8 @@
     "processes": "프로세스",
     "computer": "컴퓨터 제어",
     "kb": "지식 베이스",
-    "plugins": "플러그인"
+    "plugins": "플러그인",
+    "pet": "펫"
   },
   "plugins": {
     "refresh": "새로고침",
@@ -365,6 +366,78 @@
       "desc": "각 어시스턴트 응답 아래에 이번 턴의 입력/출력 토큰 표시",
       "onHint": "클릭하여 턴별 토큰 표시 켜기",
       "offHint": "클릭하여 턴별 토큰 표시 끄기"
+    },
+    "petTitle": "픽셀 펫",
+    "petEnabled": {
+      "title": "픽셀 펫 표시",
+      "desc": "턴 상태에 따라 생각하고 타이핑하고 축하하고 졸어요. 입력창 위에 두거나 원하는 위치로 드래그할 수 있고, 펫을 우클릭하면 빠른 설정이 열려요",
+      "onHint": "클릭하여 펫 숨기기",
+      "offHint": "클릭하여 펫 표시"
+    },
+    "petPlacement": {
+      "label": "배치 방식",
+      "composer": "입력창 위",
+      "free": "자유 배치"
+    },
+    "petScale": {
+      "label": "크기"
+    },
+    "petHover": {
+      "title": "300ms 호버 시 인사",
+      "desc": "300ms 호버하면 손을 흔들고, 60초 방치하면 졸어요(Zzz). 드래그한 위치는 자동으로 기억됩니다."
+    },
+    "petLook": {
+      "title": "16방향 시선(V2 아틀라스)"
+    },
+    "petSpecies": {
+      "title": "픽셀 파트너 라인업",
+      "hint": "카드를 클릭해 무대에 올려요; 미니 크랩은 카우보이/선글라스/마법사 3가지 변형."
+    },
+    "petPresets": {
+      "duo": "듀오 클래식",
+      "quad": "쿼드",
+      "quadCrabs": "쿼드+크랩3",
+      "fiveCrabs": "파이브+크랩3",
+      "off": "전원 휴식"
+    },
+    "petHabitat": {
+      "title": "주야 픽셀 소품",
+      "auto": "자동(주야 연동)",
+      "style": "종류",
+      "hint": "입력창 상단 오른쪽 끝에 표시; 소품을 클릭하면 종류가 바뀌어요."
+    },
+    "petPreview": {
+      "title": "전체 상태 실시간 미리보기",
+      "idle": "대기 호흡",
+      "look": "좌우 살피기",
+      "wave": "집게로 인사",
+      "laptop": "노트북 타이핑",
+      "walk": "수평 산책",
+      "think": "생각에 잠기기",
+      "typing": "빠른 타이핑",
+      "building": "건설",
+      "music": "이어폰 음악",
+      "success": "색종이 축하"
+    },
+    "petLibrary": {
+      "title": "내 펫",
+      "count": "무대 위 {{count}} / {{max}}",
+      "builtin": "내장",
+      "local": "로컬",
+      "enable": "무대에 올리기",
+      "disable": "쉬게 하기",
+      "remove": "제거(한 번 더 클릭하여 확인)",
+      "removeConfirm": "한 번 더 클릭하여 제거",
+      "import": "펫 ZIP 가져오기",
+      "importing": "가져오는 중…",
+      "reset": "위치 초기화",
+      "rest": "모두 휴식",
+      "hint": "Codex 펫 아틀라스 V1/V2(pet.json + 1536×1872 또는 1536×2288 WebP/PNG)를 지원합니다. 에셋은 이 IDE에만 저장되고 최대 16마리까지 무대에 올릴 수 있습니다.",
+      "maxReached": "최대 {{max}}마리까지. 먼저 하나를 쉬게 하세요"
+    },
+    "petBuiltin": {
+      "zbot": "입력창 위에 사는 청록색 터미널 로봇.",
+      "momo": "60초 조용하면 졸어버리는 크림색 고양이."
     }
   }
 }

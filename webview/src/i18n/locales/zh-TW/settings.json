@@ -16,7 +16,8 @@
     "processes": "程序",
     "computer": "電腦控制",
     "kb": "知識庫",
-    "plugins": "外掛"
+    "plugins": "外掛",
+    "pet": "寵物"
   },
   "plugins": {
     "refresh": "重新整理",
@@ -349,6 +350,78 @@
       "desc": "在每條助手回覆底部顯示本輪輸入/輸出 token",
       "onHint": "點擊開啟每輪 token 標註",
       "offHint": "點擊關閉每輪 token 標註"
+    },
+    "petTitle": "像素寵物",
+    "petEnabled": {
+      "title": "顯示像素寵物",
+      "desc": "隨回合狀態思考、打字、慶祝、打盹；可停在輸入框上沿，也能拖到任意位置，右鍵寵物可快速設定",
+      "onHint": "點擊關閉寵物",
+      "offHint": "點擊開啟寵物"
+    },
+    "petPlacement": {
+      "label": "擺放方式",
+      "composer": "輸入框上沿",
+      "free": "自由停放"
+    },
+    "petScale": {
+      "label": "大小"
+    },
+    "petHover": {
+      "title": "懸停 300ms 打招呼",
+      "desc": "懸停 300ms 會揮手；閒置 60 秒會打盹（Zzz）；想換位置可直接拖走，落點會自動記住。"
+    },
+    "petLook": {
+      "title": "16 向環視（V2 圖集）"
+    },
+    "petSpecies": {
+      "title": "像素夥伴陣容",
+      "hint": "點卡片切換上場；迷你小蟹角包含牛仔/墨鏡/巫師三個變體。"
+    },
+    "petPresets": {
+      "duo": "雙寵經典",
+      "quad": "四寵同台",
+      "quadCrabs": "四寵+三蟹",
+      "fiveCrabs": "五寵+三蟹",
+      "off": "全員休息"
+    },
+    "petHabitat": {
+      "title": "晝夜像素擺件",
+      "auto": "自動（隨晝夜）",
+      "style": "款式",
+      "hint": "在輸入卡頂緣最右側展示；單擊擺件可切換款式。"
+    },
+    "petPreview": {
+      "title": "全狀態即時預覽",
+      "idle": "待機呼吸",
+      "look": "左顧右盼",
+      "wave": "舉鉗打招呼",
+      "laptop": "抱本敲程式",
+      "walk": "水平漫步",
+      "think": "托腮思考",
+      "typing": "飛速打字",
+      "building": "搞建設",
+      "music": "戴耳機聽歌",
+      "success": "撒花慶祝"
+    },
+    "petLibrary": {
+      "title": "我的寵物",
+      "count": "{{count}} / {{max}} 隻在舞台上",
+      "builtin": "內建",
+      "local": "本地",
+      "enable": "放上舞台",
+      "disable": "讓它休息",
+      "remove": "移除（再點確認）",
+      "removeConfirm": "再點一次移除",
+      "import": "匯入寵物 ZIP",
+      "importing": "正在匯入…",
+      "reset": "重置位置",
+      "rest": "全員休息",
+      "hint": "支援 Codex 寵物圖集 V1/V2（pet.json + 1536×1872 或 1536×2288 的 WebP/PNG）；素材只存在本機 IDE，最多 16 隻同台。",
+      "maxReached": "最多同時 {{max}} 隻，先讓一隻休息"
+    },
+    "petBuiltin": {
+      "zbot": "青色終端小機器人，住在輸入框上沿。",
+      "momo": "奶油色小貓，安靜 60 秒就會打盹。"
     }
   }
 }
