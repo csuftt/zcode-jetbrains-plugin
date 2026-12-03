@@ -17,7 +17,8 @@
     "computer": "コンピューター操作",
     "kb": "ナレッジ",
     "plugins": "プラグイン",
-    "pet": "ペット"
+    "pet": "ペット",
+    "automation": "スマート操作"
   },
   "plugins": {
     "refresh": "更新",

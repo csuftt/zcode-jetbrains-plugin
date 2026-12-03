@@ -17,7 +17,8 @@
     "computer": "Computer Control",
     "kb": "Knowledge",
     "plugins": "Plugins",
-    "pet": "Pet"
+    "pet": "Pet",
+    "automation": "Automation"
   },
   "plugins": {
     "refresh": "Refresh",

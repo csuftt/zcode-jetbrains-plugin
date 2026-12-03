@@ -23,8 +23,7 @@ import { SkillListView } from './SkillListView'
 import { PluginMarketView } from './PluginMarketView'
 import { McpListView } from './McpListView'
 import { ModelListView } from './ModelListView'
-import { BrowserSettingsView } from './BrowserSettingsView'
-import { ComputerSettingsView } from './ComputerSettingsView'
+import { BrowserComputerSettingsView } from './BrowserComputerSettingsView'
 import { KbSettingsView } from './KbSettingsView'
 import { KbIcon } from './KbIcon'
 import { AgentListView } from './AgentListView'
@@ -34,7 +33,7 @@ import { PetSettings } from '@/pet/PetSettings'
 import { isInJcef } from '@/ipc/bridge'
 import '../styles/settings.less'
 
-type SettingsTab = 'basic' | 'models' | 'usage' | 'memory' | 'skills' | 'plugins' | 'agents' | 'mcp' | 'hooks' | 'browser' | 'computer' | 'processes' | 'kb' | 'pet' | 'other'
+type SettingsTab = 'basic' | 'models' | 'usage' | 'memory' | 'pet' | 'skills' | 'plugins' | 'agents' | 'mcp' | 'hooks' | 'automation' | 'processes' | 'kb' | 'other'
 
 const cx = (...c: (string | false | null | undefined)[]) => c.filter(Boolean).join(' ')
 
@@ -48,17 +47,10 @@ export function SettingsView({ onBack }: Props) {
   // JCEF 内 hash 恒空不影响生产
   const hashTab = window.location.hash.replace('#', '').split('/')[0] as SettingsTab
   const initialTab: SettingsTab =
-    !isInJcef() && ['basic', 'models', 'usage', 'memory', 'skills', 'plugins', 'agents', 'mcp', 'hooks', 'browser', 'computer', 'processes', 'kb', 'pet', 'other'].includes(hashTab)
+    !isInJcef() && ['basic', 'models', 'usage', 'memory', 'pet', 'skills', 'plugins', 'agents', 'mcp', 'hooks', 'automation', 'processes', 'kb', 'other'].includes(hashTab)
       ? hashTab
       : 'basic'
   const [tab, setTab] = useState<SettingsTab>(initialTab)
-
-  // 浏览器调试通道降级（browserHost 探针报异常）：左栏浏览器图标置灰提示，
-  // 详情在 设置→浏览器 的控制卡内常驻展示（不再上主界面横幅，用户反馈扰民）
-  const browserDown = useStore((s) => {
-    const bh = s.envStatus?.browserHost
-    return !!bh && !bh.ok
-  })
 
   // 跳转意图消费：AgentSelect 下拉「管理」入口（env 由 BasicSettingsView 消费；挂载时消费一次即清，
   // 避免切走再回重复跳转）；kb（工具条「同步」没配远端时被带过来）只在这里切页签，
@@ -91,8 +83,7 @@ export function SettingsView({ onBack }: Props) {
     { key: 'processes', icon: 'codicon-pulse' },
     { key: 'kb', kbIcon: true },
     { key: 'agents', icon: 'codicon-robot' },
-    { key: 'browser', icon: 'codicon-globe' },
-    { key: 'computer', icon: 'codicon-device-desktop' },
+    { key: 'automation', icon: 'codicon-device-desktop' },
     { key: 'pet', icon: 'codicon-squirrel' },
     { key: 'other', icon: 'codicon-ellipsis' },
   ]
@@ -115,11 +106,11 @@ export function SettingsView({ onBack }: Props) {
           {navItems.map((it) => {
             const label = t(`settings.tabs.${it.key}`)
             // 电脑控制/四字全中文标签：降一档字号并单独限宽，长译文在原栏宽内折行（不撑开侧栏）
-            const compact = it.key === 'computer' || /^[\u4e00-\u9fff]{4,}$/.test(label)
+            const compact = it.key === 'automation' || /^[\u4e00-\u9fff]{4,}$/.test(label)
             return (
               <button
                 key={it.key}
-                className={cx('settings-view__nav-item', compact && 'is-compact', tab === it.key && 'active', it.key === 'browser' && browserDown && 'down')}
+                className={cx('settings-view__nav-item', compact && 'is-compact', tab === it.key && 'active')}
                 onClick={() => setTab(it.key)}
               >
                 <span className="settings-view__nav-icon">
@@ -146,11 +137,10 @@ export function SettingsView({ onBack }: Props) {
           {tab === 'agents' && <AgentListView />}
           {tab === 'mcp' && <McpListView />}
           {tab === 'hooks' && <HookListView />}
-          {tab === 'browser' && <BrowserSettingsView />}
-          {tab === 'computer' && <ComputerSettingsView />}
-          {tab === 'pet' && <PetSettings />}
+          {tab === 'automation' && <BrowserComputerSettingsView />}
           {tab === 'kb' && <KbSettingsView />}
           {tab === 'processes' && <ProcessSettingsView />}
+          {tab === 'pet' && <PetSettings />}
           {tab === 'other' && <OtherSettingsView />}
         </main>
       </div>
