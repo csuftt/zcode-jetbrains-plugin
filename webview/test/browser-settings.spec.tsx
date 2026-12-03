@@ -1,7 +1,7 @@
 /**
  * 浏览器设置页（BrowserSettingsView）交互回归：
  * - 进入页面拉 browserConfig 快照；快照未到时占位
- * - 浏览器控制为只读状态卡（无开关、不发 op、按快照显示状态徽标）
+ * - 浏览器控制开关走官方 plugins/setEnabled（与 ZCode 客户端共用配置）
  * - 清除全部 → ConfirmDialog 二次确认后才发 clearBrowserData(all)
  * - 「查看」概览弹窗按站点分组展示
  */
@@ -9,12 +9,13 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import { render, screen, fireEvent, cleanup, waitFor } from '@testing-library/react'
 
-const sent: { op: string }[] = []
+const sent: { op: string; [k: string]: unknown }[] = []
 vi.mock('@/ipc/bridge', () => ({
   sendToJava: (req: { op: string }) => {
     sent.push(req)
   },
   isInJcef: () => false,
+  onMessage: () => () => {},
 }))
 
 import '@/i18n/config'
@@ -28,6 +29,7 @@ function setConfig(cfg: Record<string, unknown> | null) {
 describe('浏览器设置页', () => {
   beforeEach(() => {
     sent.length = 0
+    useStore.setState({ currentWorkspacePath: 'G:/mock' })
     setConfig(null)
   })
   afterEach(cleanup)
@@ -37,22 +39,30 @@ describe('浏览器设置页', () => {
     expect(sent.some((m) => m.op === 'browserConfig')).toBe(true)
   })
 
-  it('浏览器控制为只读状态卡：无开关、不发 op、按快照显示状态徽标', () => {
+  it('浏览器控制可启停：开关发官方 plugins/setEnabled', () => {
     setConfig({ browserControlEnabled: true, pluginInstalled: true })
     render(<BrowserSettingsView />)
-    // 只读卡存在，页面上没有任何开关（证书开关已随功能移除）
-    expect(document.querySelector('.browser-settings__readonly')).toBeTruthy()
-    expect(document.querySelectorAll('.setting-toggle__switch').length).toBe(0)
-    expect(document.body.textContent).toContain('已启用')
+    const sw = document.querySelector('.setting-toggle__switch') as HTMLButtonElement
+    expect(sw).toBeTruthy()
+    expect(sw.classList.contains('on')).toBe(true)
     expect(document.body.textContent).toContain('ZCode 客户端')
 
-    // 未安装态显示未安装徽标
+    fireEvent.click(sw)
+    const req = sent.find((m) => m.op === 'pluginsSetEnabled')
+    expect(req).toBeTruthy()
+    expect(req!.pluginId).toBe('browser-use@zcode-plugins-official')
+    expect(req!.enabled).toBe(false)
+    expect(req!.scope).toBe('user')
+    expect(req!.workspacePath).toBe('G:/mock')
+
+    // 未安装：开关禁用并给出安装提示
     cleanup()
     setConfig({ browserControlEnabled: false, pluginInstalled: false })
     render(<BrowserSettingsView />)
-    expect(document.body.textContent).toContain('未安装')
-    // 只读：任何点击路径都不产生 setBrowserControl
-    expect(sent.some((m) => m.op === 'setBrowserControl')).toBe(false)
+    const sw2 = document.querySelector('.setting-toggle__switch') as HTMLButtonElement
+    expect(sw2).toBeTruthy()
+    expect(sw2.disabled).toBe(true)
+    expect(document.body.textContent).toContain('Browser Use 插件未安装')
   })
 
   it('清除全部需二次确认，取消不发 op', () => {

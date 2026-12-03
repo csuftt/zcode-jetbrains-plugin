@@ -11,7 +11,11 @@
     "channelDown": "Browser debug channel unavailable; AI browser tools are disabled",
     "recheck": "Recheck",
     "notInstalledShort": "Not installed",
-    "readonlyHint": "Shared with the ZCode client. To change it, use the settings in the ZCode client (applies to new sessions)"
+    "onHint": "Click to disable browser control",
+    "offHint": "Click to enable browser control",
+    "toggleFailed": "Failed to switch browser control; try again later",
+    "notInstalledHint": "Browser Use plugin is not installed. Install it on the Plugins page first",
+    "applyHint": "Applies to new sessions; shared with the ZCode client"
   },
   "data": {
     "title": "Browser data",

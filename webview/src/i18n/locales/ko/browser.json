@@ -11,7 +11,11 @@
     "channelDown": "브라우저 디버그 채널을 사용할 수 없어 AI 브라우저 기능이 일시적으로 중단되었습니다",
     "recheck": "다시 확인",
     "notInstalledShort": "미설치",
-    "readonlyHint": "ZCode 클라이언트와 설정을 공유합니다. 변경은 ZCode 클라이언트 설정에서 하세요(새 세션에 적용)"
+    "onHint": "클릭하여 브라우저 제어 끄기",
+    "offHint": "클릭하여 브라우저 제어 켜기",
+    "toggleFailed": "전환에 실패했습니다. 잠시 후 다시 시도하세요",
+    "notInstalledHint": "Browser Use 플러그인이 설치되어 있지 않습니다. 먼저 '플러그인' 페이지에서 설치하세요",
+    "applyHint": "새 세션부터 적용되며 ZCode 클라이언트와 같은 설정을 공유합니다"
   },
   "data": {
     "title": "브라우저 데이터",

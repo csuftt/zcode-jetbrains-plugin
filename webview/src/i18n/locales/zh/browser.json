@@ -11,7 +11,11 @@
     "channelDown": "浏览器调试通道不可用，AI 浏览器功能暂不可用",
     "recheck": "重新检测",
     "notInstalledShort": "未安装",
-    "readonlyHint": "与 ZCode 客户端共用配置，如需修改请在 ZCode 客户端的设置中操作（新会话生效）"
+    "onHint": "点击停用浏览器控制",
+    "offHint": "点击启用浏览器控制",
+    "toggleFailed": "切换失败，请稍后重试",
+    "notInstalledHint": "Browser Use 插件未安装：先到「插件」页安装，再回来启用",
+    "applyHint": "启停后对新建会话生效；与 ZCode 客户端共用同一配置"
   },
   "data": {
     "title": "浏览器数据",

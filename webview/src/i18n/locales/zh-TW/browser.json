@@ -11,7 +11,11 @@
     "channelDown": "瀏覽器除錯通道不可用，AI 瀏覽器功能暫不可用",
     "recheck": "重新檢測",
     "notInstalledShort": "未安裝",
-    "readonlyHint": "與 ZCode 客戶端共用設定，如需修改請在 ZCode 客戶端的設定中操作（新會話生效）"
+    "onHint": "點擊停用瀏覽器控制",
+    "offHint": "點擊啟用瀏覽器控制",
+    "toggleFailed": "切換失敗，請稍後重試",
+    "notInstalledHint": "Browser Use 外掛未安裝：先到「外掛」頁安裝，再回來啟用",
+    "applyHint": "啟停後對新建會話生效；與 ZCode 客戶端共用同一設定"
   },
   "data": {
     "title": "瀏覽器資料",

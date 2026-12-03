@@ -7,10 +7,9 @@ import kotlin.test.assertTrue
 import org.junit.jupiter.api.io.TempDir
 
 /**
- * ZCodeBrowserSettingStore（内置浏览器设置，与 ZCode 客户端公用）单元测试。
- * 浏览器控制为**只读展示**（用户决定：修改以客户端为准）——插件侧只验证读取判据：
- * data/ 目录存在即启用、cache/ 有版本即已安装。写入路径已随可写开关一并移除；
- * 「忽略证书校验」开关已整体移除（IntelliJ JCEF 的可信站点弹窗接管，开关无实际意义）。
+ * ZCodeBrowserSettingStore（内置浏览器设置，与 ZCode 客户端共用配置）单元测试。
+ * 启用判据 = 插件已安装 + config.json 未显式禁用（官方 `enabledPlugins[id] ?? defaultEnabled`，
+ * browser-use 默认启用）；data/ 目录只是初始化残留，不参与判定。
  */
 class ZCodeBrowserSettingStoreTest {
 
@@ -26,17 +25,25 @@ class ZCodeBrowserSettingStoreTest {
         File(dir, "plugin.json").writeText("{}", Charsets.UTF_8)
     }
 
-    /** data 启用目录（zcode.cjs discoverPluginsSync 同判据路径）*/
-    private fun dataDirOf(): File =
-        File(File(File(File(File(home, ".zcode"), "cli"), "plugins"), "data"), "browser-use@zcode-plugins-official")
+    /** 写 config.json 的 plugins.enabledPlugins 显式开关（与客户端/CLI 同文件）*/
+    private fun writeEnabled(value: Boolean) {
+        val cfg = File(File(File(home, ".zcode"), "cli"), "config.json")
+        cfg.parentFile.mkdirs()
+        cfg.writeText(
+            """{"plugins":{"enabledPlugins":{"browser-use@zcode-plugins-official":$value}}}""",
+            Charsets.UTF_8
+        )
+    }
 
     @Test
-    fun `启用判据：data 目录存在即启用（空目录也算）`() {
+    fun `启用判据：安装后默认启用，显式 false 停用`() {
         assertFalse(ZCodeBrowserSettingStore.isBrowserControlEnabled(home.absolutePath))
-        val dir = dataDirOf()
-        dir.mkdirs()
-        // 目录内容为空——与 zcode.cjs 判据一致：目录存在即启用
-        assertTrue(dir.listFiles().isNullOrEmpty())
+        installPlugin()
+        // 缺省（config 无该键）= 官方默认启用
+        assertTrue(ZCodeBrowserSettingStore.isBrowserControlEnabled(home.absolutePath))
+        writeEnabled(false)
+        assertFalse(ZCodeBrowserSettingStore.isBrowserControlEnabled(home.absolutePath))
+        writeEnabled(true)
         assertTrue(ZCodeBrowserSettingStore.isBrowserControlEnabled(home.absolutePath))
     }
 

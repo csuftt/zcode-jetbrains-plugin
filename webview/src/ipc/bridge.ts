@@ -1505,6 +1505,14 @@ function mockResponse(req: JavaRequest): JavaResponse | null {
     case 'pluginsCancelOperation':
       // mock：安装/启停为同步即回，这里恒回 cancelled=true 供 UI 验取消流程
       return { op: 'pluginsOperationCancelled', cancelled: true }
+    case 'browserConfig':
+      // mock：dev 预览浏览器控制卡（真实判据 = Java 侧 cache 扫描 + config.json；
+      // 启停复用上面的 pluginsSetEnabled mock 状态，切完重拉即可看到翻转）
+      return {
+        op: 'browserConfig',
+        browserControlEnabled: !_mockDisabledPlugins.has('browser-use@zcode-plugins-official'),
+        pluginInstalled: true,
+      }
     case 'getUsage':
       // mock：27.9% 上下文使用率（与真实场景接近）
       return { op: 'usage', sessionId: req.sessionId, used: 278937, size: 1000000, hitRate: 0.988 }

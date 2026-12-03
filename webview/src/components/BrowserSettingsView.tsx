@@ -1,8 +1,8 @@
 /**
  * 浏览器设置视图（设置页「智能操作 → 浏览器」子页签；对齐 ZCode 客户端 设置→浏览器 能力）：
  *
- *   浏览器控制：**只读状态展示**（启用判据与 ZCode 客户端共用同一 data 目录；
- *              修改请去客户端操作——客户端侧禁用同样需要其后端配合，插件侧不再提供开关）
+ *   浏览器控制：开关走官方 plugins/setEnabled（与 ZCode 客户端共用同一份插件配置，
+ *              新会话生效）；未安装时开关禁用并提示去「插件」页安装。
  *   浏览器数据：清除缓存（HTTP 缓存/Cache Storage/Service Worker，保留 Cookie 与本地
  *              站点数据）/ 清除全部（追加 Cookie/localStorage/IndexedDB，不可撤销）；
  *              每个条目旁「查看」按钮弹数据概览（按站点分组，占用与数量级）
@@ -10,10 +10,12 @@
  *   （「安全→忽略证书校验」曾于 0.2.3 实现后移除：IntelliJ 的 JCEF 对证书错误有自带
  *    的"另存为可信站点"弹窗接管，开关开与不开都会弹，无实际意义。）
  */
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { useStore } from '@/store/useStore'
+import { onMessage, sendToJava } from '@/ipc/bridge'
 import { ConfirmDialog } from './ConfirmDialog'
+import { SettingToggle } from './SettingToggle'
 import type { BrowserDataOverview, BrowserOverviewSite, EnvStatus } from '@/types/messages'
 import type { TFunction } from 'i18next'
 import '../styles/browser-settings.less'
@@ -52,17 +54,23 @@ function channelDownOf(status: EnvStatus | null): ChannelDown | null {
   return 'generic'
 }
 
-/** 浏览器控制只读状态卡（状态与 ZCode 客户端共用，修改在客户端进行）*/
-function ControlStatusCard({
+/** 浏览器控制卡（官方 plugins/setEnabled 开关；与 ZCode 客户端共用同一份配置）*/
+function BrowserControlCard({
   enabled,
   installed,
   rdHost,
   channelDown,
+  busy,
+  error,
+  onToggle,
 }: {
   enabled: boolean
   installed: boolean
   rdHost: boolean
   channelDown: ChannelDown | null
+  busy: boolean
+  error: string | null
+  onToggle: () => void
 }) {
   const { t } = useTranslation()
   const checkEnv = useStore((s) => s.checkEnv)
@@ -77,46 +85,52 @@ function ControlStatusCard({
   }
 
   return (
-    <div className={cx('browser-settings__readonly', enabled && 'on')}>
-      <div className="browser-settings__action-body">
-        <div className="browser-settings__name-row">
-          <span className={cx('codicon', enabled ? 'codicon-remote' : 'codicon-circle-slash', 'browser-settings__ro-icon')} />
-          <span className="browser-settings__action-name">{t('browser.control.switchTitle')}</span>
-          <span className={cx('browser-settings__state', enabled && 'on')}>
-            {installed
-              ? enabled ? t('browser.control.stateOn') : t('browser.control.stateOff')
-              : t('browser.control.notInstalledShort')}
-          </span>
+    <div className="browser-settings__control">
+      <SettingToggle
+        icon={enabled ? 'codicon-remote' : 'codicon-circle-slash'}
+        title={t('browser.control.switchTitle')}
+        desc={t('browser.control.switchDesc')}
+        on={enabled}
+        busy={busy}
+        disabled={!installed}
+        onHint={t('browser.control.onHint')}
+        offHint={t('browser.control.offHint')}
+        onToggle={onToggle}
+      />
+      {!installed && (
+        <div className="browser-settings__rd-note">
+          <span className="codicon codicon-warning" />
+          <span>{t('browser.control.notInstalledHint')}</span>
         </div>
-        <div className="browser-settings__action-desc">{t('browser.control.switchDesc')}</div>
-        {channelDown && (
-          <div className="browser-settings__rd-note">
-            <span className="codicon codicon-warning" />
-            <span>
-              {channelDown === 'cefDown'
-                ? t('browser.control.cefDown')
-                : channelDown === 'handlerMissing'
-                  ? t('browser.control.handlerMissing')
-                  : t('browser.control.channelDown')}
-            </span>
-            <button
-              type="button"
-              className="browser-settings__recheck"
-              onClick={handleRecheck}
-              disabled={rechecking}
-            >
-              <span className={`codicon codicon-refresh${rechecking ? ' codicon-modifier-spin' : ''}`} />
-              {t('browser.control.recheck')}
-            </button>
-          </div>
-        )}
-        {rdHost && (
-          <div className="browser-settings__action-desc browser-settings__rd-note">
-            <span className="codicon codicon-remote" />
-            <span>{t('browser.control.rdUnavailable')}</span>
-          </div>
-        )}
-      </div>
+      )}
+      {channelDown && (
+        <div className="browser-settings__rd-note">
+          <span className="codicon codicon-warning" />
+          <span>
+            {channelDown === 'cefDown'
+              ? t('browser.control.cefDown')
+              : channelDown === 'handlerMissing'
+                ? t('browser.control.handlerMissing')
+                : t('browser.control.channelDown')}
+          </span>
+          <button
+            type="button"
+            className="browser-settings__recheck"
+            onClick={handleRecheck}
+            disabled={rechecking}
+          >
+            <span className={`codicon codicon-refresh${rechecking ? ' codicon-modifier-spin' : ''}`} />
+            {t('browser.control.recheck')}
+          </button>
+        </div>
+      )}
+      {rdHost && (
+        <div className="browser-settings__action-desc browser-settings__rd-note">
+          <span className="codicon codicon-remote" />
+          <span>{t('browser.control.rdUnavailable')}</span>
+        </div>
+      )}
+      {error && <div className="browser-settings__op-error">{error}</div>}
     </div>
   )
 }
@@ -206,13 +220,60 @@ export function BrowserSettingsView() {
   const clearBrowserData = useStore((s) => s.clearBrowserData)
   const loadBrowserOverview = useStore((s) => s.loadBrowserOverview)
   const clearBrowserError = useStore((s) => s.clearBrowserError)
+  const currentWorkspacePath = useStore((s) => s.currentWorkspacePath)
+  const projectPath = useStore((s) => s.projectPath)
+  const workspace = currentWorkspacePath || projectPath
   const [confirmAll, setConfirmAll] = useState(false)
   /** 概览弹窗档位（null=关闭；打开时每次重拉）*/
   const [overviewFor, setOverviewFor] = useState<'cache' | 'all' | null>(null)
+  // 浏览器控制启停（官方 plugins/setEnabled；与 ZCode 客户端写同一份配置）
+  const [controlBusy, setControlBusy] = useState(false)
+  const [controlError, setControlError] = useState<string | null>(null)
+  const controlTimerRef = useRef<number | null>(null)
 
   useEffect(() => {
     loadBrowserConfig()
   }, [loadBrowserConfig])
+
+  // 启停回执（pluginsOperation）；15s 无回包兜底复位，防开关永远转圈
+  useEffect(() => {
+    const off = onMessage((msg) => {
+      if (msg.op !== 'pluginsOperation' || msg.action !== 'setEnabled') return
+      if (controlTimerRef.current != null) {
+        window.clearTimeout(controlTimerRef.current)
+        controlTimerRef.current = null
+      }
+      setControlBusy(false)
+      if (msg.ok) {
+        setControlError(null)
+        loadBrowserConfig()
+      } else {
+        setControlError(msg.error || t('browser.control.toggleFailed'))
+      }
+    })
+    return () => {
+      off()
+      if (controlTimerRef.current != null) window.clearTimeout(controlTimerRef.current)
+    }
+  }, [loadBrowserConfig, t])
+
+  const toggleControl = () => {
+    if (!config || !config.pluginInstalled || controlBusy) return
+    setControlBusy(true)
+    setControlError(null)
+    sendToJava({
+      op: 'pluginsSetEnabled',
+      workspacePath: workspace || undefined,
+      pluginId: 'browser-use@zcode-plugins-official',
+      enabled: !config.browserControlEnabled,
+      scope: 'user',
+    })
+    controlTimerRef.current = window.setTimeout(() => {
+      controlTimerRef.current = null
+      setControlBusy(false)
+      setControlError(t('browser.control.toggleFailed'))
+    }, 15000)
+  }
 
   // 清理结果提示几秒后自动消失
   const [clearedVisible, setClearedVisible] = useState(false)
@@ -232,22 +293,25 @@ export function BrowserSettingsView() {
 
   return (
     <div className="browser-settings">
-      {/* 浏览器控制（只读，与 ZCode 客户端共用——修改在客户端进行） */}
+      {/* 浏览器控制（官方 plugins/setEnabled 开关；与 ZCode 客户端共用配置） */}
       <section className="browser-settings__section">
         <h3 className="browser-settings__section-title">{t('browser.control.title')}</h3>
         {loaded ? (
-          <ControlStatusCard
+          <BrowserControlCard
             enabled={config.browserControlEnabled}
             installed={config.pluginInstalled}
             rdHost={rdHost}
             channelDown={channelDown}
+            busy={controlBusy}
+            error={controlError}
+            onToggle={toggleControl}
           />
         ) : (
           <div className="browser-settings__readonly">{t('browser.loading')}</div>
         )}
         <small className="browser-settings__hint">
           <span className="codicon codicon-info" />
-          <span>{t('browser.control.readonlyHint')}</span>
+          <span>{t('browser.control.applyHint')}</span>
         </small>
       </section>
 
