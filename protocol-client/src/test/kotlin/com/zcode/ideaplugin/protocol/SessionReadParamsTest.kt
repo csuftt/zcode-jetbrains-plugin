@@ -15,9 +15,13 @@ import kotlin.test.assertFalse
  * issue#57：session/read 默认把整条转录重建进应答（实测 2227 条 → 14.9MB），慢机器上贴近
  * 10s 读超时。三个只取非消息字段的调用方各有瘦身口径：
  * - readSettings 只取 settings：messageLimit=1（应答 14.9MB → 5KB，settings 逐字节一致）；
- * - contextUsage（流式期间每 5s 轮询）/ readGoalState：contentProfile=index（应答降到约
- *   1/3，runtime / goalStats 逐字节一致）。不能用 messageLimit——hitRate 与 toolCallCount
- *   是服务端从消息列表汇总的，截断后数值会变（2026-12-01 沙箱实测）。
+ * - contextUsage 全量读（会话打开/回合结束）/ readGoalState：contentProfile=index（应答降到约
+ *   1/3，runtime / goalStats 逐字节一致）。全量读不能用 messageLimit——hitRate 与 toolCallCount
+ *   是服务端从消息列表汇总的，截断后数值会变（2026-12-01 沙箱实测 hitRate 0.980→0.999）；
+ * - contextUsage(light=true) 流式轮询轻读：contentProfile=index + messageLimit 小窗口
+ *   （2026-12-03 真机：大会话每次全量重建 snapshot 1~13s，把 app-server 单线程占满，
+ *   session/list 连带 10s×2 超时）；used/size/breakdown 与全量读一致，hitRate 退化为
+ *   尾窗聚合、由前端保留上次全量值。
  *
  * session/read 的参数 schema 是 strict 的：旧版 cjs 不认识 contentProfile 会 -32602 拒整条。
  * 与 mcpServers 两键同款按 cjs 内容探测（枚举字面量标记），被拒则裁键重发并进程内降级。
@@ -93,7 +97,7 @@ class SessionReadParamsTest {
     }
 
     @Test
-    fun `contextUsage 与 readGoalState 带 contentProfile 等于 index（cjs 实含该键）`() {
+    fun `contextUsage 全量读与 readGoalState 带 contentProfile 等于 index（cjs 实含该键）`() {
         val echoFile = tempDir.resolve("echo-profile.jsonl")
         val script = writeScript("fake-read-profile.mjs", echoFile, supportsContentProfile = true)
         start(script).use { client ->
@@ -106,8 +110,22 @@ class SessionReadParamsTest {
         assertEquals(2, params.size, "contextUsage 与 readGoalState 各一次；回显：${echoFile.readText()}")
         params.forEach {
             assertEquals("index", it["contentProfile"]?.jsonPrimitive?.content)
-            assertFalse(it.containsKey("messageLimit"), "messageLimit 会改变 hitRate / toolCallCount 的统计口径")
+            assertFalse(it.containsKey("messageLimit"), "全量读用 messageLimit 会改变 hitRate / toolCallCount 的统计口径")
         }
+    }
+
+    @Test
+    fun `contextUsage light 轻读带 messageLimit 小窗口（流式轮询专用）`() {
+        val echoFile = tempDir.resolve("echo-usage-light.jsonl")
+        val script = writeScript("fake-usage-light.mjs", echoFile, supportsContentProfile = true)
+        start(script).use { client ->
+            val runtime = client.contextUsage("sess_fake", light = true)
+            assertEquals(123456, runtime["contextUsage"]?.jsonObject?.get("used")?.jsonPrimitive?.int)
+        }
+        val params = readParams(echoFile).single()
+        assertEquals("sess_fake", params["sessionId"]?.jsonPrimitive?.content)
+        assertEquals("index", params["contentProfile"]?.jsonPrimitive?.content)
+        assertEquals(64, params["messageLimit"]?.jsonPrimitive?.int, "轻读只留尾部窗口，别重建整条转录")
     }
 
     @Test

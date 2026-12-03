@@ -2103,8 +2103,8 @@ interface StoreState {
   goalManage: (action: 'set' | 'replace' | 'pause' | 'resume' | 'clear' | 'show', objective?: string) => void
   /** 把 persist 记忆的思考级别下发给指定会话（available 就绪且值仍有效时才生效）*/
   applyThoughtLevelIfReady: (sessionId: string) => void
-  /** 拉取当前会话的上下文用量 */
-  loadUsage: () => void
+  /** 拉取当前会话的上下文用量（light=流式轮询轻读：服务端只留尾窗重建 snapshot）*/
+  loadUsage: (light?: boolean) => void
   /** 拉取当前会话调试快照（生成速度真值；WaitingIndicator 流式轮询 + 圆环弹窗懒加载共用）*/
   loadSessionDebug: () => void
   /** 拉取当前会话累计 token（圆环弹层「本会话用量」）*/
@@ -3970,15 +3970,18 @@ export const useStore = create<StoreState>((set, get) => ({
     sendToJava({ op: 'setThoughtLevel', sessionId, thoughtLevel: saved })
   },
 
-  loadUsage: () => {
+  loadUsage: (light?: boolean) => {
     const sid = get().currentSessionId
     if (!sid) return
-    sendToJava({ op: 'getUsage', sessionId: sid })
+    sendToJava({ op: 'getUsage', sessionId: sid, ...(light ? { light: true } : {}) })
   },
 
   loadSessionDebug: () => {
     const sid = get().currentSessionId
     if (!sid) return
+    // 连续失败退避：忙窗口（大会话快照重建打满 app-server）里 2s 空转只会加重排队
+    const backoff = sessionDebugBackoff
+    if (backoff && backoff.sid === sid && Date.now() < backoff.until) return
     sendToJava({ op: 'getSessionDebug', sessionId: sid })
   },
 
@@ -6353,6 +6356,13 @@ export function handleResponse(
       // P2 用量查询失败静默（缺陷AB 编排②）：不写 lastError、不复位 streaming——
       // 用量有流式轮询/回合结束刷新自愈；Java 端已不再走 errorResponse
       console.warn('[store] usage query failed:', msg.message)
+      // 退避：服务端忙窗口（大会话快照重建）里继续 5s 轮询只会加重排队
+      if (!msg.sessionId || msg.sessionId === get().currentSessionId) {
+        usagePollBackoff = {
+          sid: msg.sessionId ?? get().currentSessionId ?? '',
+          until: Date.now() + USAGE_POLL_BACKOFF_MS,
+        }
+      }
       break
     }
 
@@ -6872,9 +6882,20 @@ export function handleResponse(
     case 'usage': {
       // 流式轮询期间切会话：旧会话的迟到响应直接丢弃，避免污染新会话圆环
       if (msg.sessionId && msg.sessionId !== get().currentSessionId) break
-      // 上下文阈值自动压缩跟踪（起跑超时恢复 / 压后用量回检）
+      // 服务端已恢复：解除失败退避（下一轮轮询照常）
+      usagePollBackoff = null
+      // 轻读的 cache 聚合只覆盖尾窗（语义与全量读不同）：保留上次全量读的 hitRate；
+      // 还没有全量读数时才退回尾窗值兜底
+      const prevUsage = get().contextUsage
+      const hitRate = msg.light
+        ? (prevUsage?.hitRate ?? msg.hitRate ?? null)
+        : (msg.hitRate ?? null)
+      // 轻读尾窗没覆盖到带 tokens 的 assistant 时 used 会退化（冷态 projection 也
+      // 为 0）：这种 0 值不能把圆环打回起点，整条读数保留上一次全量读
+      const degraded = msg.light && msg.used <= 0 && prevUsage != null && prevUsage.used > 0
+      // 上下文阈值自动压缩跟踪（起跑超时恢复 / 压后用量回检）：退化读数不参与判定
       const autoUsageSid = msg.sessionId ?? get().currentSessionId
-      if (autoUsageSid) trackAutoCompactUsage(autoUsageSid, msg)
+      if (autoUsageSid && !degraded) trackAutoCompactUsage(autoUsageSid, msg)
       // 压缩态权威同步（session/read → runtime.activeTurnKind，5s 轮询通道）：
       // 覆盖 autocompact（send 未识别）与异常残留
       if (msg.activeTurnKind === undefined) {
@@ -6913,7 +6934,7 @@ export function handleResponse(
         // 落一份 persist 缓存，历史会话恢复后服务端拿不到时兜底（见 loadBreakdownCache）
         saveBreakdownCache(msg.sessionId ?? '', msg.breakdown, msg.used)
         set({
-          contextUsage: { used: msg.used, size: msg.size, hitRate: msg.hitRate ?? null },
+          contextUsage: degraded ? prevUsage! : { used: msg.used, size: msg.size, hitRate },
           contextBreakdown: msg.breakdown,
         })
       } else {
@@ -6923,7 +6944,7 @@ export function handleResponse(
         const cached = get().contextBreakdown ? null : loadBreakdownCache(msg.sessionId ?? '', msg.used)
         set({
           // hitRate 字段缺失 = 本 turn 暂无统计（不落 0，悬浮栏显示"—"）
-          contextUsage: { used: msg.used, size: msg.size, hitRate: msg.hitRate ?? null },
+          contextUsage: degraded ? prevUsage! : { used: msg.used, size: msg.size, hitRate },
           ...(cached ? { contextBreakdown: cached } : {}),
         })
       }
@@ -6933,6 +6954,7 @@ export function handleResponse(
     case 'sessionDebug': {
       // 流式轮询期间切会话：旧会话的迟到响应直接丢弃（同 usage）
       if (msg.sessionId && msg.sessionId !== get().currentSessionId) break
+      sessionDebugBackoff = null
       set({ sessionDebug: { rounds: msg.rounds ?? [], cache: msg.cache ?? null } })
       break
     }
@@ -6941,6 +6963,10 @@ export function handleResponse(
       // P2 静默降级（同 usageError）：会话未 active / agent 刚重启（快照进程内存清零）
       // 是常态而非故障，保留旧读数，仅记日志
       console.warn('[store] session debug query failed:', msg.message)
+      // 退避：TPS 真值缺失不值得在忙窗口里继续 2s 空转（同 usagePollBackoff）
+      if (msg.sessionId && msg.sessionId === get().currentSessionId) {
+        sessionDebugBackoff = { sid: msg.sessionId, until: Date.now() + SESSION_DEBUG_BACKOFF_MS }
+      }
       break
     }
 
@@ -8744,19 +8770,34 @@ function handleStreamEvent(
 // Kotlin 端走线程池，不阻塞 EDT/reader；响应带 sessionId 防切会话竞态）。
 let usagePollTimer: ReturnType<typeof setInterval> | null = null
 
+/**
+ * 轮询失败退避（2026-12-03 真机）：两个大会话同时流式时，每次 getUsage 都会让
+ * app-server 重建整条转录 snapshot（2508 条单次 1~13s），把 Node 单线程占满，
+ * session/list 等轻请求 10s×2 全部超时。轻读（messageLimit）是主修；这里再加一层
+ * 失败退避——服务端已经忙到超时的时候，继续 5s/2s 空转只会加重排队。
+ * 只在失败后跳过后续轮询，成功后立即恢复；按会话隔离，切会话不误伤。
+ */
+const USAGE_POLL_BACKOFF_MS = 15_000
+const SESSION_DEBUG_BACKOFF_MS = 10_000
+let usagePollBackoff: { sid: string; until: number } | null = null
+let sessionDebugBackoff: { sid: string; until: number } | null = null
+
 useStore.subscribe((s, prev) => {
   if (s.streaming === prev.streaming) return
   if (s.streaming) {
     if (!usagePollTimer) {
       // 立即采样一次（短回合 <5s 也能刷一次圆环），此后每 5s
-      useStore.getState().loadUsage()
+      useStore.getState().loadUsage(true)
       usagePollTimer = setInterval(() => {
         const st = useStore.getState()
         if (!st.streaming) {
           if (usagePollTimer) clearInterval(usagePollTimer)
           usagePollTimer = null
         } else {
-          st.loadUsage()
+          // 退避窗口内不打扰：服务端忙时（大会话快照重建）轮询只会把队列压得更死
+          const backoff = usagePollBackoff
+          if (backoff && backoff.sid === st.currentSessionId && Date.now() < backoff.until) return
+          st.loadUsage(true)
         }
       }, 5000)
     }

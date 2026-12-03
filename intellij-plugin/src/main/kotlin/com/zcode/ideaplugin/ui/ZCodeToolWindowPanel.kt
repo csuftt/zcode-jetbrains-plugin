@@ -7495,17 +7495,29 @@ if (!window.__ZCODE_LOG_HOOK__) {
      */
     private fun currentSessionModelRef(): Pair<String, String>? = LightTaskModels.currentModelRef()
 
-    /** 获取会话上下文用量（session/read → runtime.contextUsage）*/
+    /** 获取会话上下文用量（session/read → runtime.contextUsage）
+     *
+     *  light=true（流式 5s 轮询专用）：服务端只保留尾部窗口重建 snapshot（大会话全量
+     *  重建单次 1~13s，会把 app-server 单线程占满，连带 session/list 超时）。used/size/
+     *  breakdown/activeTurnKind 与全量读一致；cache 聚合退化为尾窗值——前端按 light
+     *  标记保留上次全量读的 hitRate。响应回带 light 供前端识别。
+     */
     private fun handleGetUsage(msg: JsonObject): JsonObject {        val sessionId = msg["sessionId"]?.jsonPrimitive?.content
             ?: return errorResponse("缺少 sessionId")
+        val light = msg["light"]?.jsonPrimitive?.booleanOrNull == true
         val client = project.zCodeService().getClient()
         return try {
-            val runtime = client.contextUsage(sessionId)
+            val runtime = client.contextUsage(
+                sessionId,
+                timeoutMs = if (light) 6_000 else 10_000,
+                light = light,
+            )
             val ctx = runtime["contextUsage"]?.jsonObject ?: JsonObject(emptyMap())
             buildJsonObject {
                 put("op", "usage")
                 // 响应回带会话 id：流式轮询期间切会话，前端靠它丢弃旧会话的迟到响应
                 put("sessionId", sessionId)
+                if (light) put("light", true)
                 var used = ctx["used"]?.jsonPrimitive?.content?.toLongOrNull() ?: 0L
                 var size = ctx["size"]?.jsonPrimitive?.content?.toLongOrNull() ?: 0L
                 // v2 上下文总量换轨（缺陷BX；2026-10 补个人层）：app-server legacy 面的

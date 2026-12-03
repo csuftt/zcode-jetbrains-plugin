@@ -671,7 +671,8 @@ export type JavaRequest =  | { op: 'askUserPendingState' }
   /** 目标模式管理（session/goal 封装）：set/replace 带 objective，其余动作不带 */
   | { op: 'goalManage'; sessionId: string; action: 'set' | 'replace' | 'pause' | 'resume' | 'clear' | 'show'; objective?: string }
   | { op: 'pickFiles' }
-  | { op: 'getUsage'; sessionId: string }
+  /** light=流式轮询轻读：服务端只保留尾部窗口重建 snapshot（cache 聚合退化为尾窗值）*/
+  | { op: 'getUsage'; sessionId: string; light?: boolean }
   | { op: 'getSessionDebug'; sessionId: string }
   /** 当前会话累计 token（session/usage；圆环弹层「本会话用量」）*/
   | { op: 'getSessionUsage'; sessionId: string }
@@ -1801,7 +1802,8 @@ export type JavaResponse =
   // Kotlin 端对 JSON null 不输出该字段——前端据此显示"—"，而非误导性的 0%
   // activeTurnKind/activeTurnId：当前回合类型与 id（'compact' = 上下文压缩中，前端
   // 压缩状态条依据；turnId 供滞后读数比对——见 useStore case 'usage'）
-  | { op: 'usage'; sessionId?: string; used: number; size: number; hitRate?: number; breakdown?: ContextBreakdownItem[]; activeTurnKind?: string; activeTurnId?: string }
+  // light=true：轻读应答，hitRate 是尾窗聚合（非会话全量），前端保留上次全量读的值
+  | { op: 'usage'; sessionId?: string; used: number; size: number; hitRate?: number; breakdown?: ContextBreakdownItem[]; activeTurnKind?: string; activeTurnId?: string; light?: boolean }
   /** session/debug 快照（networkEntries Java 侧剥掉，只透传 rounds + cache）*/
   | { op: 'sessionDebug'; sessionId: string; rounds?: SessionDebugRound[]; cache?: SessionDebugSummary['cache'] }
   /** P2 同 usageError：streaming 期轮询失败静默（会话未 active / agent 刚重启快照为空）*/

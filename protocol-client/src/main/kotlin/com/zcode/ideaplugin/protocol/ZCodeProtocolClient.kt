@@ -610,6 +610,15 @@ class ZCodeProtocolClient private constructor(
         private const val SESSION_IDS_MAX = 64
 
         /**
+         * 流式轮询轻读保留的消息条数（session/read messageLimit）：服务端只把尾部
+         * 窗口映射进 snapshot，构建成本与窗口线性、不再随会话长度爆炸。
+         * 64 的依据：尾部 user/tool 行可能成串（2026-12-03 实测两个大会话，最后一
+         * 个带 tokens 的 assistant 距尾部最远 24 条）；窗口没覆盖到时 used 会退化
+         * （冷态 projection 为 0），前端按"轻读 0 值不覆盖非 0 旧读数"兜底。
+         */
+        private const val USAGE_LIGHT_MESSAGE_LIMIT = 64
+
+        /**
          * 探测 CLI 版本注入 ZCODE_APP_VERSION（UA 用）。spawn `node <cli> --version`，
          * 与 ZCodeEnvChecker.probeCliVersion 同口径；仅首次/升级后探测（mtime 缓存）。
          */
@@ -2269,25 +2278,36 @@ class ZCodeProtocolClient private constructor(
     }
 
     /** 只取 runtime / goalStats 的 session/read 出参：cjs 实含才带 contentProfile=index */
-    private fun sessionReadParams(sessionId: String): JsonObject = buildJsonObject {
+    private fun sessionReadParams(sessionId: String, messageLimit: Int? = null): JsonObject = buildJsonObject {
         put("sessionId", sessionId)
         if (contentProfileAllowed) put("contentProfile", "index")
+        if (messageLimit != null) put("messageLimit", messageLimit)
     }
 
     /**
      * 瘦身版 session/read：首发若被 strict schema 以 Unrecognized 点名 contentProfile 拒收
      * （-32602，探测漏网/未来版本键改名），立即裁键重发一次并在进程内降级——
      * 同 [callWithMcpKeysHeal] 的自愈口径。
+     *
+     * @param messageLimit 非空 = 轻读（只留尾部窗口重建 snapshot）；为 null 保持全量语义
+     * @param maxAttempts 轻读传 1：流式轮询下一轮很快会来，忙窗口里不发重试
      */
-    private fun requestSessionRead(sessionId: String, timeoutMs: Long): JsonObject {
-        val first = requestWithRetry("session/read", sessionReadParams(sessionId), timeoutMs,
-            maxAttempts = 2, backoffMs = longArrayOf(500))
+    private fun requestSessionRead(
+        sessionId: String,
+        timeoutMs: Long,
+        messageLimit: Int? = null,
+        maxAttempts: Int = 2,
+    ): JsonObject {
+        val first = requestWithRetry("session/read", sessionReadParams(sessionId, messageLimit), timeoutMs,
+            maxAttempts = maxAttempts, backoffMs = longArrayOf(500))
         val err = first["error"]
         if (err != null && contentProfileAllowed && isContentProfileRejection(err)) {
             contentProfileAllowed = false
             println("[ZCodeProtocolClient] session/read contentProfile rejected by current schema (-32602), retry without + downgrade for process lifetime")
-            return requestWithRetry("session/read", buildJsonObject { put("sessionId", sessionId) }, timeoutMs,
-                maxAttempts = 2, backoffMs = longArrayOf(500))
+            return requestWithRetry("session/read", buildJsonObject {
+                put("sessionId", sessionId)
+                if (messageLimit != null) put("messageLimit", messageLimit)
+            }, timeoutMs, maxAttempts = maxAttempts, backoffMs = longArrayOf(500))
         }
         return first
     }
@@ -4347,12 +4367,22 @@ class ZCodeProtocolClient private constructor(
      * 需要会话处于 active 状态（subscribe/resume 后即可）。
      *
      * 流式期间高频轮询：带 contentProfile=index 瘦身（issue#57，应答降到约 1/3）。
-     * 不能用 messageLimit——runtime.contextUsage.cache 的命中率是从消息列表汇总的，
+     * 全量读不能用 messageLimit——runtime.contextUsage.cache 的命中率是从消息列表汇总的，
      * 截断后会变成"最后一次请求的命中率"（2026-12-01 沙箱实测 hitRate 0.980→0.999）。
+     *
+     * [light]=true 是给流式轮询的轻读（2026-12-03 真机：大会话每次轮询全量重建 snapshot，
+     * 2508 条消息单次 1~13s，把 Node 单线程占满，session/list 等轻请求 10s×2 全超时）：
+     * 带 messageLimit 只留尾部窗口，used/size/breakdown/activeTurnKind 与非轻读一致，
+     * 仅 cache 聚合退化为尾窗值——调用方在 light 模式必须保留上次全量读的 hitRate。
      */
-    fun contextUsage(sessionId: String, timeoutMs: Long = 10000): JsonObject {
-        // 读类幂等，初始化并发拥堵易超时 → 走重试
-        val r = requestSessionRead(sessionId, timeoutMs)
+    fun contextUsage(sessionId: String, timeoutMs: Long = 10000, light: Boolean = false): JsonObject {
+        val r = if (light) {
+            // 轻读单次不重试：忙窗口里重试只会加重排队，下一轮轮询很快会来
+            requestSessionRead(sessionId, timeoutMs, messageLimit = USAGE_LIGHT_MESSAGE_LIMIT, maxAttempts = 1)
+        } else {
+            // 读类幂等，初始化并发拥堵易超时 → 走重试
+            requestSessionRead(sessionId, timeoutMs)
+        }
         requireOk(r)
         val runtime = r["result"]?.jsonObject?.get("runtime")?.jsonObject
             ?: return JsonObject(emptyMap())
