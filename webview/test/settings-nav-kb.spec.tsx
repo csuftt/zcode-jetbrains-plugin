@@ -45,7 +45,30 @@ describe('设置页左栏与知识库跳转', () => {
     expect(icon).not.toBeNull()
     const kbItem = icon!.closest('.settings-view__nav-item')!
     expect(kbItem.querySelector('.codicon-book')).toBeNull()
-    expect(container.querySelectorAll('.settings-view__nav-item')).toHaveLength(13)
+    expect(container.querySelectorAll('.settings-view__nav-item')).toHaveLength(14)
+  })
+
+  it('左栏文字标签常显（不再只靠 hover），插件/MCP/技能/钩子按指定顺序连排', () => {
+    const { container } = render(<SettingsView onBack={() => {}} />)
+    const labels = [...container.querySelectorAll('.settings-view__nav-label')].map((n) => n.textContent ?? '')
+    expect(labels).toHaveLength(14)
+    expect(labels.every((l) => l.length > 0)).toBe(true)
+    const idx = (k: string) => labels.indexOf(k)
+    expect(idx('插件')).toBeGreaterThan(-1)
+    expect(idx('插件')).toBeLessThan(idx('MCP'))
+    expect(idx('MCP')).toBeLessThan(idx('技能'))
+    expect(idx('技能')).toBeLessThan(idx('钩子'))
+    // 12-02 顺序调整：进程紧随钩子后、知识库提到子代理前
+    expect(labels[idx('钩子') + 1]).toBe('进程')
+    expect(labels[idx('子代理') - 1]).toBe('知识库')
+  })
+
+  it('电脑控制为四字标签并套紧凑样式（保持既有栏宽）', () => {
+    const { container } = render(<SettingsView onBack={() => {}} />)
+    const computer = [...container.querySelectorAll('.settings-view__nav-label')]
+      .find((n) => n.textContent === '电脑控制')
+    expect(computer).toBeTruthy()
+    expect(computer!.closest('.settings-view__nav-item')!.className).toContain('is-compact')
   })
 
   it('跳转意图 kb：切到知识库分区、焦点落在远端地址输入框、意图被消费', () => {

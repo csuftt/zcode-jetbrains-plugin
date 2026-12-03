@@ -77,6 +77,9 @@ class ZCodeProtocolClient private constructor(
      *  路径跟随 dataBaseDir（桌面端在重定向根维护任务索引），新增见 [Credentials.taskIndexPath] */
     val taskIndex = TaskIndexStore(nodePath, Credentials.taskIndexPath())
 
+    /** 按工作区聚合用量（只读 cli 库；官方 usage/stats 无工作区维度）*/
+    val usageByWorkspace = UsageByWorkspaceStore(nodePath, cliDbPath)
+
     /**
      * 归档/软删会话排除集合（tasks-index 与 ZCode 客户端同源，task_id=会话 id）。
      * IDE 历史列表与手机远程各列表出口共用：session/list 只认 db.sqlite 的旧
@@ -1702,7 +1705,10 @@ class ZCodeProtocolClient private constructor(
             future.get(timeoutMs, TimeUnit.MILLISECONDS)
         } catch (e: TimeoutException) {
             pendingResponses.remove(id)
-            throw ZCodeProtocolException("请求超时: $method (${timeoutMs}ms)")
+            // reason 机器可读：超时语义是「服务端是否受理未知」（请求早已写入 stdin，
+            // 可能只是忙窗口/事件循环卡顿而迟到处理），调用方不得当明确失败处置
+            //（session/send 尤甚：误判为失败会退回队列重发，issue#58 实测重复发送）
+            throw ZCodeProtocolException("请求超时: $method (${timeoutMs}ms)", reason = "requestTimeout")
         } catch (e: ExecutionException) {
             // readLoop 退出时集中 fail（进程退出/崩溃）：解包抛原始异常，
             // 避免 ExecutionException 的全限定类名前缀漏进用户可见文案
@@ -2184,6 +2190,17 @@ class ZCodeProtocolClient private constructor(
         generation == ProtocolGeneration.NEW &&
             (ProtocolGenerations.probeMcpServerKeys(zcodePath) ?: true)
 
+    /**
+     * session/read 瘦身参数 contentProfile=index 的 wire 门控（只取 runtime / goalStats 的读取用，
+     * 应答降到约 1/3，issue#57）。schema 是 strict 的——键不在的旧版 cjs 会 -32602 拒整条，
+     * 而 contextUsage 是流式期间的高频轮询，故与 [mcpServerKeysAllowed] 同款按 cjs 内容探测。
+     * 探不动（cjs 不可读）时保守不下发：不下发只是回到全量读取，下发被拒才是故障。
+     * 被拒后 [requestSessionRead] 裁键重发，并在进程内恒 false。
+     */
+    @Volatile
+    private var contentProfileAllowed: Boolean =
+        ProtocolGenerations.probeSessionReadContentProfile(zcodePath) ?: false
+
     private fun mcpServersJson(servers: List<McpServerSpec>): JsonArray = buildJsonArray {
         servers.forEach { s ->
             add(buildJsonObject {
@@ -2249,6 +2266,38 @@ class ZCodeProtocolClient private constructor(
             text.contains("Unrecognized keys", ignoreCase = true) &&
             text.contains("scope") &&
             text.contains("alwaysLoad")
+    }
+
+    /** 只取 runtime / goalStats 的 session/read 出参：cjs 实含才带 contentProfile=index */
+    private fun sessionReadParams(sessionId: String): JsonObject = buildJsonObject {
+        put("sessionId", sessionId)
+        if (contentProfileAllowed) put("contentProfile", "index")
+    }
+
+    /**
+     * 瘦身版 session/read：首发若被 strict schema 以 Unrecognized 点名 contentProfile 拒收
+     * （-32602，探测漏网/未来版本键改名），立即裁键重发一次并在进程内降级——
+     * 同 [callWithMcpKeysHeal] 的自愈口径。
+     */
+    private fun requestSessionRead(sessionId: String, timeoutMs: Long): JsonObject {
+        val first = requestWithRetry("session/read", sessionReadParams(sessionId), timeoutMs,
+            maxAttempts = 2, backoffMs = longArrayOf(500))
+        val err = first["error"]
+        if (err != null && contentProfileAllowed && isContentProfileRejection(err)) {
+            contentProfileAllowed = false
+            println("[ZCodeProtocolClient] session/read contentProfile rejected by current schema (-32602), retry without + downgrade for process lifetime")
+            return requestWithRetry("session/read", buildJsonObject { put("sessionId", sessionId) }, timeoutMs,
+                maxAttempts = 2, backoffMs = longArrayOf(500))
+        }
+        return first
+    }
+
+    /** strict schema 拒收判据（zod Unrecognized 文本 + -32602 + 点名 contentProfile） */
+    private fun isContentProfileRejection(error: JsonElement): Boolean {
+        val text = error.toString()
+        return text.contains("-32602") &&
+            text.contains("unrecognized", ignoreCase = true) &&
+            text.contains("contentProfile")
     }
 
     /**
@@ -2386,12 +2435,16 @@ class ZCodeProtocolClient private constructor(
      *   优先用它构造 runtimeModel，避免恢复链路静默切回默认 provider（个人套餐）导致
      *   "显示百度千帆、实际走个人套餐"。null 时回退 runtimeModelFactory（默认 provider）。
      * @param modelId 同上，与 providerId 配对；两者都非 null 才走指定 provider 路径。
+     *
+     * 超时 30s（issue#58）：用户发消息是低频人工动作，服务端忙窗口/大历史冷载入时
+     * session/send 应答可能远超 10s（reporter 实测 10s 超时后服务端照常受理并回复）。
+     * 超时仍按未知态上抛（reason=requestTimeout），由 UI 落位看门狗确认是否送达。
      */
     fun send(
         sessionId: String,
         content: String,
         workspacePath: String? = null,
-        timeoutMs: Long = 10000,
+        timeoutMs: Long = 30_000,
         providerId: String? = null,
         modelId: String? = null,
         thoughtLevel: String? = null,
@@ -3599,6 +3652,12 @@ class ZCodeProtocolClient private constructor(
      * fileChanges 键（无文件写入的轮）返回 null。payload = {messageId, rowId,
      * fileChanges{additions,deletions,files,state?}, canRewindFiles}。
      *
+     * 运行中轮（state=running）不出事件（CLI 4.1+ 起 byte 账本按 checkpoint 实时投影，
+     * 每写一次文件就 upsert 一次回合头，条会在回合中就冒出来；轮末 upsertTurnHeader
+     * 展开原行重发累计值，届时才出）。回合中出条还有第二个问题：增量 upsert 无快照窗口，
+     * 锚点是 user 消息 id，前端 user→assistant 换算落到流式壳 stream_*，展开明细用壳
+     * id 查询必 targetGone（2026-12-01 真机实锤）。
+     *
      * messageId 锚点：turnHeader 行的 entityId = productTurnId（product-projection
      * 3661 实证：常态=该轮 user 消息 id，队列 drain 可能是轮 id 变体）——快照窗口
      * 可用时改锚到**同轮最早的 assistant 侧消息 id 行的 entityId**（=legacy 首段
@@ -3616,6 +3675,11 @@ class ZCodeProtocolClient private constructor(
         window: List<JsonObject>? = null,
     ): SessionEvent? {
         val fc = row["fileChanges"] as? JsonObject ?: return null
+        // 运行中轮不出条：CLI 4.1+ 的 checkpoint 增量投影会在回合中反复 upsert 回合头，
+        // 且此时锚点只能落到 user 消息 id（无快照窗口取轮内 assistant 行），前端换算成
+        // 流式壳 id 后明细查询必败。轮末 upsertTurnHeader 整行重发同一 fileChanges，条
+        // 在回合结束落地，与 4.1 之前的行为一致
+        if (row["state"]?.jsonPrimitive?.jsonStringOrNull == "running") return null
         val rowId = row["rowId"]?.jsonPrimitive?.intOrNull ?: return null
         val turnId = row["turnId"]?.jsonPrimitive?.jsonStringOrNull
         val anchor = if (window != null && turnId != null) {
@@ -3728,6 +3792,36 @@ class ZCodeProtocolClient private constructor(
             put("clientId", "zcode-idea-plugin")
             put("sessionId", sessionId)
             put("type", "stop")
+            put("payload", buildJsonObject { })
+            put("issuedAt", System.currentTimeMillis())
+            put("connectionId", "zcode-idea-plugin")
+            put("clientMode", "desktop-continuous")
+        }
+        val r = request("v4/command", params, timeoutMs)
+        requireOk(r)
+        return r["result"]?.jsonObject ?: JsonObject(emptyMap())
+    }
+
+    /**
+     * v4/command {type:"compact"} — 手动上下文压缩的 v4 一等命令（输入型维护命令，
+     * 官方客户端同款）。上下文阈值自动压缩在回合结束处调用。
+     *
+     * 协议事实（diag-auto-compact-v4-command 探针，2026-11-25）：
+     * - 裸命令即可（无需 v4/conversation/subscribe，对齐 stopForegroundViaV4）；空闲时
+     *   与 turn.completed 后数毫秒（服务端锁清算窗口内）发出都立即起独立的压缩回合：
+     *   legacy 流收 turn.started → turn.completed，session/read runtime.activeTurnKind
+     *   报 "compact"；
+     * - 拒绝走正常应答而非 JSON-RPC error：status:"failed" + reasonCode
+     *   （compactOperationLock=已在压缩或已排队；另有 restoreWarning、模型不可用）。
+     *
+     * @return 应答 result：status=accepted 表示已受理；其余 status 由调用方按失败处理
+     */
+    fun compactViaV4(sessionId: String, timeoutMs: Long = 8000): JsonObject {
+        val params = buildJsonObject {
+            put("commandId", "compact-${java.util.UUID.randomUUID()}")
+            put("clientId", "zcode-idea-plugin")
+            put("sessionId", sessionId)
+            put("type", "compact")
             put("payload", buildJsonObject { })
             put("issuedAt", System.currentTimeMillis())
             put("connectionId", "zcode-idea-plugin")
@@ -3998,15 +4092,170 @@ class ZCodeProtocolClient private constructor(
      * 自动拉起，磁盘配置扫描天然读不到。
      */
     fun listPlugins(workspacePath: String, timeoutMs: Long = 15000): JsonObject {
-        val params = buildJsonObject {
-            put("workspace", buildJsonObject {
-                put("workspacePath", workspacePath)
-                put("workspaceKey", workspacePath)
-            })
-        }
+        val params = buildJsonObject { put("workspace", pluginWorkspaceRef(workspacePath)) }
         val r = requestWithRetry("plugins/list", params, timeoutMs, maxAttempts = 2, backoffMs = longArrayOf(500))
         requireOk(r)
         return r["result"]?.jsonObject ?: JsonObject(emptyMap())
+    }
+
+    /** plugins 系列的 workspace 引用（本地场景 key = path，与 plugins/list 同形）*/
+    private fun pluginWorkspaceRef(workspacePath: String): JsonObject = buildJsonObject {
+        put("workspacePath", workspacePath)
+        put("workspaceKey", workspacePath)
+    }
+
+    /**
+     * plugins/overview — 插件市场总览（官方 app-server 4.0.0 公共 RPC）。
+     *
+     * 返回 {marketplaces, availablePlugins, installedPlugins, restorableBuiltins,
+     * diagnostics, capability}。只读但市场刷新/远程 Git 可能较慢，单次 60s 请求
+     *（不重试，避免最坏情况翻倍等待）；老 CLI 无该方法/能力位时由
+     * isPluginMarketplaceSupported() 先门控，避免把 -32601 当故障弹给用户。
+     */
+    fun pluginsOverview(workspacePath: String, timeoutMs: Long = 60_000): JsonObject {
+        val params = buildJsonObject { put("workspace", pluginWorkspaceRef(workspacePath)) }
+        val r = request("plugins/overview", params, timeoutMs)
+        requireOk(r)
+        return r["result"]?.jsonObject ?: JsonObject(emptyMap())
+    }
+
+    /**
+     * plugins/describe — 单个插件的组件明细（MCP 服务器/技能/命令/子智能体/Hooks）。
+     *
+     * 返回 {components:[{kind, items:[{name, description?}]}], metadata?{author, authorUrl,
+     * homepage, version}, diagnostics?}。市场候选（未安装）也能从缓存清单解析；老 CLI
+     * 无该方法时由调用方按 -32601 降级（详情页只展示 listing 信息）。
+     */
+    fun pluginsDescribe(
+        workspacePath: String,
+        pluginName: String,
+        marketplace: String,
+        timeoutMs: Long = 30_000,
+    ): JsonObject {
+        val params = buildJsonObject {
+            put("workspace", pluginWorkspaceRef(workspacePath))
+            put("pluginName", pluginName)
+            put("marketplace", marketplace)
+        }
+        val r = request("plugins/describe", params, timeoutMs)
+        requireOk(r)
+        return r["result"]?.jsonObject ?: JsonObject(emptyMap())
+    }
+
+    /** plugins/install — 安装市场插件（写盘有副作用，不重试；下载可能较慢）。
+     *  operationId 非空时服务端登记 AbortController，可用 [pluginsCancelOperation] 中止。*/
+    fun pluginsInstall(
+        workspacePath: String,
+        pluginName: String,
+        marketplace: String,
+        scope: String = "user",
+        operationId: String? = null,
+        timeoutMs: Long = 180_000,
+    ): JsonObject {
+        val params = buildJsonObject {
+            put("workspace", pluginWorkspaceRef(workspacePath))
+            put("pluginName", pluginName)
+            put("marketplace", marketplace)
+            put("scope", scope)
+            operationId?.let { put("operationId", it) }
+        }
+        val r = request("plugins/install", params, timeoutMs)
+        requireOk(r)
+        return r["result"]?.jsonObject ?: JsonObject(emptyMap())
+    }
+
+    /** plugins/setEnabled — 启用/停用已安装插件（写 config，不重试）。
+     *  operationId 非空时可被 [pluginsCancelOperation] 中止。*/
+    fun pluginsSetEnabled(
+        workspacePath: String,
+        pluginId: String,
+        enabled: Boolean,
+        scope: String = "user",
+        operationId: String? = null,
+        timeoutMs: Long = 60_000,
+    ): JsonObject {
+        val params = buildJsonObject {
+            put("workspace", pluginWorkspaceRef(workspacePath))
+            put("pluginId", pluginId)
+            put("enabled", enabled)
+            put("scope", scope)
+            operationId?.let { put("operationId", it) }
+        }
+        val r = request("plugins/setEnabled", params, timeoutMs)
+        requireOk(r)
+        return r["result"]?.jsonObject ?: JsonObject(emptyMap())
+    }
+
+    /**
+     * plugins/cancelOperation — 按 operationId 中止在途插件操作（官方 4.0.0 公共 RPC）。
+     * 返回 {operationId, cancelled}；cancelled=false 表示该 id 无在途操作（已完成/不存在）。
+     * 只对带 operationId 发起且服务端登记了 AbortController 的操作有效（install/setEnabled/
+     * marketplace add·update）；update/uninstall/restoreBuiltin 无取消通道。
+     */
+    fun pluginsCancelOperation(operationId: String, timeoutMs: Long = 10_000): JsonObject {
+        val params = buildJsonObject { put("operationId", operationId) }
+        val r = request("plugins/cancelOperation", params, timeoutMs)
+        requireOk(r)
+        return r["result"]?.jsonObject ?: JsonObject(emptyMap())
+    }
+
+    /** plugins/uninstall — 卸载已安装插件（不重试）*/
+    fun pluginsUninstall(workspacePath: String, pluginId: String, timeoutMs: Long = 120_000): JsonObject {
+        val params = buildJsonObject {
+            put("workspace", pluginWorkspaceRef(workspacePath))
+            put("pluginId", pluginId)
+        }
+        val r = request("plugins/uninstall", params, timeoutMs)
+        requireOk(r)
+        return r["result"]?.jsonObject ?: JsonObject(emptyMap())
+    }
+
+    /** plugins/update — 更新单个已安装插件（不重试；下载可能较慢）*/
+    fun pluginsUpdate(workspacePath: String, pluginId: String, timeoutMs: Long = 180_000): JsonObject {
+        val params = buildJsonObject {
+            put("workspace", pluginWorkspaceRef(workspacePath))
+            put("pluginId", pluginId)
+        }
+        val r = request("plugins/update", params, timeoutMs)
+        requireOk(r)
+        return r["result"]?.jsonObject ?: JsonObject(emptyMap())
+    }
+
+    /** plugins/restoreBuiltin — 恢复内置插件（不重试）*/
+    fun pluginsRestoreBuiltin(workspacePath: String, pluginId: String, timeoutMs: Long = 60_000): JsonObject {
+        val params = buildJsonObject {
+            put("workspace", pluginWorkspaceRef(workspacePath))
+            put("pluginId", pluginId)
+        }
+        val r = request("plugins/restoreBuiltin", params, timeoutMs)
+        requireOk(r)
+        return r["result"]?.jsonObject ?: JsonObject(emptyMap())
+    }
+
+    /**
+     * 插件市场能力位（runtime/capabilities.pluginDiscoveryUi）：官方 4.0.0 起为 true。
+     * 老 CLI 无该位 → false，设置页显示“当前 CLI 不支持插件市场”，不发起 overview。
+     * 结果实例级缓存；请求失败 fail-soft=false。
+     */
+    @Volatile
+    private var pluginMarketplaceCapability: Boolean? = null
+
+    fun isPluginMarketplaceSupported(timeoutMs: Long = 8000L): Boolean {
+        pluginMarketplaceCapability?.let { return it }
+        synchronized(this) {
+            pluginMarketplaceCapability?.let { return it }
+            val supported = try {
+                val r = request("runtime/capabilities", JsonObject(emptyMap()), timeoutMs)
+                r["result"]?.jsonObject?.get("pluginDiscoveryUi")?.jsonPrimitive?.booleanOrNull == true
+            } catch (e: Exception) {
+                println("[ZCodeProtocolClient] plugin marketplace capability probe failed: ${LogRedactor.redact(e.message ?: "")}")
+                false
+            }
+            // 只缓存 true：探针偶发失败（启动竞态/超时）不应把插件市场永久判死，
+            // 下次打开设置页重探即可。
+            if (supported) pluginMarketplaceCapability = true
+            return supported
+        }
     }
 
     /**
@@ -4096,11 +4345,14 @@ class ZCodeProtocolClient private constructor(
      * session/read → 提取 runtime（含 contextUsage + 可能的 breakdown 构成明细）
      * 返回完整 runtime JsonObject，调用者按需提取 contextUsage / breakdown 子字段。
      * 需要会话处于 active 状态（subscribe/resume 后即可）。
+     *
+     * 流式期间高频轮询：带 contentProfile=index 瘦身（issue#57，应答降到约 1/3）。
+     * 不能用 messageLimit——runtime.contextUsage.cache 的命中率是从消息列表汇总的，
+     * 截断后会变成"最后一次请求的命中率"（2026-12-01 沙箱实测 hitRate 0.980→0.999）。
      */
     fun contextUsage(sessionId: String, timeoutMs: Long = 10000): JsonObject {
-        val params = buildJsonObject { put("sessionId", sessionId) }
         // 读类幂等，初始化并发拥堵易超时 → 走重试
-        val r = requestWithRetry("session/read", params, timeoutMs, maxAttempts = 2, backoffMs = longArrayOf(500))
+        val r = requestSessionRead(sessionId, timeoutMs)
         requireOk(r)
         val runtime = r["result"]?.jsonObject?.get("runtime")?.jsonObject
             ?: return JsonObject(emptyMap())
@@ -4117,9 +4369,16 @@ class ZCodeProtocolClient private constructor(
      * }
      * thoughtLevel.available 因模型而异（GLM-5.2=off/high/max，GLM-4.x/qwen=enabled/off），
      * 是级别选择器的权威数据源（不能硬编码）。
+     *
+     * messageLimit=1（issue#57）：不带时服务端把整条转录重建进应答（实测 2227 条 →
+     * 14.9MB，5000 条 → 80MB），慢机器上贴近 10s 读超时（reporter 的 6951 条会话
+     * 7.8~10.8s）；本方法只取 settings，带上后应答 5KB / 33KB，settings 逐字节一致。
      */
     fun readSettings(sessionId: String, timeoutMs: Long = 10000): JsonObject {
-        val params = buildJsonObject { put("sessionId", sessionId) }
+        val params = buildJsonObject {
+            put("sessionId", sessionId)
+            put("messageLimit", 1)
+        }
         // 读类幂等，初始化并发拥堵易超时 → 走重试
         val r = requestWithRetry("session/read", params, timeoutMs, maxAttempts = 2, backoffMs = longArrayOf(500))
         requireOk(r)
@@ -4139,10 +4398,12 @@ class ZCodeProtocolClient private constructor(
      * TUI 侧 schema 同款：objective/summaryTitle/status/tokensUsed/timeUsedSeconds/
      * tokenBudget）+ result.goalStats（统计 + iterationCount）。无目标时 target
      * 为 null/缺失。goalStats 无 objective/status——目标文本与状态只在此 target。
+     *
+     * 带 contentProfile=index 瘦身（issue#57）。不能用 messageLimit——goalStats.toolCallCount
+     * 是从消息里数出来的，截断后变 0（2026-12-01 沙箱实测 196→0）。
      */
     fun readGoalState(sessionId: String, timeoutMs: Long = 10000): JsonObject {
-        val params = buildJsonObject { put("sessionId", sessionId) }
-        val r = requestWithRetry("session/read", params, timeoutMs, maxAttempts = 2, backoffMs = longArrayOf(500))
+        val r = requestSessionRead(sessionId, timeoutMs)
         requireOk(r)
         val result = r["result"]?.jsonObject
         return buildJsonObject {
@@ -4648,6 +4909,15 @@ class ZCodeProtocolException(
          */
         fun isSessionStoppingText(message: String?): Boolean =
             message?.contains("fault.sessionLifecycle.stopping") == true
+
+        /**
+         * 请求级超时判据：request() 超时抛出（reason=requestTimeout）。语义是
+         * 「服务端是否受理未知」——超时≠未送达（请求已在服务端队列里，可能只是
+         * 处理慢），调用方按未知态处理（等落位探测），不得当明确失败退回重发。
+         */
+        fun isRequestTimeout(e: Throwable?): Boolean =
+            (e is ZCodeProtocolException && e.reason == "requestTimeout") ||
+                e?.message?.startsWith("请求超时") == true
     }
 }
 

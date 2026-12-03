@@ -573,6 +573,12 @@
     color: var(--status-success);
   }
 
+  /* 每轮 token（输入/输出）：与耗时同弱化，精确明细在 title */
+  &__footer-tokens {
+    color: var(--text-tertiary);
+    font-variant-numeric: tabular-nums;
+  }
+
   /* footer 操作按钮组（复制 Markdown/分叉）：推尾 margin 只挂容器一处（双 auto 会均分
      剩余空间把两钮撑开），组内固定小间距；对齐操作区礼仪 hover 显示 */
   &__footer-actions {

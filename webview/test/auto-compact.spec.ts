@@ -1,0 +1,335 @@
+/**
+ * 上下文阈值自动压缩回归测试（行为设置「达到阈值自动压缩」，默认关闭）
+ *
+ * 断言：
+ *   1. 纯判定 autoCompactDuePercent：开关关闭/用量未知/未达阈值/低于压后下限 → null
+ *   2. 回合结束占比达阈值 → 置压缩态 + 发 compactContext，排队消息不抢发（批量路径）
+ *   3. 压缩回合 turn.started 不建流式消息；turn.completed → 清压缩态，排队消息等快照落地后
+ *      才发出（单推路径）
+ *   4. 压缩回合结束不连着再触发
+ *   5. 压后仍达阈值（两次采样确认）→ 提示 + 记压后下限，后续回合结束不再触发
+ *   6. 受理被拒 → 恢复常态、队列照常发出、错误条
+ *   7. 受理后迟迟未见压缩回合起跑 → 超时恢复
+ *   8. 开关关闭 → 回合结束照常发出排队消息，不发压缩命令
+ *   9. 后台任务在跑 → 不触发
+ *  10. 后台任务已结束（endedAt 保留）→ 仍触发
+ *  11. 回合结束时的旧用量读数随后升到阈值 → 1.5s 补判定触发
+ */
+import { describe, it, expect, vi, beforeEach } from 'vitest'
+
+// ---- mock localStorage（node 环境无实现；persist.ts 经 window.localStorage 访问）----
+const storage = new Map<string, string>()
+const lsMock = {
+  getItem: (k: string) => storage.get(k) ?? null,
+  setItem: (k: string, v: string) => { storage.set(k, v) },
+  removeItem: (k: string) => { storage.delete(k) },
+  key: (i: number) => Array.from(storage.keys())[i] ?? null,
+  get length() { return storage.size },
+  clear: () => storage.clear(),
+}
+vi.stubGlobal('localStorage', lsMock)
+// store 走 window.setTimeout/addEventListener；定时器经 getter 取当前（假）定时器
+vi.stubGlobal('window', {
+  localStorage: lsMock,
+  dispatchEvent: () => {},
+  addEventListener: () => {},
+  removeEventListener: () => {},
+  get setTimeout() { return globalThis.setTimeout },
+  get clearTimeout() { return globalThis.clearTimeout },
+  __ZCODE_KVSTORE__: null,
+})
+
+// ---- mock 桥接层：捕获 sendToJava，手动注入事件/响应 ----
+let messageHandler: ((msg: unknown) => void) | null = null
+let streamEventHandler: ((sid: string, event: unknown) => void) | null = null
+let batchHandler: ((sid: string, events: unknown[]) => void) | null = null
+const sentRequests: Array<Record<string, unknown>> = []
+
+vi.mock('@/ipc/bridge', () => ({
+  initBridge: () => {},
+  isInJcef: () => false,
+  getWorkspacePath: () => 'G:\\mock',
+  getTabWorkspacePath: () => '',
+  getInitialSessionId: () => '',
+  onMessage: (fn: (msg: unknown) => void) => { messageHandler = fn },
+  onStreamEvent: (fn: (sid: string, event: unknown) => void) => { streamEventHandler = fn },
+  onStreamBatch: (fn: (sid: string, events: unknown[]) => void) => { batchHandler = fn },
+  sendToJava: (req: Record<string, unknown>) => { sentRequests.push(req) },
+}))
+
+import { useStore, stopSubagentStatusPolling, resetTurnEndGuardsForTest, autoCompactDuePercent } from '@/store/useStore'
+import { writeAutoCompactConfig } from '@/utils/autoCompactConfig'
+import i18n from '@/i18n/config'
+
+const SID = 'sess_autocompact_1'
+const SIZE = 1_000_000
+const COMPACT_TURN = 'turn_compact_1'
+
+function ev(type: string, turnId: string, payload: Record<string, unknown> = {}): Record<string, unknown> {
+  return { type, seq: 100, sessionId: SID, turnId, timestamp: Date.now(), payload }
+}
+
+/** 单推路径事件（Kotlin 生命周期帧直推）*/
+function pushEvent(type: string, turnId: string, payload: Record<string, unknown> = {}): void {
+  streamEventHandler!(SID, ev(type, turnId, payload))
+}
+
+/** 批量路径事件（delta 批）*/
+function pushBatch(...events: Record<string, unknown>[]): void {
+  batchHandler!(SID, events)
+}
+
+/** 注入一条 usage 响应（模拟 Kotlin getUsage 回包）*/
+function pushUsage(used: number, extra: Record<string, unknown> = {}): void {
+  messageHandler!({ op: 'usage', sessionId: SID, used, size: SIZE, hitRate: 0.9, ...extra })
+}
+
+const compactRequests = () => sentRequests.filter((r) => r.op === 'compactContext')
+const sendRequests = () => sentRequests.filter((r) => r.op === 'send')
+
+/** 回到「回合进行中、上下文 70%」的常态 */
+function resetToRunning(overrides: Record<string, unknown> = {}): void {
+  useStore.setState({
+    connectionStatus: 'mock',
+    currentSessionId: SID,
+    currentWorkspacePath: 'G:\\mock',
+    messages: [],
+    streaming: true,
+    streamingMessageId: null,
+    waitingSince: null,
+    compacting: false,
+    queuedMessages: [],
+    backgroundTasks: {},
+    subagentActivities: [],
+    subagents: [],
+    goal: null,
+    editReplay: null,
+    modelPendingSwitch: null,
+    modelSwitchInFlightAt: null,
+    contextUsage: { used: 700_000, size: SIZE, hitRate: null },
+    lastError: null,
+    lastNotice: null,
+    currentModel: { modelId: 'GLM-5.3', providerId: 'builtin' },
+    sessions: [{ sessionId: SID, title: 'auto-compact-test', status: 'idle', mode: 'yolo', workspacePath: 'G:\\mock', workspaceKey: 'G:\\mock', createdAt: 1, updatedAt: 1 }],
+    ...overrides,
+  })
+  sentRequests.length = 0
+}
+
+beforeEach(() => {
+  vi.useFakeTimers()
+  stopSubagentStatusPolling()
+  resetTurnEndGuardsForTest()
+  storage.clear()
+  writeAutoCompactConfig({ enabled: true, thresholdPercent: 60 })
+  sentRequests.length = 0
+  useStore.getState().init()
+  sentRequests.length = 0
+  resetToRunning()
+})
+
+describe('autoCompactDuePercent（纯判定）', () => {
+  it('开关关闭 / 用量未知 / 未达阈值 → null；达阈值 → 返回占比', () => {
+    const st = () => useStore.getState()
+    expect(autoCompactDuePercent(st(), SID)).toBeCloseTo(70)
+    writeAutoCompactConfig({ enabled: false, thresholdPercent: 60 })
+    expect(autoCompactDuePercent(st(), SID)).toBeNull()
+    writeAutoCompactConfig({ enabled: true, thresholdPercent: 60 })
+    expect(autoCompactDuePercent({ contextUsage: null }, SID)).toBeNull()
+    expect(autoCompactDuePercent({ contextUsage: { used: 100, size: 0, hitRate: null } }, SID)).toBeNull()
+    useStore.setState({ contextUsage: { used: 590_000, size: SIZE, hitRate: null } })
+    expect(autoCompactDuePercent(st(), SID)).toBeNull()
+    useStore.setState({ contextUsage: { used: 600_000, size: SIZE, hitRate: null } })
+    expect(autoCompactDuePercent(st(), SID)).toBeCloseTo(60)
+  })
+
+  it('配置读取：缺失/损坏回默认（关闭、60%），越界阈值钳到 10–90', async () => {
+    const { readAutoCompactConfig } = await import('@/utils/autoCompactConfig')
+    storage.clear()
+    expect(readAutoCompactConfig()).toEqual({ enabled: false, thresholdPercent: 60 })
+    storage.set('zcode.autoCompact.config', '{broken')
+    expect(readAutoCompactConfig()).toEqual({ enabled: false, thresholdPercent: 60 })
+    storage.set('zcode.autoCompact.config', JSON.stringify({ enabled: true, thresholdPercent: 150 }))
+    expect(readAutoCompactConfig()).toEqual({ enabled: true, thresholdPercent: 90 })
+    storage.set('zcode.autoCompact.config', JSON.stringify({ enabled: true, thresholdPercent: 1 }))
+    expect(readAutoCompactConfig()).toEqual({ enabled: true, thresholdPercent: 10 })
+  })
+})
+
+describe('回合结束触发（批量路径）', () => {
+  it('占比达阈值 → 置压缩态 + 发 compactContext，排队消息不抢发', () => {
+    resetToRunning({ queuedMessages: [{ id: 'q1', text: '压缩完继续这个问题', queuedAt: 1 }] })
+    pushBatch(ev('turn.completed', 'turn_t1'))
+    vi.advanceTimersByTime(50)
+    const st = useStore.getState()
+    expect(compactRequests()).toHaveLength(1)
+    expect(compactRequests()[0].sessionId).toBe(SID)
+    expect(st.compacting).toBe(true)
+    expect(st.streaming).toBe(true)
+    expect(st.lastNotice).toBe(i18n.t('chat.compaction.autoStarted', { percent: 70 }))
+    // 排队消息留给压缩回合结束后的延迟 flush
+    expect(sendRequests()).toHaveLength(0)
+    expect(st.queuedMessages).toHaveLength(1)
+  })
+
+  it('开关关闭 → 照常发出排队消息，不发压缩命令', () => {
+    writeAutoCompactConfig({ enabled: false, thresholdPercent: 60 })
+    resetToRunning({ queuedMessages: [{ id: 'q1', text: '下一问', queuedAt: 1 }] })
+    pushBatch(ev('turn.completed', 'turn_t1'))
+    expect(compactRequests()).toHaveLength(0)
+    expect(sendRequests().some((r) => r.text === '下一问')).toBe(true)
+    expect(useStore.getState().compacting).toBe(false)
+  })
+
+  it('后台任务在跑 → 不触发（留给下一个回合结束）', () => {
+    resetToRunning({ backgroundTasks: { call_1: { id: 'exec_1', startedAt: 1 } } })
+    pushBatch(ev('turn.completed', 'turn_t1'))
+    expect(compactRequests()).toHaveLength(0)
+    expect(useStore.getState().compacting).toBe(false)
+  })
+
+  it('后台任务已结束（endedAt 保留）→ 仍触发（缺陷：已结束任务永久挡住压缩）', () => {
+    resetToRunning({ backgroundTasks: { call_1: { id: 'exec_1', startedAt: 1, endedAt: 2 } } })
+    pushBatch(ev('turn.completed', 'turn_t1'))
+    expect(compactRequests()).toHaveLength(1)
+    expect(useStore.getState().compacting).toBe(true)
+  })
+
+  it('回合结束读数是旧值、随后 usage 升到阈值 → 1.5s 补判定触发', () => {
+    resetToRunning({ contextUsage: { used: 500_000, size: SIZE, hitRate: null } })
+    pushBatch(ev('turn.completed', 'turn_t1'))
+    expect(compactRequests()).toHaveLength(0)
+    pushUsage(700_000)
+    vi.advanceTimersByTime(1500)
+    expect(compactRequests()).toHaveLength(1)
+  })
+})
+
+describe('自动压缩回合的生命周期（单推路径）', () => {
+  /** 回合结束触发自动压缩，并把排队消息留到压缩之后 */
+  function triggerWithQueued(): void {
+    resetToRunning({ queuedMessages: [{ id: 'q1', text: '压缩完继续这个问题', queuedAt: 1 }] })
+    pushEvent('turn.completed', 'turn_t1')
+    expect(compactRequests()).toHaveLength(1)
+  }
+
+  it('压缩回合不建流式消息；结束后排队消息等快照落地才发出', () => {
+    triggerWithQueued()
+    pushEvent('turn.started', COMPACT_TURN, { turnNumber: 2 })
+    let st = useStore.getState()
+    expect(st.messages).toHaveLength(0)
+    expect(st.streamingMessageId).toBeNull()
+    expect(st.compacting).toBe(true)
+
+    pushEvent('turn.completed', COMPACT_TURN)
+    st = useStore.getState()
+    expect(st.compacting).toBe(false)
+    expect(st.streaming).toBe(false)
+    // 触发时的「正在压缩…」提示随压缩回合结束撤下
+    expect(st.lastNotice).toBeNull()
+    expect(sendRequests()).toHaveLength(0)
+
+    // 300ms 善后批重拉快照；落地后排队消息才发出
+    vi.advanceTimersByTime(400)
+    expect(sentRequests.some((r) => r.op === 'messages' && r.sessionId === SID)).toBe(true)
+    expect(sendRequests()).toHaveLength(0)
+    messageHandler!({ op: 'messages', sessionId: SID, messages: [] })
+    expect(sendRequests().some((r) => r.text === '压缩完继续这个问题')).toBe(true)
+    expect(useStore.getState().queuedMessages).toHaveLength(0)
+  })
+
+  it('压缩回合结束不连着再触发', () => {
+    resetToRunning()
+    pushEvent('turn.completed', 'turn_t1')
+    expect(compactRequests()).toHaveLength(1)
+    pushEvent('turn.started', COMPACT_TURN, { turnNumber: 2 })
+    pushEvent('turn.completed', COMPACT_TURN)
+    vi.advanceTimersByTime(400)
+    expect(compactRequests()).toHaveLength(1)
+  })
+
+  it('压后仍达阈值：两次采样确认后提示并记下限，后续回合结束不再触发', () => {
+    resetToRunning()
+    pushEvent('turn.completed', 'turn_t1')
+    pushEvent('turn.started', COMPACT_TURN, { turnNumber: 2 })
+    pushEvent('turn.completed', COMPACT_TURN)
+
+    // 样本1：回合结束处的滞后读数（仍报压缩回合）→ 不结论，3s 后复采
+    vi.advanceTimersByTime(400)
+    pushUsage(700_000, { activeTurnKind: 'compact', activeTurnId: COMPACT_TURN })
+    expect(useStore.getState().lastNotice).toBeNull()
+    expect(useStore.getState().compacting).toBe(false)
+
+    // 样本2：确认仍 70% → 提示调高阈值
+    vi.advanceTimersByTime(3100)
+    pushUsage(700_000)
+    expect(useStore.getState().lastNotice).toBe(i18n.t('chat.compaction.autoStillAbove', { percent: 70 }))
+
+    // 下一个普通回合结束：占比未变（低于下限的 1.2 倍）→ 不再触发
+    sentRequests.length = 0
+    pushEvent('turn.started', 'turn_t3', { turnNumber: 3 })
+    pushEvent('turn.completed', 'turn_t3')
+    vi.advanceTimersByTime(400)
+    expect(compactRequests()).toHaveLength(0)
+  })
+
+  it('压后回落到阈值以下 → 回检结束，后续照常', () => {
+    resetToRunning()
+    pushEvent('turn.completed', 'turn_t1')
+    pushEvent('turn.started', COMPACT_TURN, { turnNumber: 2 })
+    pushEvent('turn.completed', COMPACT_TURN)
+    vi.advanceTimersByTime(400)
+    pushUsage(40_000)
+    expect(useStore.getState().lastNotice).toBeNull()
+    expect(useStore.getState().lastError).toBeNull()
+  })
+
+  it('受理被拒 → 恢复常态、队列照常发出、错误条', () => {
+    triggerWithQueued()
+    messageHandler!({ op: 'contextCompact', sessionId: SID, accepted: false, error: 'restoreWarning' })
+    let st = useStore.getState()
+    expect(st.compacting).toBe(false)
+    // 排队消息照常发出：发出即进入新回合的流式态
+    expect(sendRequests().some((r) => r.text === '压缩完继续这个问题')).toBe(true)
+    expect(st.streaming).toBe(true)
+    // 失败原因不被 sendMessage 的清错误条抹掉；「正在压缩…」提示已撤下换成错误条
+    expect(st.lastError).toBe(i18n.t('chat.compaction.autoFailed', { reason: 'restoreWarning' }))
+    expect(st.lastNotice).toBeNull()
+
+    // 队列为空时被拒：回到空闲态（换一个回合 id——同 id 的终止帧会被幂等判重拦掉）
+    resetToRunning()
+    pushEvent('turn.completed', 'turn_t2')
+    messageHandler!({ op: 'contextCompact', sessionId: SID, accepted: false, error: 'restoreWarning' })
+    st = useStore.getState()
+    expect(st.streaming).toBe(false)
+    expect(st.compacting).toBe(false)
+    expect(st.lastError).toBe(i18n.t('chat.compaction.autoFailed', { reason: 'restoreWarning' }))
+  })
+
+  it('受理后迟迟未见压缩回合起跑 → 超时恢复', () => {
+    resetToRunning()
+    pushEvent('turn.completed', 'turn_t1')
+    messageHandler!({ op: 'contextCompact', sessionId: SID, accepted: true })
+
+    // 流式轮询的用量样本：服务端一直报无活动回合；未到超时不动
+    vi.advanceTimersByTime(5000)
+    pushUsage(700_000)
+    expect(useStore.getState().compacting).toBe(true)
+    // 超时窗口要盖住 Kotlin 侧 3×8s 重试（最坏 ~27s），30s 后才判「没起来」
+    vi.advanceTimersByTime(26_000)
+    pushUsage(700_000)
+    const st = useStore.getState()
+    expect(st.compacting).toBe(false)
+    expect(st.streaming).toBe(false)
+    expect(st.lastError).toBe(i18n.t('chat.compaction.autoNotStarted'))
+  })
+
+  it('压缩回合已在跑时的迟到失败应答不动状态', () => {
+    resetToRunning()
+    pushEvent('turn.completed', 'turn_t1')
+    pushEvent('turn.started', COMPACT_TURN, { turnNumber: 2 })
+    messageHandler!({ op: 'contextCompact', sessionId: SID, accepted: false, error: 'late' })
+    expect(useStore.getState().compacting).toBe(true)
+    expect(useStore.getState().lastError).toBeNull()
+  })
+})

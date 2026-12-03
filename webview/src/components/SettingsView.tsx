@@ -5,8 +5,8 @@
  *   ┌─────────────────────────────────────┐
  *   │ [←] 设置            （顶部标题栏）    │  ← 返回图标在标题栏左侧
  *   ├──────┬──────────────────────────────┤
- *   │  📊  │                              │  ← 窄边栏（纯图标，hover tooltip 文字）
- *   │      │      内容区（UsageView）      │
+ *   │  📊  │                              │  ← 窄边栏（图标 + 下方文字标签）
+ *   │ 用量  │      内容区（UsageView）      │
  *   └──────┴──────────────────────────────┘
  *
  * 左侧 nav：「用量查询」「记忆」（预留扩展：常规/模型/MCP…）。
@@ -20,6 +20,7 @@ import { OtherSettingsView } from './OtherSettingsView'
 import { UsageView } from './UsageView'
 import { MemoryView } from './MemoryView'
 import { SkillListView } from './SkillListView'
+import { PluginMarketView } from './PluginMarketView'
 import { McpListView } from './McpListView'
 import { ModelListView } from './ModelListView'
 import { BrowserSettingsView } from './BrowserSettingsView'
@@ -32,7 +33,7 @@ import { ProcessSettingsView } from './ProcessSettingsView'
 import { isInJcef } from '@/ipc/bridge'
 import '../styles/settings.less'
 
-type SettingsTab = 'basic' | 'models' | 'usage' | 'memory' | 'skills' | 'agents' | 'mcp' | 'hooks' | 'browser' | 'computer' | 'processes' | 'kb' | 'other'
+type SettingsTab = 'basic' | 'models' | 'usage' | 'memory' | 'skills' | 'plugins' | 'agents' | 'mcp' | 'hooks' | 'browser' | 'computer' | 'processes' | 'kb' | 'other'
 
 const cx = (...c: (string | false | null | undefined)[]) => c.filter(Boolean).join(' ')
 
@@ -46,7 +47,7 @@ export function SettingsView({ onBack }: Props) {
   // JCEF 内 hash 恒空不影响生产
   const hashTab = window.location.hash.replace('#', '').split('/')[0] as SettingsTab
   const initialTab: SettingsTab =
-    !isInJcef() && ['basic', 'models', 'usage', 'memory', 'skills', 'agents', 'mcp', 'hooks', 'browser', 'computer', 'processes', 'kb', 'other'].includes(hashTab)
+    !isInJcef() && ['basic', 'models', 'usage', 'memory', 'skills', 'plugins', 'agents', 'mcp', 'hooks', 'browser', 'computer', 'processes', 'kb', 'other'].includes(hashTab)
       ? hashTab
       : 'basic'
   const [tab, setTab] = useState<SettingsTab>(initialTab)
@@ -74,20 +75,23 @@ export function SettingsView({ onBack }: Props) {
 
   // glyph = Unicode 字形（codicon 字体无锚形；不用官方图标素材，避免版权问题）；
   // kbIcon = 内联 SVG 的知识库图标（与工具窗标题栏、聊天里的知识库工具卡同一本书）
+  // 顺序：插件/MCP/技能/钩子 四个扩展位按用户 12-01 指定顺序连排（原顺序在组内被打散）；
+  // 12-02：进程紧随钩子后、知识库提到子代理前，其余不动
   const navItems: { key: SettingsTab; icon?: string; glyph?: string; kbIcon?: boolean }[] = [
     { key: 'basic', icon: 'codicon-paintcan' },
     { key: 'models', icon: 'codicon-server-process' },
     { key: 'usage', icon: 'codicon-graph' },
     { key: 'memory', icon: 'codicon-notebook' },
-    { key: 'skills', icon: 'codicon-library' },
-    { key: 'agents', icon: 'codicon-robot' },
+    { key: 'plugins', icon: 'codicon-extensions' },
     { key: 'mcp', icon: 'codicon-plug' },
+    { key: 'skills', icon: 'codicon-library' },
     // U+2693 + U+FE0E：锚形强制文本呈现（单色，跟随按钮颜色而非彩色 emoji）
     { key: 'hooks', glyph: '⚓\uFE0E' },
+    { key: 'processes', icon: 'codicon-pulse' },
+    { key: 'kb', kbIcon: true },
+    { key: 'agents', icon: 'codicon-robot' },
     { key: 'browser', icon: 'codicon-globe' },
     { key: 'computer', icon: 'codicon-device-desktop' },
-    { key: 'kb', kbIcon: true },
-    { key: 'processes', icon: 'codicon-pulse' },
     { key: 'other', icon: 'codicon-ellipsis' },
   ]
 
@@ -104,26 +108,29 @@ export function SettingsView({ onBack }: Props) {
       </header>
 
       <div className="settings-view__main">
-        {/* 左侧窄边栏：纯图标，hover CSS tooltip 显示文字（与主界面 icon-button 一致） */}
+        {/* 左侧边栏：图标 + 常显文字标签（用户 12-01：悬浮提示难定位，文字直接放图标下方） */}
         <aside className="settings-view__sidebar">
-          {navItems.map((it) => (
-            <button
-              key={it.key}
-              className={cx('settings-view__nav-item', tab === it.key && 'active', it.key === 'browser' && browserDown && 'down')}
-              onClick={() => setTab(it.key)}
-              data-tooltip={
-                it.key === 'browser' && browserDown
-                  ? t('settings.tabs.browserDown')
-                  : t(`settings.tabs.${it.key}`)
-              }
-            >
-              {it.kbIcon
-                ? <KbIcon className="settings-view__nav-kb" />
-                : it.glyph
-                  ? <span className="settings-view__nav-glyph">{it.glyph}</span>
-                  : <span className={cx('codicon', it.icon)} />}
-            </button>
-          ))}
+          {navItems.map((it) => {
+            const label = t(`settings.tabs.${it.key}`)
+            // 电脑控制/四字全中文标签：降一档字号并单独限宽，长译文在原栏宽内折行（不撑开侧栏）
+            const compact = it.key === 'computer' || /^[\u4e00-\u9fff]{4,}$/.test(label)
+            return (
+              <button
+                key={it.key}
+                className={cx('settings-view__nav-item', compact && 'is-compact', tab === it.key && 'active', it.key === 'browser' && browserDown && 'down')}
+                onClick={() => setTab(it.key)}
+              >
+                <span className="settings-view__nav-icon">
+                  {it.kbIcon
+                    ? <KbIcon className="settings-view__nav-kb" />
+                    : it.glyph
+                      ? <span className="settings-view__nav-glyph">{it.glyph}</span>
+                      : <span className={cx('codicon', it.icon)} />}
+                </span>
+                <span className="settings-view__nav-label">{label}</span>
+              </button>
+            )
+          })}
         </aside>
 
         {/* 右侧内容区 */}
@@ -133,6 +140,7 @@ export function SettingsView({ onBack }: Props) {
           {tab === 'usage' && <UsageView />}
           {tab === 'memory' && <MemoryView />}
           {tab === 'skills' && <SkillListView />}
+          {tab === 'plugins' && <PluginMarketView />}
           {tab === 'agents' && <AgentListView />}
           {tab === 'mcp' && <McpListView />}
           {tab === 'hooks' && <HookListView />}

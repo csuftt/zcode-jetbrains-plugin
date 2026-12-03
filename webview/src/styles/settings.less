@@ -64,32 +64,47 @@
     display: flex;
   }
 
-  /* 左侧窄边栏：纯图标，hover CSS tooltip 从右侧弹出文字（对齐 cc-gui collapsed 态）*/
+  /* 左侧边栏：图标 + 下方常显文字标签（用户 12-01：纯图标 hover 提示难定位）。
+     宽度按最长标签自适应（中文短标签≈48px 原宽；英/日等长标签放宽，封顶 84px 折行），
+     条目比纯图标态高，窗口矮时自身纵向滚动 */
   &__sidebar {
-    width: 48px;
+    width: fit-content;
+    min-width: 48px;
+    max-width: 84px;
     flex-shrink: 0;
     display: flex;
     flex-direction: column;
-    gap: 4px;
+    gap: 2px;
     padding: 8px 0;
     background: var(--bg-secondary);
     border-right: 1px solid var(--border-primary);
+    overflow-y: auto;
+    overflow-x: hidden;
+    scrollbar-width: thin;
   }
 
   &__nav-item {
     display: flex;
+    flex-direction: column;
     align-items: center;
-    justify-content: center;
-    width: 32px;
-    height: 32px;
-    margin: 0 8px;
+    gap: 3px;
+    min-height: 44px;
+    flex-shrink: 0;
+    margin: 0 4px;
+    padding: 5px 2px 6px;
     border: none;
     border-radius: 6px;
     background: transparent;
     color: var(--text-secondary);
     cursor: pointer;
     position: relative;
-    .tooltip-right-center(8px);
+
+    .settings-view__nav-icon {
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      height: 16px;
+    }
 
     .codicon {
       font-size: 13px; /* 与 Header 图标按钮同档，避免撑满按钮 */
@@ -105,6 +120,30 @@
       display: block;
     }
 
+    /* 文字标签：常显，长语言（英/日）自然折成两行 */
+    .settings-view__nav-label {
+      font-size: var(--fs-hint);
+      line-height: 1.2;
+      text-align: center;
+      word-break: break-word;
+      max-width: 100%;
+    }
+
+    /* 电脑控制/四字全中文标签：字号降一档 + 收窄左右间距 + 标签限宽。
+       fit-content 侧栏按子项 max-content 撑宽，长英文译文（Computer Control）
+       若不限宽会把整栏顶到 84px 上限；限宽后让它在原栏宽内折行。 */
+    &.is-compact {
+      margin: 0 2px;
+      padding-left: 1px;
+      padding-right: 1px;
+
+      .settings-view__nav-label {
+        font-size: calc(var(--fs-hint) - 1px);
+        letter-spacing: -0.2px;
+        max-width: 52px;
+      }
+    }
+
     &:hover {
       background: var(--bg-hover, rgba(128, 128, 128, 0.12));
       color: var(--text-primary);
@@ -117,7 +156,7 @@
       &::before {
         content: '';
         position: absolute;
-        left: -8px;
+        left: -4px;
         top: 0;
         bottom: 0;
         width: 3px;

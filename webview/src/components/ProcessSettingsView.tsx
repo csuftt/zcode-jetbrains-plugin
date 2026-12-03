@@ -118,11 +118,12 @@ export function ProcessSettingsView() {
             {servers.length > 0 && <span className="process-view__count">{servers.length}</span>}
           </h3>
           <button
-            className="process-view__icon-btn"
+            className="settings-refresh"
             data-tooltip={t('settings.processesView.refresh')}
             onClick={fetchProcesses}
           >
             <span className={cx('codicon', loading ? 'codicon-loading spin' : 'codicon-refresh')} />
+            {t('common.refresh')}
           </button>
         </div>
 

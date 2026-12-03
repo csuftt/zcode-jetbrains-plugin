@@ -32,5 +32,6 @@
   "actions": {
     "save": "保存",
     "loading": "加载中…"
-  }
+  },
+  "refresh": "刷新"
 }

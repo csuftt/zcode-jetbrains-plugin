@@ -658,6 +658,12 @@ class KbMcpServerTest {
         assertTrue(unknownTag.contains("tag not found"), unknownTag)
         assertTrue(!unknownTag.contains("color set"), unknownTag)
 
+        // 删除不存在的条目：业务 error，不谎报 removed（格式合法但从未存在）
+        send("""{"jsonrpc":"2.0","id":20,"method":"tools/call","params":{"name":"kb_entry","arguments":{"action":"delete","ids":["kb-0000000000"]}}}""")
+        val missingDelete = reader.readLine()
+        assertTrue(missingDelete.contains("entry not found"), missingDelete)
+        assertFalse(missingDelete.contains("removed"), missingDelete)
+
         // 删条目：元数据+缓存删除，kb_read 随即 not found（磁盘源文件永不触碰——指针模型）
         send("""{"jsonrpc":"2.0","id":11,"method":"tools/call","params":{"name":"kb_entry","arguments":{"action":"delete","ids":["kb-bbbb2222"]}}}""")
         assertTrue(reader.readLine().contains("\\\"removed\\\":1"))

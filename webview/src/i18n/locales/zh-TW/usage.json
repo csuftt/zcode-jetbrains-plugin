@@ -22,6 +22,7 @@
     "dailyAvg": "日均消耗",
     "tokenPerPct": "平均 1% ≈ Token",
     "tokenPerPctHint": "近 {{days}} 天口徑：{{tokens}} Token / {{pct}}%",
+    "tokenPerPctHintToday": "當日口徑：{{tokens}} Token / {{pct}}%",
     "tokenPerPctUnavailable": "Token 換算樣本不足（需至少 1% 消耗且有伺服器端模型用量資料）",
     "curveTitle": "{{name}}已用佔比",
     "coveredDays": "覆蓋 {{days}} 天",
@@ -49,6 +50,14 @@
       "tableTitle": "模型明細",
       "colCalls": "請求數",
       "colShare": "佔比"
+    },
+    "workspace": {
+      "title": "按工作區",
+      "source": "按會話所在目錄統計",
+      "colName": "工作區",
+      "empty": "所選範圍內沒有用量記錄",
+      "badResponse": "讀取失敗（應答為空）",
+      "schemaMismatch": "用量庫結構與目前 CLI 不符，暫時無法依工作區統計"
     },
     "tool": {
       "title": "工具呼叫",
@@ -84,6 +93,7 @@
     "titleUsage": "上下文用量",
     "used": "已用",
     "waitingData": "等待會話資料…",
+    "compactThreshold": "壓縮閾值 {{percent}}%",
     "titleBreakdown": "上下文構成",
     "noBreakdown": "暫無構成明細（對話後將顯示）",
     "hitRate": "快取命中",
@@ -101,6 +111,13 @@
       "mcpTools": "MCP 工具",
       "other": "其他"
     }
+  },
+  "session": {
+    "title": "本會話用量",
+    "total": "Token 總量",
+    "inputOutput": "輸入 / 輸出",
+    "requestsErrors": "請求 / 錯誤",
+    "loading": "用量載入中…"
   },
   "speed": {
     "title": "生成速度",

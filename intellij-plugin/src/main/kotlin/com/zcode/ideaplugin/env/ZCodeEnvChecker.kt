@@ -2,9 +2,9 @@ package com.zcode.ideaplugin.env
 
 import com.intellij.ide.util.PropertiesComponent
 import com.zcode.ideaplugin.protocol.Credentials
-import com.zcode.ideaplugin.protocol.ProtocolGenerations
 import com.zcode.ideaplugin.protocol.ZCodeCredentials
 import com.zcode.ideaplugin.protocol.ZCodeLocator
+import com.zcode.ideaplugin.protocol.relay.DesktopAppVersion
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.jsonObject
@@ -63,8 +63,9 @@ data class CliStatus(
     val arg: String? = null,
     /** 形如 "0.16.5"（spawn `node <cli> --version`）；探测失败/未探测 null（展示用，不影响 allOk）*/
     val version: String? = null,
-    /** 协议代际标签（"v1"=内置渠道体系 / "v2"=供应商注册表体系）；cli 未找到时 null */
-    val generation: String? = null,
+    /** ZCode 客户端版本（形如 "3.14.3"，读安装目录 app.asar）；手动指定客户端之外
+     * 的 zcode.cjs 等读不到时 null（前端不展示客户端版本 chip）*/
+    val clientVersion: String? = null,
 )
 
 /**
@@ -351,7 +352,7 @@ object ZCodeEnvChecker {
                 CliStatus(
                     true, configured, true, null,
                     version = probeCliVersion(node, configured),
-                    generation = generationLabelOf(configured),
+                    clientVersion = clientVersionOf(configured),
                 )
             } else {
                 CliStatus(true, null, false, "zcode.cjs 不存在：$configured", code = "cliFileNotFound", arg = configured)
@@ -363,16 +364,22 @@ object ZCodeEnvChecker {
             CliStatus(
                 false, p.toString(), true, null,
                 version = probeCliVersion(node, p.toString()),
-                generation = generationLabelOf(p.toString()),
+                clientVersion = clientVersionOf(p.toString()),
             )
         } catch (e: Exception) {
             CliStatus(false, null, false, e.message ?: "ZCode CLI 未找到", code = "cliNotFound")
         }
     }
 
-    /** 判代（zcode.cjs 标记主判 + 配置兜底，fail-soft 恒有结果）；cli 路径异常时 null 不展示 */
-    private fun generationLabelOf(cliPath: String): String? = try {
-        ProtocolGenerations.detect(Path.of(cliPath)).label
+    /**
+     * ZCode 客户端版本（设置页 CLI 版本徽章后的客户端 chip）：与远端配对上报同源——
+     * 从 zcode.cjs 上两级安装目录的 app.asar 读 package.json.version。手动配置客户端
+     * 之外的 zcode.cjs（旁边没有 App 安装）时回退标准安装位置；都读不到返回 null
+     * （前端不渲染该 chip）。纯展示，失败不报错。
+     */
+    private fun clientVersionOf(cliPath: String): String? = try {
+        DesktopAppVersion.read(Path.of(cliPath))
+            ?: runCatching { DesktopAppVersion.read(ZCodeLocator.detect()) }.getOrNull()
     } catch (_: Exception) {
         null
     }
@@ -640,7 +647,7 @@ object ZCodeEnvChecker {
             putStringOrNull("path", s.cli.path)
             put("found", s.cli.found)
             putStringOrNull("version", s.cli.version)
-            putStringOrNull("generation", s.cli.generation)
+            putStringOrNull("clientVersion", s.cli.clientVersion)
             putStringOrNull("error", s.cli.error)
             putStringOrNull("code", s.cli.code)
             putStringOrNull("arg", s.cli.arg)

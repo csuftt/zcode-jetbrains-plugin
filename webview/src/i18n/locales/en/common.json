@@ -32,5 +32,6 @@
   "actions": {
     "save": "Save",
     "loading": "Loading…"
-  }
+  },
+  "refresh": "Refresh"
 }

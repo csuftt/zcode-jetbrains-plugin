@@ -294,6 +294,28 @@ class KbMetaStoreTest {
     // ───────────────────────── 没有变化的写不落盘、边角规则 ─────────────────────────
 
     @Test
+    fun `removeEntry reports whether the entry existed`() {
+        val src = dir.resolve("docs/删掉.md")
+        Files.createDirectories(src.parent)
+        Files.writeString(src, "正文")
+        val store = KbFileStore(dir)
+        val e = store.ingest(src, null, null, null, null, plainText, null).entry
+
+        // 格式合法但不存在 / 非法 id：均无事发生，返回 false（工具面据此报 entry not found）
+        assertFalse(store.removeEntry("kb-0000000000"))
+        assertFalse(store.removeEntry("../../outside"))
+
+        val entryFile = dir.resolve("entries/${e.id}.json")
+        val textFile = dir.resolve("text/${e.id}.txt")
+        assertTrue(Files.exists(entryFile))
+        assertTrue(Files.exists(textFile))
+        assertTrue(store.removeEntry(e.id))
+        assertFalse(Files.exists(entryFile))
+        assertFalse(Files.exists(textFile))
+        assertFalse(store.removeEntry(e.id))
+    }
+
+    @Test
     fun `operations that change nothing leave the file bytes alone`() {
         val store = KbFileStore(dir)
         store.createFolder(null, "A")

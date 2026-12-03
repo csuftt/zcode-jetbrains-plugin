@@ -5,6 +5,8 @@
     "project": "프로젝트",
     "plugin": "플러그인"
   },
+  "installedSection": "설치됨",
+  "noUserSkills": "수동으로 추가한 스킬이 없습니다",
   "card": {
     "disableHint": "클릭하여 비활성화(config skill 노드에 기록)",
     "enableHint": "클릭하여 활성화",
@@ -14,6 +16,7 @@
     "whenLabel": "사용 시점",
     "sourceLabel": "소스",
     "pluginSuffix": "플러그인 {{name}}",
+    "pathLabel": "경로",
     "openInEditor": "편집기에서 열기",
     "openTitle": "SKILL.md를 IDEA 편집기에서 열기(보기 또는 편집)"
   },

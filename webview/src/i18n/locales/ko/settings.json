@@ -2,8 +2,8 @@
   "title": "설정",
   "backToChat": "채팅으로 돌아가기",
   "tabs": {
-    "basic": "기본 설정",
-    "models": "모델 관리",
+    "basic": "기본",
+    "models": "모델",
     "usage": "사용량",
     "memory": "메모리",
     "skills": "스킬",
@@ -12,10 +12,93 @@
     "hooks": "훅",
     "browser": "브라우저",
     "browserDown": "브라우저(채널 사용 불가)",
-    "other": "기타 설정",
+    "other": "기타",
     "processes": "프로세스",
     "computer": "컴퓨터 제어",
-    "kb": "지식 베이스"
+    "kb": "지식 베이스",
+    "plugins": "플러그인"
+  },
+  "plugins": {
+    "refresh": "새로고침",
+    "searchPlaceholder": "플러그인 검색",
+    "tabInstalled": "설치된 플러그인",
+    "tabMarket": "마켓플레이스",
+    "segmentPublic": "공개",
+    "segmentCommunity": "커뮤니티",
+    "segmentPersonal": "개인",
+    "claudeCodePlugins": "Claude Code 플러그인",
+    "categoryDeveloperTools": "개발자 도구",
+    "categoryProductivity": "생산성",
+    "categoryUtilities": "유틸리티",
+    "categoryFinance": "금융",
+    "categoryLegal": "법률",
+    "categoryTemplate": "템플릿",
+    "categoryOther": "기타",
+    "installedTitle": "설치됨",
+    "marketTitle": "플러그인 마켓",
+    "restorableTitle": "복원 가능한 기본 플러그인",
+    "builtin": "내장",
+    "emptyInstalled": "설치된 플러그인이 없습니다",
+    "emptyMarket": "일치하는 플러그인이 없습니다",
+    "loading": "플러그인을 불러오는 중…",
+    "error": "불러오기 실패: {{error}}",
+    "unsupported": "현재 CLI는 플러그인 마켓을 지원하지 않습니다",
+    "unsupportedHint": "ZCode CLI를 업그레이드한 후 다시 시도하세요",
+    "retry": "다시 시도",
+    "install": "설치",
+    "installing": "설치 중…",
+    "installed": "설치됨",
+    "enabled": "활성화됨",
+    "disabled": "비활성화됨",
+    "enable": "활성화",
+    "disable": "비활성화",
+    "uninstall": "제거",
+    "moreActions": "더 보기",
+    "update": "업데이트",
+    "restore": "복원",
+    "desktopOnly": "데스크톱 전용",
+    "desktopOnlyHint": "이 플러그인은 ZCode 데스크톱 렌더러가 필요하며 JetBrains 플러그인에서는 사용할 수 없습니다",
+    "version": "v{{version}}",
+    "scopeUser": "사용자",
+    "scopeWorkspace": "워크스페이스",
+    "confirmUninstallTitle": "플러그인 제거",
+    "confirmUninstallBody": "「{{name}}」을(를) 제거할까요? 스킬, 명령, MCP, 훅도 함께 제거됩니다.",
+    "opFailed": "작업 실패: {{error}}",
+    "cancelOperation": "취소",
+    "cancelling": "취소 중…",
+    "cancelUnavailable": "작업이 이미 완료되었거나 취소할 수 없습니다",
+    "newSessionHint": "설치 또는 전환 후 새 세션에서 적용됩니다",
+    "diagnostics": "진단",
+    "showAll": "전체 표시({{count}})",
+    "showLess": "접기",
+    "detailBack": "뒤로",
+    "detailLoading": "플러그인 구성 요소를 불러오는 중…",
+    "detailFailed": "플러그인 상세 정보를 불러오지 못했습니다",
+    "paidPlan": "코딩 플랜",
+    "sectionMcp": "MCP 서버",
+    "sectionSkills": "스킬",
+    "sectionCommands": "명령",
+    "sectionAgents": "하위 에이전트",
+    "sectionHooks": "Hooks",
+    "infoTitle": "정보",
+    "infoDeveloper": "개발자",
+    "infoCategory": "카테고리",
+    "infoVersion": "버전",
+    "advancedTitle": "고급 정보",
+    "advancedId": "플러그인 ID",
+    "advancedMarketplace": "마켓",
+    "advancedSource": "소스",
+    "advancedScope": "설치 범위",
+    "advancedInstallPath": "설치 경로",
+    "advancedInstalledAt": "설치 시간",
+    "advancedUpdateStatus": "업데이트 상태",
+    "advancedLatestVersion": "최신 버전",
+    "advancedPublisher": "게시자 유형",
+    "advancedPublisherOfficial": "공식",
+    "advancedPublisherCommunity": "커뮤니티",
+    "advancedRegions": "적용 지역",
+    "advancedComponents": "구성 요소 유형",
+    "advancedHomepage": "홈페이지"
   },
   "processesView": {
     "desc": "상주 app-server는 프로젝트 창마다 하나씩 있으며 탭 간 공유됩니다. 프로세스를 종료하면 실행 중인 턴이 중단되지만, 다음 사용 시 자동으로 다시 시작됩니다.",
@@ -161,16 +244,8 @@
       "placeholder": "비워 두면 표준 설치 위치 자동 감지",
       "hint": "zcode.cjs 파일 경로(비표준 위치 설치 시 입력). 저장 시 파일 존재를 검증합니다. 비우고 저장하면 자동 감지로 복귀",
       "found": "찾음",
-      "generation": {
-        "v1": {
-          "label": "내장 채널 체계",
-          "hint": "채널 체계 v1: 모델 채널은 클라이언트 로그인(config.json)에서 가져오며, 플러그인에서 API Key를 관리할 수 있습니다"
-        },
-        "v2": {
-          "label": "공급자 레지스트리 체계",
-          "hint": "채널 체계 v2: 모델 채널은 공급자 레지스트리로 통합 관리됩니다. 사용자 지정 공급자(provider_config.json)는 플러그인에서 추가/수정할 수 있고, 공식 계정 채널(OAuth 로그인)은 플러그인이 해석하여 활성화합니다"
-        }
-      }
+      "clientVersionBadge": "클라이언트 {{version}}",
+      "clientVersionHint": "ZCode 클라이언트 버전(클라이언트 설치 디렉터리에서 읽음). 클라이언트 외부의 zcode.cjs를 지정하면 표시되지 않습니다"
     },
     "cdp": {
       "label": "CDP 포트 파일",
@@ -212,6 +287,21 @@
       "hint": "계획 승인 등은 5분 제한 유지. 클라이언트의 같은 설정과 독립적",
       "onHint": "클릭하여 자동 계속 끄기",
       "offHint": "클릭하여 자동 계속 켜기"
+    },
+    "autoCompactTitle": "컨텍스트 압축",
+    "autoCompact": {
+      "title": "임계값 도달 시 자동 압축",
+      "desc": "턴 종료 시 컨텍스트 사용률이 임계값에 도달하면 먼저 압축 후 계속 진행",
+      "hint": "기본 자동 압축은 컨텍스트 윈도우 상한 근처에서만 동작합니다. 여기서는 설정한 임계값에서 미리 압축합니다",
+      "enabledHint": "압축 중에는 세션을 사용할 수 없습니다. 턴 종료 시에만 동작하며, 압축 후에도 임계값을 넘으면 반복하지 않습니다",
+      "onHint": "클릭하여 자동 압축 끄기",
+      "offHint": "클릭하여 자동 압축 켜기",
+      "thresholdLabel": "임계값 (윈도우 대비 %)"
+    },
+    "sendTimeoutTitle": "전송 확인",
+    "sendTimeout": {
+      "label": "전송 확인 시간 초과(초)",
+      "hint": "전송 후 서버가 수락할 때까지 기다리는 시간입니다. 시간 초과는 실패가 아닙니다: 메시지가 아직 서버 측에서 대기 중일 수 있으며, 플러그인은 전달 여부를 계속 확인하고 자동 재전송하지 않습니다. 큰 세션/느린 머신에서는 늘리세요."
     },
     "enhanceTitle": "프롬프트 개선",
     "enhanceEnabled": {
@@ -268,6 +358,13 @@
       "saved": "저장됨",
       "placeholder": "예: feat#/fix# 유형 마커 사용 (scope 괄호 없음); 본문은 무엇을·왜를 먼저 요약",
       "hint": "내장 사양보다 우선 적용되며, 최근 커밋 제목을 스타일 참조로 자동 반영합니다. 비워두면 기본 스타일"
+    },
+    "turnTokensTitle": "턴별 토큰 표시",
+    "turnTokens": {
+      "title": "턴별 토큰 표시",
+      "desc": "각 어시스턴트 응답 아래에 이번 턴의 입력/출력 토큰 표시",
+      "onHint": "클릭하여 턴별 토큰 표시 켜기",
+      "offHint": "클릭하여 턴별 토큰 표시 끄기"
     }
   }
 }

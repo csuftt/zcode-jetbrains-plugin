@@ -39,6 +39,8 @@
     "imageZoomReset": "拡大をリセット",
     "working": "処理中",
     "worked": "処理済み",
+    "tokensInOut": "{{input}} in · {{output}} out",
+    "tokensTitle": "入力 {{input}} · 出力 {{output}} · キャッシュ読取 {{cache}} · 思考 {{reasoning}}",
     "processLabel": "実行プロセス",
     "processThoughts": "思考 ×{{count}}",
     "processTools": "ツール ×{{count}}",
@@ -131,7 +133,11 @@
     "compressing": "コンテキストを圧縮中…（AI がこれまでの会話を要約しています）",
     "title": "コンテキストを圧縮しました",
     "messagesSummarized": "{{count}} 件のメッセージを要約",
-    "viewSummary": "圧縮サマリーを表示"
+    "viewSummary": "圧縮サマリーを表示",
+    "autoStarted": "コンテキスト使用率が {{percent}}% に達し、自動圧縮のしきい値に到達したため圧縮中…",
+    "autoFailed": "自動圧縮に失敗しました：{{reason}}",
+    "autoNotStarted": "自動圧縮を開始できませんでした。会話は再開できます",
+    "autoStillAbove": "圧縮後もコンテキスト使用率が {{percent}}% で自動圧縮のしきい値以上です。この会話では自動圧縮を一旦停止します。しきい値を引き上げてください"
   },
   "timeline": {
     "modelChanged": "モデルを切り替えました",

@@ -46,19 +46,6 @@
     }
   }
 
-  /* 判代标识徽章（v2 渠道体系）：架构信息用 accent 中性色调，非健康状态 */
-  &__gen-badge {
-    display: inline-flex;
-    align-items: center;
-    padding: 1px 8px;
-    border-radius: 10px;
-    font-size: var(--fs-hint);
-    font-weight: 500;
-    flex-shrink: 0;
-    background: color-mix(in srgb, var(--accent-primary) 16%, transparent);
-    color: var(--accent-primary);
-  }
-
   &__search {
     flex: 1;
     min-width: 140px;
@@ -1065,6 +1052,171 @@
       color: var(--accent-primary, #007fd4);
       border-color: var(--accent-primary, #007fd4);
     }
+  }
+
+  &__models-actions {
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+  }
+
+  &__fetch-row {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    border: 1px solid var(--border-primary);
+    border-radius: 6px;
+    padding: 3px 10px;
+    font-size: var(--fs-hint);
+    color: var(--text-secondary);
+    background: transparent;
+    cursor: pointer;
+
+    &:hover:not(:disabled) {
+      color: var(--accent-primary, #007fd4);
+      border-color: var(--accent-primary, #007fd4);
+    }
+
+    &:disabled {
+      opacity: 0.6;
+      cursor: default;
+    }
+  }
+
+  /* 拉取结果选择面板（折叠在模型列表下方，避免再套一层 modal）*/
+  &__fetch-picker {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    border: 1px solid var(--border-primary);
+    border-radius: 8px;
+    padding: 10px;
+    background: var(--bg-secondary);
+  }
+
+  &__fetch-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+  }
+
+  &__fetch-toolbar {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+
+    input {
+      flex: 1;
+      min-width: 0;
+    }
+  }
+
+  &__fetch-link {
+    border: none;
+    background: transparent;
+    color: var(--accent-primary, #007fd4);
+    font-size: var(--fs-hint);
+    cursor: pointer;
+    padding: 2px 4px;
+    white-space: nowrap;
+
+    &:hover {
+      text-decoration: underline;
+    }
+  }
+
+  &__fetch-list {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    max-height: 180px;
+    overflow-y: auto;
+    border: 1px solid var(--border-secondary);
+    border-radius: 6px;
+    padding: 4px;
+
+    &::-webkit-scrollbar {
+      width: 6px;
+    }
+    &::-webkit-scrollbar-thumb {
+      background: var(--scrollbar-thumb);
+      border-radius: 3px;
+    }
+  }
+
+  &__fetch-item {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    padding: 3px 4px;
+    border-radius: 4px;
+    font-size: var(--fs-hint);
+    color: var(--text-primary);
+    cursor: pointer;
+
+    &:hover {
+      background: var(--bg-tertiary);
+    }
+
+    &.is-added {
+      color: var(--text-muted);
+      cursor: default;
+    }
+  }
+
+  &__fetch-id {
+    flex: 1;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    font-family: var(--font-mono, Consolas, monospace);
+  }
+
+  &__fetch-badge {
+    flex-shrink: 0;
+    font-size: var(--fs-hint);
+    color: var(--text-muted);
+    border: 1px solid var(--border-secondary);
+    border-radius: 4px;
+    padding: 0 4px;
+  }
+
+  &__fetch-actions {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+  }
+
+  &__fetch-count {
+    font-size: var(--fs-hint);
+    color: var(--text-muted);
+  }
+
+  &__fetch-add {
+    border: none;
+    border-radius: 6px;
+    padding: 4px 12px;
+    font-size: var(--fs-hint);
+    color: #fff;
+    background: var(--accent-primary, #007fd4);
+    cursor: pointer;
+
+    &:disabled {
+      opacity: 0.5;
+      cursor: default;
+    }
+  }
+
+  &__fetch-error {
+    font-size: var(--fs-hint);
+    color: var(--status-error);
+  }
+
+  &__fetch-empty {
+    font-size: var(--fs-hint);
+    color: var(--text-muted);
   }
 
   &__models {

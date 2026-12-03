@@ -32,6 +32,10 @@ Using CLI-based AI tools inside an IDE is awkward for everyone, no matter whose 
 
 This project has exactly one goal: **use ZCode's core capabilities where you write code**. Open the tool window, run one task per tab, watch streaming conversations render in real time, and see what subagents are doing, how the task list is progressing, and which files were changed — at a glance.
 
+**Watch the full workflow** (chat → multi-workspace → settings → Worktree → knowledge base, ~42s, 3–4× speed)
+
+![Full workflow overview: chat, multi-workspace, settings, Worktree, knowledge base](docs/screenshots/demo-overview.gif)
+
 ## Features
 
 **Chat** — streaming output (thinking / content / tool calls rendered live), Markdown / Mermaid / code highlighting, thinking-time stats, message queuing (Enter while generating queues the message; queued cards can be sent or removed instantly, or steered into the running turn — the AI receives the instruction mid-turn and adjusts course without interruption, steered messages carry a ⚡ badge, and queued messages can be reordered up/down), edit-and-resend for the latest user message (auto rewinds that turn and regenerates), one-click resend of AI replies (with a clear reason when not allowed), per-session input drafts that survive session switches and IDE restarts, in-session scheduled sends (preset time + prompt fired automatically, with target model / new-session options and a cross-session task list; the AI can create scheduled tasks too), Ctrl+F in-session search (case / whole-word / regex), message anchor navigation (user-message dots + hover preview)
@@ -49,6 +53,8 @@ This project has exactly one goal: **use ZCode's core capabilities where you wri
 **Runtime control** — model dropdown (builtin channels follow the active channel in the ZCode client; manual refresh inside the dropdown; a Z.ai subscription account channel connects via OAuth with no API key, and the quota page shows the plan usage), permission mode (build / edit / plan / yolo) and thinking level (per model), adjustable; preselectable in the standby state (before a session exists), applied when the session is created; context-capacity ring (usage breakdown + cache hits, double-click to compact the context), 5-hour / weekly quota queries, and a quota banner that warns when the 5-hour pool runs low and shows the reset time
 
 **Settings center** — ten tabs: General (Appearance: theme / font / language / custom colors; Environment: manual paths or auto-detection; Behavior: input-history completion and more), Models (builtin channels follow the ZCode client config — only the active one is shown, annotated with how it was resolved: client-selected or fallback; a Z.ai account channel connects via OAuth; builtin channels support a custom API Key — team-plan users can fill in a team project key from the BigModel open platform to bill the team quota, with the card showing the key actually used for billing (masked by default, revealable) and its source, plus a billing reminder when unset; third-party providers can be toggled, with preset cards for common providers where you only fill in the key; paths follow data-directory migration; add/remove guides you to ZCode config with one-click open), Usage (App usage: local session stats covering third-party models, 7-day / 30-day / all ranges; GLM plan usage: quota cards + model/tool usage curves and detail tables, with the queried credential source and key (masked) labeled), Memory (AGENTS.md instruction memory + auto memory, creatable when missing, full-text search), Skills (global / project / plugin three-source scan, inline enable/disable), Subagents (custom agent definitions), MCP (server list / tool list / connection logs), Browser (embedded browser controls and site-data cleanup), Processes (resident / child / suspected-orphan groups with precise kill), Other (input-history completion toggle and history management)
+
+**Knowledge base** — a "Knowledge Base" tool window collects project documents into a local library (right-click in the project view / editor / changes view, drag-and-drop, or a picker; Markdown / text / Word / PDF / Excel / HTML and more), organized with multi-level folders and tags, searched by title / tag / content with highlighted hits; entries can be sent to the chat input (with a source footer) or revealed in the file manager. Each entry keeps a content snapshot, so it stays viewable and searchable after the source file is moved or deleted; the library directory is a git repository — point it at a remote and sync across machines with one click. The AI gets a zcgui-knowledge skill and 8 MCP tools (search / browse / read / collect / move / retag / organize) when enabled, rendered as tool cards in chat
 
 **Multi-workspace** — manage multiple projects from one tool window: mount another project's directory into a session tab of the current IDE (same mechanism as the official Attach; the plugin auto-creates a hosting module, idempotent and re-entrant), cross-directory sessions appear in one history list grouped by directory chips (draggable persistent ordering, per-directory color blocks at a glance, title badges follow the directory colors); right-click in the editor / project view to send a file or selected code straight to another workspace tab's input box (multiple targets collapse into a submenu; a missing target tab is created automatically); the mobile client supports multi-workspace too, so mounted projects and sessions can be operated remotely
 
@@ -130,6 +136,14 @@ Flip the Worktree toggle on the standby page to start a copy session (detached c
 | **Right-click a copy node: new session / open existing session / send to input box / new window / file manager / delete / cleanup** |
 | :---: |
 | ![Worktree node context menu](docs/screenshots/worktree-context-menu.png) |
+
+**Knowledge base (document collection · folders & tags · AI retrieval)**
+
+The "ZC GUI Knowledge Base" tool window: multi-level folders and tags, search by title / tag / content, and entries can be sent to the chat input; the AI can also search, collect and organize them through the kb_* MCP tools.
+
+| Knowledge base panel: folder tree / tags / full-text search | AI operating the knowledge base: search → read → collect → update metadata, with tool cards showing queries, hits and receipts |
+| :---: | :---: |
+| ![Knowledge base: folder tree, tags and full-text search; entries can be sent to chat](docs/screenshots/knowledge-base.png) | ![AI operating the knowledge base through MCP tools: search / read / collect / update metadata](docs/screenshots/knowledge-base-mcp.png) |
 
 **Input enhancements & multi-tasking**
 

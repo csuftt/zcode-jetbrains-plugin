@@ -15,6 +15,7 @@ import { cleanup, render, screen, fireEvent } from '@testing-library/react'
 import '@/i18n/config'
 
 import { ProviderEditorDialog } from '@/components/ProviderEditorDialog'
+import { useStore } from '@/store/useStore'
 import type { ProviderSaveDraft } from '@/types/messages'
 
 const onConfirm = vi.fn()
@@ -67,6 +68,7 @@ function clickSave() {
 beforeEach(() => {
   onConfirm.mockClear()
   onCancel.mockClear()
+  useStore.setState({ providerModelsFetching: false, providerModelsFetchResult: null })
 })
 afterEach(cleanup)
 
@@ -209,5 +211,54 @@ describe('模型行编辑', () => {
     // 剩一个空 panel：基础 2 + panel 宽 3
     expect(inputs).toHaveLength(5)
     expect(inputs[2].value).toBe('')
+  })
+})
+
+describe('模型自动拉取', () => {
+  it('结果到达后显示选择面板：已添加禁用，新模型默认勾选', () => {
+    useStore.setState({ providerModelsFetchResult: { ok: true, models: ['deepseek-chat', 'new-model'] } })
+    setup('edit')
+    expect(screen.getByText('选择要添加的模型')).toBeTruthy()
+    const added = screen.getByText('deepseek-chat').closest('label')!.querySelector('input') as HTMLInputElement
+    const fresh = screen.getByText('new-model').closest('label')!.querySelector('input') as HTMLInputElement
+    expect(added.disabled).toBe(true)
+    expect(added.checked).toBe(false)
+    expect(fresh.disabled).toBe(false)
+    expect(fresh.checked).toBe(true)
+  })
+
+  it('无能力字段时与手动新增同款默认：上下文 1,000,000、输出留空', () => {
+    useStore.setState({ providerModelsFetchResult: { ok: true, models: ['deepseek-chat', 'new-model'] } })
+    setup('edit')
+    fireEvent.click(screen.getByRole('button', { name: /添加选中/ }))
+    expect(screen.getByDisplayValue('new-model')).toBeTruthy()
+    // 原行仍是 128,000 / 8,192；新行上下文默认 1M、最大输出留空（跟随模型默认）
+    const ctx = screen.getByDisplayValue('1,000,000') as HTMLInputElement
+    const inputs = screen.getAllByRole('textbox') as HTMLInputElement[]
+    expect(inputs[inputs.indexOf(ctx) + 1].value).toBe('')
+    expect(screen.getByDisplayValue('8,192')).toBeTruthy()
+  })
+
+  it('接口给出上下文/最大输出时按真实值预填（千帆 1M 上下文）', () => {
+    useStore.setState({
+      providerModelsFetchResult: {
+        ok: true,
+        models: ['deepseek-chat', 'glm-5.3-flash'],
+        meta: { 'glm-5.3-flash': { context: 1_000_000, output: 131_072 } },
+      },
+    })
+    setup('edit')
+    fireEvent.click(screen.getByRole('button', { name: /添加选中/ }))
+    expect(screen.getByDisplayValue('glm-5.3-flash')).toBeTruthy()
+    expect(screen.getByDisplayValue('1,000,000')).toBeTruthy()
+    expect(screen.getByDisplayValue('131,072')).toBeTruthy()
+  })
+
+  it('接口错误在面板内提示，不阻塞手填', () => {
+    useStore.setState({ providerModelsFetchResult: { ok: false, models: [], errorKind: 'auth', errorStatus: 401 } })
+    setup('edit')
+    expect(screen.getByText(/拉取失败：API Key 无效或无权限（HTTP 401）/)).toBeTruthy()
+    // 原模型行仍在，可继续手填保存
+    expect(screen.getByDisplayValue('deepseek-chat')).toBeTruthy()
   })
 })

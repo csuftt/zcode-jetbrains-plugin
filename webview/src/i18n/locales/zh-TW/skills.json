@@ -5,6 +5,8 @@
     "project": "專案",
     "plugin": "外掛"
   },
+  "installedSection": "已安裝",
+  "noUserSkills": "還沒有手動安裝的技能",
   "card": {
     "disableHint": "點選停用（寫入 config skill 節點）",
     "enableHint": "點選啟用",
@@ -14,6 +16,7 @@
     "whenLabel": "觸發時機",
     "sourceLabel": "來源",
     "pluginSuffix": "外掛 {{name}}",
+    "pathLabel": "路徑",
     "openInEditor": "在編輯器中開啟",
     "openTitle": "在 IDEA 編輯器中開啟 SKILL.md（檢視或編輯）"
   },

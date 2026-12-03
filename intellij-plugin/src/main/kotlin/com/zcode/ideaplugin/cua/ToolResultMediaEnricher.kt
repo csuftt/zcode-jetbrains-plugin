@@ -180,6 +180,12 @@ object ToolResultMediaEnricher {
 
     private fun loadMediaItem(rawPath: String, roots: List<File>): JsonObject? {
         val file = resolvePath(rawPath) ?: return null
+        // 先做纯字面白名单判定（不触盘）：工具输出里的 URL/UNC 形态（//host/share/*.png
+        // 在 Windows 上是 UNC 路径）若先走 isFile/length 会触发 SMB 解析，单次阻塞 5~20s
+        // （2026-12-02 实测 isFile 17.1s + length 5.4s）。本函数运行在协议 reader 线程上，
+        // 阻塞即读不动 app-server stdout → Windows 同步管道写把 app-server 事件循环堵死
+        // → stdin 写阻塞判死 → kill 重建（表现为「后台进程异常中断」）。见下方单测覆盖。
+        if (!isLexicallyUnderRoots(file, roots)) return null
         if (!file.isFile || file.length() !in 1..MAX_READ_BYTES) return null
         if (!isUnderRoots(file, roots)) return null
         val mime = MIME_BY_EXT[file.extension.lowercase()] ?: return null
@@ -216,6 +222,28 @@ object ToolResultMediaEnricher {
             File(expanded)
         } catch (e: Exception) {
             null
+        }
+    }
+
+    /**
+     * 纯字面（不触盘）白名单判定：绝对化 + normalize 后看是否落在 roots 之下。
+     * `Path.toAbsolutePath()/normalize()` 只做字符串运算，不会解析 UNC/SMB；用于在
+     * 任何文件系统访问前过滤掉 URL 形与越界路径。`Path.startsWith` 按路径元素比较，
+     * 天然避开「root 是 artifacts、候选在 artifacts2」这类前缀误判。
+     */
+    internal fun isLexicallyUnderRoots(file: File, roots: List<File>): Boolean {
+        val p = try {
+            file.toPath().toAbsolutePath().normalize()
+        } catch (e: Exception) {
+            return false
+        }
+        return roots.any { root ->
+            val rp = try {
+                root.toPath().toAbsolutePath().normalize()
+            } catch (e: Exception) {
+                return@any false
+            }
+            p.startsWith(rp)
         }
     }
 

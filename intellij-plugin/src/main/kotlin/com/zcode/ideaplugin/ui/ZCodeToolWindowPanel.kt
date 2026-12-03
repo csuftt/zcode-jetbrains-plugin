@@ -49,6 +49,7 @@ import com.zcode.ideaplugin.protocol.ProxyConfigStore
 import com.zcode.ideaplugin.protocol.ZCodeProtocolClient
 import com.zcode.ideaplugin.protocol.ZCodeProtocolException
 import com.zcode.ideaplugin.protocol.SessionStat
+import com.zcode.ideaplugin.protocol.UsageByWorkspaceStore
 import com.zcode.ideaplugin.viz.VizScreenCapture
 import com.zcode.ideaplugin.viz.VisualizeFileRegistry
 import com.zcode.ideaplugin.protocol.model.AttachmentInput
@@ -341,6 +342,11 @@ class ZCodeToolWindowPanel(
         @Volatile private var cachedStatsAt = 0L
         private val statsComputing = java.util.concurrent.atomic.AtomicBoolean(false)
 
+        // 上下文阈值自动压缩：v4 compact 命令超时/传输异常的尝试次数与间隔——回合结束处
+        // 服务端有锁清算窗口，短重试跨过去（对齐延迟切换模型）；带原因码的拒绝不重试
+        private const val COMPACT_CONTEXT_MAX_ATTEMPTS = 3
+        private const val COMPACT_CONTEXT_RETRY_INTERVAL_MS = 1500L
+
         /**
          * worktree 起点 reflog 缓存（缺陷HU）：`creationBaseSha` 是一次 git 进程，列表每次
          * 切目录都会为每个副本调用。桶名随机不复用、reflog 创建后不变，进程级缓存无
@@ -371,13 +377,18 @@ class ZCodeToolWindowPanel(
         internal data class SettingsFallback(val retryBusy: Boolean, val coldBoot: Boolean)
 
         /**
-         * getSettings 冷会话自愈失败后的收尾决策（纯函数放 companion 供单测，
+         * getSettings/messages 冷会话自愈失败后的收尾决策（纯函数放 companion 供单测，
          * 2026-11-13 PyCharm 冷启动窗口案例：重启后服务端载入 775 条重会话约 100s，
-         * resume/read 接连超时，最终把外层 -32004 原样抛前端被误套「槽位满重启 IDE」）。
+         * resume/read 接连超时，最终把外层 -32004 原样抛前端被误套「槽位满重启 IDE」；
+         * issue#57：冷恢复耗时超过 resume 15s 超时（reporter 的 6951 条会话实测 19s），
+         * 自愈链里 resume 先超时（被 resumeSessionDeduped 吞掉不阻断），dedup 等待约
+         * 12s 后的重读撞还在载入中的会话再抛 -32004——此前该形态不排任何重试，
+         * 服务端 ready 后插件也不再补读，横幅挂着直到用户手动切走切回）。
          *
-         * @param retryBusy e2 是真超时（请求超时: session/read）——会话在服务端忙窗口
-         *   排队（冷启动载入中/回合恢复），应调度 settings busy-retry 待就绪补推，
-         *   而非只落一条 error 让用户干等（此前 e2 超时只 log 不重试，自愈链断头）
+         * @param retryBusy e2 是真超时（请求超时: session/read，忙窗口排队）或
+         *   -32004 形态且水位未满（载入未完成而非永久错误）——应调度重试待就绪补推，
+         *   而非只落一条 error 让用户干等；水位已满的 -32004 是真槽满（LRU 会把
+         *   刚 resume 的会话踢掉，缺陷BA），重试无意义不排
          * @param coldBoot 驻留账本水位未达上限——服务端不可能因占满拒绝会话，
          *   外层 -32004 必为冷启动/冷会话载入问题，下发 reason=coldBoot 让前端走
          *   「冷启动载入中」文案而非「槽位满重启 IDE」（刚重启完的用户重启无效）
@@ -386,11 +397,17 @@ class ZCodeToolWindowPanel(
             e2: Exception,
             activeCount: Int,
             highWater: Int = 16,
-        ): SettingsFallback = SettingsFallback(
-            retryBusy = e2 is com.zcode.ideaplugin.protocol.ZCodeProtocolException &&
-                e2.message?.startsWith("请求超时") == true,
-            coldBoot = activeCount < highWater,
-        )
+        ): SettingsFallback {
+            val coldBoot = activeCount < highWater
+            val busyQueued = e2 is com.zcode.ideaplugin.protocol.ZCodeProtocolException &&
+                e2.message?.startsWith("请求超时") == true
+            val sessionUnavailable =
+                com.zcode.ideaplugin.protocol.ZCodeProtocolException.isSessionUnavailableText(e2.message)
+            return SettingsFallback(
+                retryBusy = busyQueued || (coldBoot && sessionUnavailable),
+                coldBoot = coldBoot,
+            )
+        }
 
         /** 浏览器缩放基准（Chromium zoom level 1.0 = 原生 120%）：webview 观感按此档
          *  调校，原生 100% 在 HiDPI 下过小（真机 2026-10-08 反馈「120% 才正常，
@@ -1378,6 +1395,7 @@ if (!window.__ZCODE_LOG_HOOK__) {
                         "unsubscribeChild" -> handleUnsubscribeChild(msg)
                         "stop" -> handleStop(msg)
                         "steerMessage" -> handleSteerMessage(msg)
+                        "compactContext" -> handleCompactContext(msg)
                         "cancelSteer" -> handleCancelSteer(msg)
                         "promoteQueuedInput" -> handlePromoteQueuedInput(msg)
                         "listFiles" -> handleListFiles(msg)
@@ -1419,7 +1437,17 @@ if (!window.__ZCODE_LOG_HOOK__) {
                         "mcpAddServer" -> handleMcpAddServer(msg)
                         "mcpTrustServer" -> handleMcpTrustServer(msg)
                         "mcpDeleteServer" -> handleMcpDeleteServer(msg)
+                        "mcpSetServerEnabled" -> handleMcpSetServerEnabled(msg)
                         "getMcpLogs" -> handleGetMcpLogs(msg)
+                        "pluginsOverview" -> pluginMarket.overview(msg)
+                        "pluginMeta" -> pluginMarket.meta(msg)
+                        "pluginsDescribe" -> pluginMarket.describe(msg)
+                        "pluginsInstall" -> pluginMarket.install(msg)
+                        "pluginsSetEnabled" -> pluginMarket.setEnabled(msg)
+                        "pluginsUninstall" -> pluginMarket.uninstall(msg)
+                        "pluginsUpdate" -> pluginMarket.update(msg)
+                        "pluginsRestoreBuiltin" -> pluginMarket.restoreBuiltin(msg)
+                        "pluginsCancelOperation" -> pluginMarket.cancelOperation(msg)
                         "getModelTrajectory" -> handleGetModelTrajectory(msg)
                         "vizOpen" -> handleVizOpen(msg)
                         "askUserResponse" -> handleAskUserResponse(msg)
@@ -1458,6 +1486,7 @@ if (!window.__ZCODE_LOG_HOOK__) {
                         "modelSetProviderKey" -> handleModelSetProviderKey(msg)
                         "modelRemigrateBuiltins" -> handleModelRemigrateBuiltins()
                         "modelTestConnectivity" -> handleModelTestConnectivity(msg)
+                        "modelFetchModels" -> handleModelFetchModels(msg)
                         "setModel" -> handleSetModel(msg)
                         "cancelModelSwitch" -> handleCancelModelSwitch(msg)
                         "getSettings" -> handleGetSettings(msg)
@@ -1472,9 +1501,11 @@ if (!window.__ZCODE_LOG_HOOK__) {
                         "reorderLinkedWorkspaces" -> handleReorderLinkedWorkspaces(msg)
                         "getUsage" -> handleGetUsage(msg)
                         "getSessionDebug" -> handleGetSessionDebug(msg)
+                        "getSessionUsage" -> handleGetSessionUsage(msg)
                         "getQuota" -> handleGetQuota(msg)
                         "getQuotaHistory" -> handleGetQuotaHistory(msg)
                         "getAppUsage" -> handleGetAppUsage(msg)
+                        "getUsageByWorkspace" -> handleGetUsageByWorkspace(msg)
                         "getModelUsage" -> handleGetModelUsage(msg)
                         "getToolUsage" -> handleGetToolUsage(msg)
                         "openFile" -> handleOpenFile(msg)
@@ -5889,6 +5920,54 @@ if (!window.__ZCODE_LOG_HOOK__) {
     }
 
     /**
+     * op=modelFetchModels — 从自定义渠道接口拉取可用模型 ID（编辑弹窗「拉取模型」）。
+     *
+     * 纯读操作，不落盘；baseURL/kind/apiKey 由弹窗当前输入框传入（未保存也能拉）。
+     * 支持 OpenAI 兼容 `/models` 与 Anthropic `/v1/models`；失败返回可读文案，
+     * 前端回退手填，不阻塞渠道保存。apiKey 只进 HTTP 头，不回显/不进日志。
+     */
+    private fun handleModelFetchModels(msg: JsonObject): JsonObject {
+        val baseURL = msg["baseURL"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
+        val kind = msg["kind"]?.jsonPrimitive?.contentOrNull?.takeIf { it == "anthropic" } ?: "openai-compatible"
+        val apiKey = msg["apiKey"]?.jsonPrimitive?.contentOrNull.orEmpty()
+        // 拉取由插件 Java 进程直发（不经 app-server，spawn 注入的代理环境变量对它无效），
+        // 须显式挂共享 setting.json 的代理——与 relay WS / 额度 monitor 同一套配置。
+        // 漏挂时代理环境里拉取恒失败（用户真机 2026-12：报「网络请求失败：unknown」）。
+        val proxyConfig = ProxyConfigStore.read()
+        val clientBuilder = java.net.http.HttpClient.newBuilder()
+            .connectTimeout(java.time.Duration.ofSeconds(10))
+        proxyConfig.toJavaProxySelector()?.let { clientBuilder.proxy(it) }
+        val result = com.zcode.ideaplugin.protocol.ProviderModelFetcher.fetch(
+            baseURL, kind, apiKey, httpClient = clientBuilder.build()
+        )
+        log.info(
+            "modelFetchModels: base=${LogRedactor.redact(baseURL)} proxy=${proxyConfig.logSummary} " +
+                "models=${result.models.size} failure=${result.failure?.kind?.wire ?: "none"} " +
+                "detail=${LogRedactor.redact(result.failure?.detail ?: "")}"
+        )
+        return buildJsonObject {
+            put("op", "providerModelsFetched")
+            put("ok", result.failure == null)
+            put("models", JsonArray(result.models.map { JsonPrimitive(it) }))
+            // 接口给出的上下文/最大输出：前端新增模型行时预填（未知字段不下发）
+            put("modelMeta", buildJsonObject {
+                result.modelMeta.forEach { (id, entry) ->
+                    put(id, buildJsonObject {
+                        entry.contextTokens?.let { put("context", it) }
+                        entry.maxOutputTokens?.let { put("output", it) }
+                    })
+                }
+            })
+            // 结构化失败原因：文案由 webview 按语言渲染（协议层不写用户文案）
+            result.failure?.let { f ->
+                put("errorKind", f.kind.wire)
+                f.status?.let { put("errorStatus", it) }
+                f.detail?.takeIf { it.isNotBlank() }?.let { put("errorDetail", LogRedactor.redact(it)) }
+            }
+        }
+    }
+
+    /**
      * op=modelAddProvider — 添加自定义模型渠道，写 config.json provider 注册表
      * （与 Zcode 客户端共用注册表，客户端可见可编辑）。providerId 生成 UUID（客户端
      * 同款形态：source=custom，与内置 builtin: 前缀天然隔离）。apiKey 必填（config
@@ -6263,10 +6342,11 @@ if (!window.__ZCODE_LOG_HOOK__) {
         }
     }
 
-    /** 用量查询的局部错误响应（带 op，不污染全局 error）*/
-    private fun usageErrorResponse(op: String, msg: String): JsonObject = buildJsonObject {
+    /** 用量查询的局部错误响应（带 op，不污染全局 error；reason=机器可读原因供前端多语言渲染）*/
+    private fun usageErrorResponse(op: String, msg: String, reason: String? = null): JsonObject = buildJsonObject {
         put("op", op)
         put("error", msg)
+        if (reason != null) put("reason", reason)
     }
 
     /**
@@ -6407,6 +6487,62 @@ if (!window.__ZCODE_LOG_HOOK__) {
             }
         } catch (e: Exception) {
             usageErrorResponse("appUsage", "应用用量查询异常: ${e.message}")
+        }
+    }
+
+    /**
+     * op=getUsageByWorkspace — 按工作区聚合用量（只读本地用量库；官方 usage/stats 没有工作区
+     * 维度）。口径同应用用量页：时间窗内全部请求、不过滤状态，各工作区之和等于总量。
+     * range 同 getAppUsage 的 7d/30d/all，非法值回落 7d。库不存在返回空数据；结构不符等
+     * 失败回局部错误，前端只在区块内提示。
+     * 应答形状必须与前端 types/messages.ts 的 UsageByWorkspaceData 一致：数据包在 data 里
+     * （2026-11-25 真机反馈：平铺顶层时前端静默清空，区块无正文；appUsage 同为 {op,data}）。
+     */
+    private fun handleGetUsageByWorkspace(msg: JsonObject): JsonObject {
+        val range = msg["range"]?.jsonPrimitive?.contentOrNull?.takeIf { it in setOf("7d", "30d", "all") } ?: "7d"
+        val days = when (range) {
+            "30d" -> 30
+            "all" -> 0
+            else -> 7
+        }
+        return try {
+            val snap = project.zCodeService().getClient().usageByWorkspace.query(days)
+            buildJsonObject {
+                put("op", "usageByWorkspace")
+                put(
+                    "data",
+                    buildJsonObject {
+                        put("range", range)
+                        put("totalTokens", snap.totalTokens)
+                        put("requests", snap.requests)
+                        put(
+                            "workspaces",
+                            buildJsonArray {
+                                snap.workspaces.forEach { w ->
+                                    add(
+                                        buildJsonObject {
+                                            put("path", w.path)
+                                            put("requests", w.requests)
+                                            put("sessions", w.sessions)
+                                            put("totalTokens", w.totalTokens)
+                                            put("inputTokens", w.inputTokens)
+                                            put("outputTokens", w.outputTokens)
+                                            put("cacheReadTokens", w.cacheReadTokens)
+                                        },
+                                    )
+                                }
+                            },
+                        )
+                    },
+                )
+            }
+        } catch (e: UsageByWorkspaceStore.UnavailableException) {
+            log.info("usageByWorkspace unavailable: ${e.message}")
+            // 结构化原因：文案由 webview 按语言渲染（协议层只给英文诊断）
+            usageErrorResponse("usageByWorkspace", e.message ?: "schemaMismatch", reason = "schemaMismatch")
+        } catch (e: Exception) {
+            log.warn("usageByWorkspace failed: ${e.message}")
+            usageErrorResponse("usageByWorkspace", "按工作区聚合用量异常: ${e.message}")
         }
     }
 
@@ -6999,7 +7135,16 @@ if (!window.__ZCODE_LOG_HOOK__) {
                         e2,
                         project.zCodeService().residentLedger.activeCount(),
                     )
-                    if (fallback.retryBusy) scheduleSettingsBusyRetry(sessionId)
+                    if (fallback.retryBusy) {
+                        if (fallback.coldBoot) {
+                            // 冷启动载入窗口（issue#57）：此时 messages 链路同样没载入，
+                            // 就绪后 settings+messages 一次补推；大会话冷载分钟级，
+                            // 15s/30s 默认档两次全落窗口内即放弃
+                            scheduleColdBootRetry(sessionId, effectiveWorkspacePath(msg))
+                        } else {
+                            scheduleSettingsBusyRetry(sessionId)
+                        }
+                    }
                     if (fallback.coldBoot) {
                         return buildJsonObject {
                             put("op", "error")
@@ -7037,6 +7182,61 @@ if (!window.__ZCODE_LOG_HOOK__) {
             }
         }
     }
+
+    /**
+     * 冷启动载入自愈重试档位（issue#57）：服务端载入耗时超过前台超时的会话——reporter
+     * 的 6951 条会话冷恢复实测 19s（> resume 15s）；本机真实环境另有 IDE 启动拥堵
+     * 窗口约 100s 的形态（缺陷HN，与消息量无关）。缺陷AB 的 15s/30s 两档最晚 ~45s
+     * 耗尽、盖不住后者。五档末次 ~405s；耗尽后用户仍可切走切回手动触发。
+     */
+    private val coldBootRetryDelaysMs = listOf(15_000L, 30_000L, 60_000L, 120_000L, 180_000L)
+
+    /**
+     * 冷启动补拉的单请求超时：后台重试不受前台 read 10s / messages 15s 预算约束——
+     * 慢机器上大会话恢复后的快照仍要 7.8~10.8s（issue#57 reporter 日志），贴着超时边
+     * 会让补拉反复失败。首次 messages/getSettings 仍用前台超时。
+     */
+    private val coldBootRetryTimeoutMs = 60_000L
+
+    /**
+     * 冷启动载入自愈（issue#57）：大会话首拉时服务端还在载入，settings/messages
+     * 两链路全撞 -32004/超时；会话就绪后一次补推 settings + messages 并清横幅
+     * （busyRetryRecovered），用户无需手动切走切回。key 与 settings 忙窗口重试
+     * 分开——会话真正就绪的判据是 messages 读回，settings 忙窗口重试（会话已激活）
+     * 只补思考级别不动历史。
+     */
+    private fun scheduleColdBootRetry(sessionId: String, workspacePath: String) {
+        busyRetry.schedule("coldboot:$sessionId", coldBootRetryDelaysMs) {
+            try {
+                val client = project.zCodeService().getClient()
+                sendToJs(settingsResponse(sessionId, client.readSettings(sessionId, coldBootRetryTimeoutMs)))
+                sendToJs(buildJsonObject {
+                    put("op", "messages")
+                    put("sessionId", sessionId)
+                    put("messages", resumeAndReadMessages(sessionId, workspacePath, coldBootRetryTimeoutMs))
+                    val (goalTarget, goalStats) = readGoalFields(sessionId, coldBootRetryTimeoutMs)
+                    goalTarget?.let { put("goalTarget", it) }
+                    goalStats?.let { put("goalStats", it) }
+                })
+                sendToJs(buildJsonObject { put("op", "busyRetryRecovered") })
+                log.info("cold-boot retry: $sessionId recovered, settings+messages pushed")
+                true
+            } catch (e: Exception) {
+                log.info("cold-boot retry: $sessionId still loading: ${e.message}")
+                false
+            }
+        }
+    }
+
+    /** 目标模式状态随首拉恢复的读取（op=messages 应答与冷启动补推共用，fail-soft）*/
+    private fun readGoalFields(sessionId: String, timeoutMs: Long = 10_000L): Pair<JsonElement?, JsonElement?> =
+        try {
+            val goalState = project.zCodeService().getClient().readGoalState(sessionId, timeoutMs)
+            goalState["target"] to goalState["goalStats"]
+        } catch (e: Exception) {
+            log.debug("goal state read skipped: ${e.message}")
+            null to null
+        }
 
     /** op=setThoughtLevel — 会话级切换思考级别（session/setThoughtLevel）*/
     private fun handleSetThoughtLevel(msg: JsonObject): JsonObject {
@@ -7394,6 +7594,33 @@ if (!window.__ZCODE_LOG_HOOK__) {
     }
 
     /**
+     * op=getSessionUsage — 当前会话累计 token（session/usage）。
+     *
+     * ContextRing 弹层「本会话用量」懒加载（hover 触发，与 sessionDebug 同频）。
+     * 会话未 active / 旧 CLI 无该 RPC 时静默降级（保留旧读数），不弹顶栏错误。
+     */
+    private fun handleGetSessionUsage(msg: JsonObject): JsonObject {
+        val sessionId = msg["sessionId"]?.jsonPrimitive?.content
+            ?: return errorResponse("缺少 sessionId")
+        val client = project.zCodeService().getClient()
+        return try {
+            val usage = client.usage(sessionId)
+            buildJsonObject {
+                put("op", "sessionUsage")
+                put("sessionId", sessionId)
+                put("data", usage)
+            }
+        } catch (e: Exception) {
+            log.warn("Failed to fetch session usage: ${e.message}")
+            buildJsonObject {
+                put("op", "sessionUsageError")
+                put("sessionId", sessionId)
+                put("message", e.message ?: "查询失败")
+            }
+        }
+    }
+
+    /**
      * 构造协议 runtimeModel（provider 完整定义取自 ~/.zcode/v2/config.json）。
      * 委派给 protocol 模块的 RuntimeModels——与 -32031 恢复路径共用同一构造器，
      * 保证 UI 手动切模型与 send 自愈发出去的 runtimeModel 结构完全一致。
@@ -7450,9 +7677,12 @@ if (!window.__ZCODE_LOG_HOOK__) {
         val attachments = parseAttachments(msg["attachments"])
 
         val client = project.zCodeService().getClient()
+        // 发送确认超时（issue#58 可配置，默认 30s）：超时=受理未知，由前端落位看门狗
+        // 继续确认送达与否，不当失败退回队列。首发与恢复重试用同一档位。
+        val sendTimeoutMs = ZCodeSendTimeoutConfig.readConfig().timeoutSeconds * 1000L
 
         val accepted = try {
-            client.send(sessionId, text, workspacePath, providerId = providerId, modelId = modelId, thoughtLevel = thoughtLevel, attachments = attachments)
+            client.send(sessionId, text, workspacePath, timeoutMs = sendTimeoutMs, providerId = providerId, modelId = modelId, thoughtLevel = thoughtLevel, attachments = attachments)
         } catch (e: ZCodeProtocolException) {
             // 冷会话 send：CLI 升级/重启后的新进程里会话未激活（-32004 Session is not
             // active）。与 resumeAndReadMessages 同一模式——先 resume 激活再重试一次，
@@ -7466,6 +7696,13 @@ if (!window.__ZCODE_LOG_HOOK__) {
             // 不该两标签同时发）；不违反 requestWithRetry 的幂等约束（那是超时未知态）
             val promptRunning = e.code == -32010 || e.message?.contains("-32010") == true
             if (!coldSession && !promptRunning) {
+                // 请求超时是未知态（issue#58）：请求已写入 stdin，服务端可能只是忙窗口
+                // 排队/大历史冷载入而迟到处理——不能按发送失败退回队列（重发会重复）。
+                // 带 reason=sendTimeout 交前端保留落位看门狗继续确认送达与否。
+                if (ZCodeProtocolException.isRequestTimeout(e)) {
+                    log.warn("send timed out (acceptance unknown, awaiting landing probe): ${e.message}")
+                    return errorResponseFor(msg, "发送确认超时: ${e.message}", sessionId, reason = "sendTimeout")
+                }
                 log.error("send failed", e)
                 // sourceOp=send + sessionId：前端落位看门狗快路据此秒级退回队列（缺陷FF）
                 return errorResponseFor(msg, "发送失败: ${e.message}", sessionId)
@@ -7491,8 +7728,13 @@ if (!window.__ZCODE_LOG_HOOK__) {
                     runCatching { client.subscribe(sessionId, onEvent = null) }
                         .onSuccess { subscribedSessions.add(sessionId) }
                 }
-                client.send(sessionId, text, workspacePath, providerId = providerId, modelId = modelId, thoughtLevel = thoughtLevel, attachments = attachments)
+                client.send(sessionId, text, workspacePath, timeoutMs = sendTimeoutMs, providerId = providerId, modelId = modelId, thoughtLevel = thoughtLevel, attachments = attachments)
             } catch (e2: Exception) {
+                // 恢复重试后的超时同样是未知态（issue#58）：不再判失败退回队列
+                if (ZCodeProtocolException.isRequestTimeout(e2)) {
+                    log.warn("send retry timed out (acceptance unknown, awaiting landing probe): ${e2.message}")
+                    return errorResponseFor(msg, "发送确认超时: ${e2.message}", sessionId, reason = "sendTimeout")
+                }
                 // -32004（槽位满时 LRU 踢掉刚 resume 的会话自己，缺陷BA）：恢复链路内
                 // 的预期失败降级 warn 不带堆栈，防 IDE 红色错误弹窗（新会话发送也走这里）
                 if (isSessionNotActiveError(e2)) {
@@ -7761,7 +8003,28 @@ if (!window.__ZCODE_LOG_HOOK__) {
         lastSessionWorkspace = worktreeRegistry.resolveSourceWorkspace(workspacePath) ?: workspacePath
         refreshTabColorIcon() // 跨目录切会话 → 色块跟随归属目录
 
-        val messages = resumeAndReadMessages(sessionId, workspacePath)
+        val messages = try {
+            resumeAndReadMessages(sessionId, workspacePath)
+        } catch (e: Exception) {
+            // 冷启动载入窗口（issue#57）：大会话首拉撞服务端冷载（-32004/超时），
+            // 调度自愈就绪后自动补拉 settings+messages；水位未满才归类冷启动，
+            // 真槽满/意外错误原样上抛走通用兜底（前端 -32004 正则套槽位指引）
+            val fallback = settingsFallbackAfterColdResume(
+                e,
+                project.zCodeService().residentLedger.activeCount(),
+            )
+            if (fallback.coldBoot && fallback.retryBusy) {
+                scheduleColdBootRetry(sessionId, workspacePath)
+                return buildJsonObject {
+                    put("op", "error")
+                    put("message", "读取消息失败: ${e.message}")
+                    put("reason", "coldBoot")
+                }
+            }
+            throw e
+        }
+        // 手动重开成功即撤销在途冷启动自愈（切走切回已恢复，避免就绪后重复补推）
+        busyRetry.cancel("coldboot:$sessionId")
         // 前端流式静默对账探测（看门狗只读快照判定回合是否已在服务端结束）：
         // 原样回传 reconcile 标记，前端区分"权威全量落地"与"对账只读"
         val reconcile = msg["reconcile"]?.jsonPrimitive?.booleanOrNull ?: false
@@ -7774,13 +8037,9 @@ if (!window.__ZCODE_LOG_HOOK__) {
         var goalTarget: JsonElement? = null
         var goalStats: JsonElement? = null
         if (!reconcile) {
-            try {
-                val goalState = project.zCodeService().getClient().readGoalState(sessionId)
-                goalTarget = goalState["target"]
-                goalStats = goalState["goalStats"]
-            } catch (e: Exception) {
-                log.debug("goal state read skipped: ${e.message}")
-            }
+            val (target, stats) = readGoalFields(sessionId)
+            goalTarget = target
+            goalStats = stats
         }
         log.info("messages returned ${messages.size} item(s)${if (reconcile) " (reconcile probe)" else ""}")
         return buildJsonObject {
@@ -7799,13 +8058,19 @@ if (!window.__ZCODE_LOG_HOOK__) {
      *
      * ⚠️ 关键：session/messages 要求会话是 active 的
      * 冷会话（其他进程创建的、或本进程没 resume 过的）会报 -32004 Session is not active
-     * 解法：先 resume（带原始 workspace），再读 messages
+     * 解法：先 resume（带原始 workspace），再读 messages。
+     * @param timeoutMs messages 读取超时，默认前台 15s；冷启动补拉传长超时
+     *  （[coldBootRetryTimeoutMs]，后台重试不受前台预算约束）
      */
-    private fun resumeAndReadMessages(sessionId: String, workspacePath: String): JsonArray {
+    private fun resumeAndReadMessages(
+        sessionId: String,
+        workspacePath: String,
+        timeoutMs: Long = 15_000,
+    ): JsonArray {
         val client = project.zCodeService().getClient()
         // 同会话短窗去重（subscribe 链路可能刚 resume 过，见 resumeSessionDeduped）
         resumeSessionDeduped(client, sessionId, workspacePath)
-        val messages = client.messages(sessionId)
+        val messages = client.messages(sessionId, timeoutMs)
         // 用户图片 part 读回适配：type:"file" + zcode-artifact:// uri → 内置 server
         // 的 /zcode-image/ URL（<img> 可加载）。fail-soft，见 ImageArtifactMapper。
         // 存在性检查含编辑附件临时目录回退（第三处对齐点）：编辑 ref 重发图的
@@ -8524,14 +8789,62 @@ if (!window.__ZCODE_LOG_HOOK__) {
                 put("delivery", delivery)
                 put("queueItemId", "queue_$commandId")
             }
-        } catch (e: Exception) {
-            log.warn("steer failed: ${e.message}")
-            buildJsonObject {
-                put("op", "steerMessage")
-                put("sessionId", sessionId)
-                put("error", "${e.message}")
+            } catch (e: Exception) {
+                log.warn("steer failed: ${e.message}")
+                buildJsonObject {
+                    put("op", "steerMessage")
+                    put("sessionId", sessionId)
+                    put("error", "${e.message}")
+                }
             }
+    }
+
+    /**
+     * compactContext — 上下文阈值自动压缩的触发：v4/command compact（官方输入型维护命令，
+     * 空闲或回合刚结束时立即起独立压缩回合）。前端在回合结束善后处判定阈值后调用，发出前
+     * 已置压缩态并压住排队消息；受理后压缩回合经 legacy 流 turn.started/turn.completed
+     * 收尾，本 handler 不等压缩完成。
+     * 应答分流：status:accepted → accepted=true；带 reasonCode 的拒绝（已在压缩或已排队、
+     * restoreWarning、模型不可用）是确定性结论不重试；超时/传输异常短重试跨回合清算窗口。
+     * 失败内联 error 字段——前端据此清压缩态、恢复队列并发送并提示（走通用 errorResponse
+     * 会丢 sessionId，压缩态只能等下一回合兜底清）。
+     */
+    private fun handleCompactContext(msg: JsonObject): JsonObject {
+        val sessionId = msg["sessionId"]?.jsonPrimitive?.content
+            ?: return errorResponse("缺少 sessionId")
+        var lastError = ""
+        for (attempt in 1..COMPACT_CONTEXT_MAX_ATTEMPTS) {
+            try {
+                val result = project.zCodeService().getClient().compactViaV4(sessionId)
+                val status = result["status"]?.jsonPrimitive?.contentOrNull
+                if (status == "accepted") {
+                    log.info("context auto compact accepted sessionId=$sessionId attempt=$attempt")
+                    return buildJsonObject {
+                        put("op", "contextCompact")
+                        put("sessionId", sessionId)
+                        put("accepted", true)
+                    }
+                }
+                val reasonCode = result["reasonCode"]?.jsonPrimitive?.contentOrNull
+                val reason = result["message"]?.jsonPrimitive?.contentOrNull ?: status ?: "rejected"
+                log.info("context auto compact rejected sessionId=$sessionId status=$status reasonCode=$reasonCode")
+                // 带原因码的拒绝是确定性结论，重试无意义
+                if (reasonCode != null) return contextCompactFailure(sessionId, reason)
+                lastError = reason
+            } catch (e: Exception) {
+                lastError = "${e.message}"
+                log.warn("context auto compact failed sessionId=$sessionId attempt=$attempt: $lastError")
+            }
+            if (attempt < COMPACT_CONTEXT_MAX_ATTEMPTS) Thread.sleep(COMPACT_CONTEXT_RETRY_INTERVAL_MS)
         }
+        return contextCompactFailure(sessionId, lastError)
+    }
+
+    private fun contextCompactFailure(sessionId: String, error: String): JsonObject = buildJsonObject {
+        put("op", "contextCompact")
+        put("sessionId", sessionId)
+        put("accepted", false)
+        put("error", error)
     }
 
     /**
@@ -8778,13 +9091,20 @@ if (!window.__ZCODE_LOG_HOOK__) {
      * 带 sourceOp 归属的错误应答：钩子族与 send 族 handler 用。全局 error 无来源标记，
      * 任何操作的失败都会被前端钩子域监听误吞；带 sourceOp 后前端只对对应域
      * 错误做乐观回退与展示。sessionId 可选（send 来源附带目标会话，前端落位
-     * 看门狗快路据此定位凭据，缺陷FF）。
+     * 看门狗快路据此定位凭据，缺陷FF）。reason 可选机器可读原因（如 sendTimeout），
+     * 前端按原因分流处置（超时≠失败，issue#58）。
      */
-    private fun errorResponseFor(msg: JsonObject, text: String, sessionId: String? = null): JsonObject = buildJsonObject {
+    private fun errorResponseFor(
+        msg: JsonObject,
+        text: String,
+        sessionId: String? = null,
+        reason: String? = null,
+    ): JsonObject = buildJsonObject {
         put("op", "error")
         put("sourceOp", msg["op"]?.jsonPrimitive?.contentOrNull ?: "")
         put("message", text)
         if (sessionId != null) put("sessionId", sessionId)
+        if (reason != null) put("reason", reason)
     }
 
     /** 新建标签页（前端「新标签页」按钮/多目录会话「新建会话」）：切 EDT 创建新 Content 并选中；
@@ -9925,7 +10245,7 @@ if (!window.__ZCODE_LOG_HOOK__) {
         if (scope !in setOf("user", "project")) return errorResponse("无效作用域: $scope")
         val obj = msg["agent"]?.jsonObject ?: return errorResponse("缺少 agent")
         val def = parseAgentDef(obj, scope) ?: return errorResponse(
-            "子智能体字段无效：名称必填且仅限小写字母/数字/._-（开头须字母或数字），描述与系统提示词不能为空"
+            "子代理字段无效：名称必填且仅限小写字母/数字/._-（开头须字母或数字），描述与系统提示词不能为空"
         )
         val originalName = msg["originalName"]?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotEmpty() }
         if (originalName != null && !AgentScanner.NAME_RE.matches(originalName)) {
@@ -9934,7 +10254,7 @@ if (!window.__ZCODE_LOG_HOOK__) {
         // 同作用域重名（除自身改名场景）拒绝
         val clash = AgentScanner.scan(project.basePath)
             .any { it.scope == scope && it.name == def.name && it.name != originalName }
-        if (clash) return errorResponse("同名子智能体已存在: ${def.name}")
+        if (clash) return errorResponse("同名子代理已存在: ${def.name}")
         if (!AgentScanner.save(scope, def, originalName, project.basePath)) {
             return errorResponse("写入失败（目录不可写？）")
         }
@@ -10002,6 +10322,12 @@ if (!window.__ZCODE_LOG_HOOK__) {
         )
     }
 
+    // 插件市场 handler 族拆至 PluginMarketController（Divergent Change）；依赖以注入缝传入
+    private val pluginMarket = PluginMarketController(
+        { project.zCodeService().getClient() },
+        { effectiveWorkspacePath(it) },
+        log,
+    )
 
     /**
      * op=listMcpServers — MCP 服务器清单（设置页「MCP」条目）
@@ -10108,6 +10434,10 @@ if (!window.__ZCODE_LOG_HOOK__) {
                 statuses.forEach { (name, st) ->
                     if (name in known) return@forEach
                     val so = runCatching { st.jsonObject }.getOrNull() ?: return@forEach
+                    // 插件贡献的 MCP 以 plugin:<插件名>:<服务名> 上报：解出插件归属
+                    // 供设置页按插件分组，展示名用短服务名（与桌面端一致）
+                    val ns = name.split(':')
+                    val nsPlugin = if (ns.size == 3 && ns[0] == "plugin") ns[1] else null
                     servers.add(
                         McpConfigReader.McpServerInfo(
                             name = name,
@@ -10117,7 +10447,8 @@ if (!window.__ZCODE_LOG_HOOK__) {
                             envValues = emptyMap(), headerValues = emptyMap(),
                             enabled = true,
                             configPath = "",
-                            pluginName = null,
+                            pluginName = nsPlugin,
+                            displayName = if (nsPlugin != null) ns[2] else null,
                             status = so["status"]?.jsonPrimitive?.contentOrNull,
                             toolCount = so["toolCount"]?.jsonPrimitive?.contentOrNull?.toIntOrNull(),
                             statusError = so["error"]?.jsonPrimitive?.contentOrNull,
@@ -10185,6 +10516,7 @@ if (!window.__ZCODE_LOG_HOOK__) {
                     s.raw?.let { put("rawEntry", it) }
                     s.trustReview?.let { put("trustReview", it) }
                     s.pluginName?.let { put("pluginName", it) }
+                    s.displayName?.let { put("displayName", it) }
                     s.status?.let { put("status", it) }
                     s.toolCount?.let { put("toolCount", it) }
                     s.statusError?.let { put("statusError", it) }
@@ -10262,7 +10594,15 @@ if (!window.__ZCODE_LOG_HOOK__) {
         // 磁盘三来源（按浏览目录）+ 宿主内置插件条目（node_repl 等不在磁盘配置，plugins/list 合成）
         val basePath = msg["workspacePath"]?.jsonPrimitive?.contentOrNull
             ?.takeIf { it.isNotBlank() } ?: project.basePath
-        var server = McpConfigReader.scan(basePath).find { it.name == name }
+        val scanned = McpConfigReader.scan(basePath)
+        var server = scanned.find { it.name == name }
+        // 运行时可能以 plugin:<插件>:<服务> 上报名称；回到清单按插件名+服务名匹配
+        if (server == null) {
+            val ns = name.split(':')
+            if (ns.size == 3 && ns[0] == "plugin") {
+                server = scanned.find { it.scope == "plugin" && it.pluginName == ns[1] && it.name == ns[2] }
+            }
+        }
         if (server == null && basePath != null) {
             val hostServers = mutableListOf<McpConfigReader.McpServerInfo>()
             runCatching { appendHostPluginMcpServers(hostServers, project.zCodeService().getClient(), basePath) }
@@ -10370,6 +10710,43 @@ if (!window.__ZCODE_LOG_HOOK__) {
             put("op", "mcpServerDeleted")
             put("ok", true)
             put("name", name)
+            put("scope", scope)
+        }
+    }
+
+    /**
+     * op=mcpSetServerEnabled — 启用/停用用户或项目级 MCP 服务器（设置页卡片开关）
+     *
+     * 只写条目内的 enabled 字段（~/.zcode/cli/config.json 或 <项目>/.zcode/config.json），
+     * 其余键与备份纪律同新增/删除；plugin/host/runtime/injected 无磁盘定义不支持。
+     */
+    private fun handleMcpSetServerEnabled(msg: JsonObject): JsonObject {
+        fun failed(name: String?, err: String) = buildJsonObject {
+            put("op", "mcpServerEnabled")
+            put("ok", false)
+            name?.let { put("name", it) }
+            put("error", err)
+        }
+        val scope = msg["scope"]?.jsonPrimitive?.contentOrNull
+            ?: return failed(null, "缺少 scope")
+        if (scope !in setOf("user", "project")) return failed(null, "该来源的条目不由本插件托管，无法启停")
+        val name = msg["name"]?.jsonPrimitive?.contentOrNull?.trim()
+            ?: return failed(null, "缺少 name")
+        val enabled = msg["enabled"]?.jsonPrimitive?.booleanOrNull
+            ?: return failed(name, "缺少 enabled")
+        val file = McpConfigWriter.resolveFile(scope, msg["workspacePath"]?.jsonPrimitive?.contentOrNull
+            ?.takeIf { it.isNotBlank() } ?: project.basePath)
+            ?: return failed(name, "项目路径不可用")
+        // 项目来源也可能是 zcode.json（writer 只托管 .zcode/config.json），写错文件会造出重复定义
+        if (!file.name.endsWith("config.json")) return failed(name, "该配置文件不支持启停")
+        val err = McpConfigWriter.setEnabled(file, name, enabled)
+        if (err != null) return failed(name, err)
+        log.info("MCP server enabled=$enabled: $name (scope=$scope, file=${file.absolutePath})")
+        return buildJsonObject {
+            put("op", "mcpServerEnabled")
+            put("ok", true)
+            put("name", name)
+            put("enabled", enabled)
             put("scope", scope)
         }
     }

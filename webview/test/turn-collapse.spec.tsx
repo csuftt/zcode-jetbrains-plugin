@@ -239,4 +239,44 @@ describe('完成轮折叠', () => {
     expect(screen.getByText(MID_TEXT)).toBeTruthy()
     expect(toolCardCount()).toBe(2)
   })
+
+  // ==== 无结论态（2026-12-02 用户反馈「只有一个思考过程就折叠了，后面全是展开的」）====
+  // 回合开头一句进度说明 + 大段工具执行、真结论在被排队消息隔开的下一段合并 run 里：
+  // 该 text 是过程插播而非结论，整折（折叠栏收全部，折叠态不出「结论」）
+
+  it('结论位之后过程成片（3 个工具 > 容忍数）＝过程插播：整折无结论态', () => {
+    render(<MessageBubble message={assistantMsg([
+      { type: 'reasoning', text: '想一想' },
+      { type: 'text', text: MID_TEXT },
+      toolPart('t1'),
+      toolPart('t2', 'Bash'),
+      toolPart('t3', 'Grep'),
+    ])} />)
+    const bar = processBar()
+    expect(bar).toBeTruthy()
+    // 折叠态不出「结论」（进度说明不是结论）、过程不进 DOM
+    expect(screen.queryByText(MID_TEXT)).toBeNull()
+    expect(toolCardCount()).toBe(0)
+    // 概览统计全部过程（含 text 之后的工具与思考）
+    expect(bar.textContent).toContain('思考 1 次')
+    expect(bar.textContent).toContain('3 个工具')
+    // 展开还原全部
+    fireEvent.click(bar)
+    expect(screen.getByText(MID_TEXT)).toBeTruthy()
+    expect(toolCardCount()).toBe(3)
+  })
+
+  it('结论后挂 2 个收尾工具在容忍数内：保持正常折叠（结论外露 + 尾部保留）', () => {
+    render(<MessageBubble message={assistantMsg([
+      toolPart('t1'),
+      { type: 'text', text: CONCLUSION },
+      toolPart('t2', 'Bash'),
+      toolPart('t3', 'Grep'),
+    ])} />)
+    expect(processBar()).toBeTruthy()
+    expect(screen.getByText(CONCLUSION)).toBeTruthy()
+    expect(toolCardCount()).toBe(2)
+    // 概览只统计结论之前（1 个工具），尾部不计
+    expect(processBar().textContent).toContain('1 个工具')
+  })
 })

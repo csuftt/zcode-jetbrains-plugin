@@ -436,13 +436,19 @@ final class KbServerStore implements AutoCloseable {
         if (ids == null || ids.isEmpty()) {
             throw new KbOpException("ids is empty");
         }
-        int n = 0;
-        for (String id : new LinkedHashSet<>(ids)) {
-            if (!KbContent.isSafeId(id)) {
+        Set<String> uniq = new LinkedHashSet<>(ids);
+        // 写入前全部校验（同 updateEntries/moveEntries 口径）：不存在的 id 报错，不静默计数
+        for (String id : uniq) {
+            if (!KbContent.isSafeId(id) || !core.hasEntry(id)) {
                 throw new KbOpException("entry not found: " + id);
             }
+        }
+        int n = 0;
+        for (String id : uniq) {
             try {
-                core.removeEntry(id);
+                if (!core.removeEntry(id)) {
+                    throw new KbOpException("entry not found: " + id); // 与校验之间的并发删除
+                }
                 n++;
             }
             catch (IOException e) {

@@ -22,6 +22,7 @@
     "dailyAvg": "1日平均の消費",
     "tokenPerPct": "1% あたり平均 Token",
     "tokenPerPctHint": "直近 {{days}} 日：{{tokens}} Token / {{pct}}%",
+    "tokenPerPctHintToday": "当日ベース：{{tokens}} Token / {{pct}}%",
     "tokenPerPctUnavailable": "Token 換算のサンプル不足（1% 以上の消費とサーバー側モデル使用量が必要）",
     "curveTitle": "{{name}}の使用率",
     "coveredDays": "{{days}} 日分をカバー",
@@ -49,6 +50,14 @@
       "tableTitle": "モデル内訳",
       "colCalls": "リクエスト数",
       "colShare": "構成比"
+    },
+    "workspace": {
+      "title": "ワークスペース別",
+      "source": "セッションのディレクトリごとに集計",
+      "colName": "ワークスペース",
+      "empty": "選択した範囲の使用記録はありません",
+      "badResponse": "読み込み失敗（空の応答）",
+      "schemaMismatch": "使用量データベースの構造が現在の CLI と一致しないため、ワークスペース別の統計を表示できません。"
     },
     "tool": {
       "title": "ツール呼び出し",
@@ -84,6 +93,7 @@
     "titleUsage": "コンテキスト使用量",
     "used": "使用量",
     "waitingData": "セッションデータを待機中…",
+    "compactThreshold": "自動圧縮しきい値 {{percent}}%",
     "titleBreakdown": "コンテキスト内訳",
     "noBreakdown": "内訳データなし（対話後に表示されます）",
     "hitRate": "キャッシュ命中率",
@@ -101,6 +111,13 @@
       "mcpTools": "MCP ツール",
       "other": "その他"
     }
+  },
+  "session": {
+    "title": "このセッションの使用量",
+    "total": "合計トークン",
+    "inputOutput": "入力 / 出力",
+    "requestsErrors": "リクエスト / エラー",
+    "loading": "使用量を読み込み中…"
   },
   "speed": {
     "title": "生成速度",

@@ -632,6 +632,8 @@ export type JavaRequest =  | { op: 'askUserPendingState' }
   | { op: 'steerMessage'; sessionId: string; text: string; commandId: string }
   /** 撤回引导中/服务端队列中的条目（v4 deleteQueueItem）：引导 chip ✕ 触发 */
   | { op: 'cancelSteer'; sessionId: string; queueItemId: string }
+  /** 上下文阈值自动压缩（v4/command compact）：回合结束善后处占比达阈值时发出；发出前已置压缩态 */
+  | { op: 'compactContext'; sessionId: string }
   /** 促发服务端队列条目立即执行（v4 sendQueuedNow，缺陷FD）：发送被服务端繁忙窗口
    *  静默降级进队列后的捞回；失败回退分类见应答 promoteQueuedInput */
   | { op: 'promoteQueuedInput'; sessionId: string; queueItemId: string }
@@ -656,6 +658,8 @@ export type JavaRequest =  | { op: 'askUserPendingState' }
   /** 删除自定义渠道（含其全部模型）*/
   | { op: 'modelRemoveProvider'; providerId: string }
   | { op: 'modelReorderProviders'; providerIds: string[] }
+  /** 从自定义供应商接口拉取可用模型 ID（编辑弹窗「拉取模型」，不落盘）*/
+  | { op: 'modelFetchModels'; baseURL: string; kind: 'anthropic' | 'openai-compatible'; apiKey: string }
   /** 重新执行内置渠道迁移（v2）：清一次性标记 + 立跑兜底迁移，回包 modelRemigrated */
   | { op: 'modelRemigrateBuiltins' }
   | { op: 'setModel'; sessionId: string; modelId: string; providerId: string }
@@ -669,10 +673,14 @@ export type JavaRequest =  | { op: 'askUserPendingState' }
   | { op: 'pickFiles' }
   | { op: 'getUsage'; sessionId: string }
   | { op: 'getSessionDebug'; sessionId: string }
+  /** 当前会话累计 token（session/usage；圆环弹层「本会话用量」）*/
+  | { op: 'getSessionUsage'; sessionId: string }
   | { op: 'getQuota' }
   /** 额度历史采样（用量页「额度趋势」；days 缺省 7，服务端夹在 1..60）*/
   | { op: 'getQuotaHistory'; days?: number }
   | { op: 'getAppUsage'; range: AppUsageRange }
+  /** 按工作区聚合用量（只读本地用量库；口径同 getAppUsage，跟随同一个时间范围）*/
+  | { op: 'getUsageByWorkspace'; range: AppUsageRange }
   | { op: 'getModelUsage'; startTime: string; endTime: string }
   | { op: 'getToolUsage'; startTime: string; endTime: string }
   /** 打开文件；findText 可选——在编辑器 Find 栏填充该关键词并高亮全部命中 */
@@ -731,10 +739,25 @@ export type JavaRequest =  | { op: 'askUserPendingState' }
   | { op: 'mcpAddServer'; scope: 'user' | 'project'; name: string; entry: Record<string, unknown>; previousName?: string; workspacePath?: string }
   /** 删除自定义 MCP 服务器（仅 user/project；确认在弹窗，落盘回滚在 Kotlin）*/
   | { op: 'mcpDeleteServer'; scope: 'user' | 'project'; name: string; workspacePath?: string }
+  /** 启用/停用用户或项目级 MCP 服务器（写条目 enabled 字段，其余键保留）*/
+  | { op: 'mcpSetServerEnabled'; name: string; scope: 'user' | 'project'; enabled: boolean; workspacePath?: string }
   /** 工作区 MCP 信任授予（untrusted 卡片「信任」按钮；digest 来自列表 trustReview 原样带回）*/
   | { op: 'mcpTrustServer'; name: string; declarationDigest: string; trusted?: boolean; workspacePath?: string }
   /** MCP 连接日志（CLI 落盘的 mcp.* 事件，今天+昨天文件尾部）*/
   | { op: 'getMcpLogs' }
+  /** 插件市场总览（官方 plugins/overview；workspacePath 缺省回退项目根）*/
+  | { op: 'pluginsOverview'; workspacePath?: string }
+  /** 插件展示元数据（MCP/技能页分组：显示名 + 图标；只读投影）*/
+  | { op: 'pluginMeta'; workspacePath?: string }
+  /** 单个插件的组件明细（详情页分区：MCP/技能/命令/子智能体/Hooks）*/
+  | { op: 'pluginsDescribe'; workspacePath?: string; pluginName: string; marketplace: string }
+  | { op: 'pluginsInstall'; workspacePath?: string; pluginName: string; marketplace: string; scope?: 'user' | 'workspace' }
+  | { op: 'pluginsSetEnabled'; workspacePath?: string; pluginId: string; enabled: boolean; scope?: 'user' | 'workspace' }
+  | { op: 'pluginsUninstall'; workspacePath?: string; pluginId: string }
+  | { op: 'pluginsUpdate'; workspacePath?: string; pluginId: string }
+  | { op: 'pluginsRestoreBuiltin'; workspacePath?: string; pluginId: string }
+  /** 中止在途可取消插件操作（install/setEnabled）；Kotlin 按当前在途 operationId 取消 */
+  | { op: 'pluginsCancelOperation' }
   /** 模型调用轨迹（CLI 落盘的 model-io jsonl，debug+rollout 双目录尾部）*/
   | { op: 'getModelTrajectory'; sessionId: string }
   /** ::visualize 内联可视化打开：校验白名单路径换 /viz/<token> URL（singlefile 降级回 html 走 srcdoc）*/
@@ -1027,6 +1050,139 @@ export interface SessionDebugSummary {
   } | null
 }
 
+/** session/usage 应答（当前会话累计 token，服务端按 model_usage 聚合）*/
+export interface SessionUsageData {
+  sessionId: string
+  totalTokens: number
+  inputTokens: number
+  outputTokens: number
+  reasoningTokens: number
+  cacheCreationTokens: number
+  cacheReadTokens: number
+  modelRequestCount: number
+  modelErrorCount: number
+}
+
+/** 插件市场条目展示信息（官方 marketplace listing 的可选投影）*/
+export interface PluginStoreListing {
+  displayName?: string
+  displayNameI18n?: Record<string, string>
+  descriptionI18n?: Record<string, string>
+  icon?: string
+  category?: string
+  publisherType?: 'official' | 'community'
+  author?: string
+  homepage?: string
+  requiresPaidPlan?: boolean
+  regions?: string[]
+}
+
+export interface PluginMarketplaceSummary {
+  id: string
+  name: string
+  description?: string
+  lastUpdated?: string
+  pluginCount: number
+  isOfficial?: boolean
+  featured?: string[]
+  refreshFailure?: { code: string; failedAt: string; message: string }
+}
+
+export interface PluginAvailableSummary {
+  id: string
+  name: string
+  marketplace: string
+  description?: string
+  version?: string
+  installed: boolean
+  componentTypes?: string[]
+  listing?: PluginStoreListing
+}
+
+export interface PluginInstalledSummary {
+  id: string
+  name: string
+  marketplace: string
+  description?: string
+  version?: string
+  enabled: boolean
+  scope: 'user' | 'workspace'
+  installPath?: string
+  installedAt?: string
+  componentTypes?: string[]
+  updateStatus?: 'none' | 'update-available' | 'version-changed'
+  latestVersion?: string
+  listing?: PluginStoreListing
+}
+
+export interface PluginDiagnostic {
+  code: string
+  message: string
+  severity: string
+  pluginId?: string
+}
+
+/** 插件组件明细分区（plugins/describe）*/
+export type PluginComponentKind = 'agent' | 'command' | 'skill' | 'hook' | 'mcp'
+
+export interface PluginComponentItem {
+  name: string
+  /** frontmatter/manifest 描述；缺失时省略 */
+  description?: string
+}
+
+export interface PluginComponentGroup {
+  kind: PluginComponentKind
+  items: PluginComponentItem[]
+}
+
+/** plugins/describe 结果（未安装候选从缓存清单解析）*/
+export interface PluginsDescribeData {
+  components: PluginComponentGroup[]
+  /** 插件包 plugin.json 展示性回退字段（listing 缺失时兜底）*/
+  metadata?: {
+    author?: string
+    authorUrl?: string
+    homepage?: string
+    version?: string
+  }
+  diagnostics?: PluginDiagnostic[]
+}
+
+/** 插件展示元数据（MCP/技能页按插件分组：显示名 + 图标）*/
+export interface PluginMetaInfo {
+  /** 插件名（manifest name，与 mcp/skill 条目的 pluginName 对齐）*/
+  name: string
+  marketplace: string
+  displayName?: string
+  displayNameI18n?: Record<string, string>
+  icon?: string
+}
+
+/** plugins/list 条目（内置/已装插件清单；只取设置页展示需要的字段）*/
+export interface PluginListEntry {
+  id: string
+  name: string
+  description?: string
+  version?: string
+  enabled: boolean
+  /** official=内置，cache=从市场安装，inline/其它=本地目录 */
+  source: string
+  marketplace?: string
+  author?: string
+}
+
+export interface PluginsOverviewData {
+  marketplaces: PluginMarketplaceSummary[]
+  availablePlugins: PluginAvailableSummary[]
+  installedPlugins: PluginInstalledSummary[]
+  restorableBuiltins: PluginAvailableSummary[]
+  diagnostics: PluginDiagnostic[]
+  capability: { supported: boolean; reason?: string }
+  /** plugins/list 全量清单（非 cache 源 = 内置插件，含 enabled 状态）*/
+  plugins?: PluginListEntry[]
+}
+
 /** 斜杠命令项（输入框 / 快捷选择，Kotlin 端磁盘扫描）*/
 export interface SlashCommand {
   /** 命令名（不含斜杠），如 code-review、review:code */
@@ -1221,6 +1377,8 @@ export interface McpServerInfo {
   /** 信任评审数据（mcp/list 的 workspaceTrust 原样；untrusted 条目的「信任」按钮数据源）*/
   trustReview?: { declarationDigest: string; sourcePaths?: string[]; display?: string; trusted?: boolean; configuredEnabled?: boolean; transport?: string }
   pluginName?: string
+  /** 展示名：runtime 命名空间 plugin:<插件>:<服务> 解出的服务名（缺省用 name）*/
+  displayName?: string
   /** connecting | connected | disabled | disconnected | failed | untrusted（null=未知）*/
   status?: string
   toolCount?: number
@@ -1349,8 +1507,8 @@ export interface EnvCliStatus {
   found: boolean
   /** 形如 "0.16.5"（spawn `node <cli> --version`）；探测失败缺省 */
   version?: string
-  /** 协议代际标签："v1" = 内置渠道体系（config.json）/ "v2" = 供应商注册表体系（provider_config.json + 账号渠道）；判代失败缺省 */
-  generation?: string
+  /** ZCode 客户端版本（形如 "3.14.3"，读客户端安装目录 app.asar）；读不到缺省（不展示 chip） */
+  clientVersion?: string
   error?: string
   code?: string
   arg?: string
@@ -1390,6 +1548,12 @@ export interface AutoArchiveRecord {
   count: number
   workspace?: string
   sessions: AutoArchivedSessionRef[]
+}
+
+/** 模型目录条目附带的能力（接口给出时才有；用于新增行预填上下文/最大输出）*/
+export interface ProviderModelMeta {
+  context?: number
+  output?: number
 }
 
 export type JavaResponse =
@@ -1480,6 +1644,9 @@ export type JavaResponse =
   | { op: 'steerMessage'; sessionId: string; accepted?: boolean; delivery?: string; queueItemId?: string; error?: string }
   /** cancelSteer 应答：removed=true 已撤销（清 chip + 队列条目回插）；false=已注入落位（queue.itemMissing），提示不可撤 */
   | { op: 'cancelSteer'; sessionId: string; queueItemId: string; removed: boolean; error?: string }
+  /** compactContext 应答：accepted=true 压缩回合已起（UI 由 turn.started/turn.completed 驱动）；
+   *  false=受理失败（清压缩态 + 队列照常发出 + 错误条） */
+  | { op: 'contextCompact'; sessionId: string; accepted: boolean; error?: string }
   /** promoteQueuedInput 应答（缺陷FD 兜底）：发送被服务端静默降级进队列后的促发结果。
    *  ok=true 已促发执行；ok=false 时 removed=true 条目已取消（前端回插本地队列重发）/
    *  removed=false 条目已不存在（已落位或他方促发中，前端不重发）/ 缺省=促发与删除都失败 */
@@ -1609,6 +1776,9 @@ export type JavaResponse =
   | { op: 'modelSetProviderKey'; ok: boolean; providerId: string; cleared: boolean }
   /** 自定义渠道增/改/删回包：ok=false 时 error 在编辑弹窗内提示（不进全局错误条）*/
   | { op: 'modelProviderSaved'; ok: boolean; action: 'add' | 'update' | 'remove'; providerId: string; error?: string }
+  /** 渠道模型拉取回包：models 去重排序；meta 为可选的上下文/输出能力；ok=false 时
+   *  errorKind/errorStatus/errorDetail 为结构化失败原因（文案在弹窗内按语言渲染） */
+  | { op: 'providerModelsFetched'; ok: boolean; models: string[]; meta?: Record<string, ProviderModelMeta>; errorKind?: string; errorStatus?: number; errorDetail?: string }
   | { op: 'modelProvidersReordered'; ok: boolean }
   /** 重迁回包：migrated = 迁入渠道显示名（空 = 旧配置无可迁移渠道）；ok=false 时 error 有文案 */
   | { op: 'modelRemigrated'; ok: boolean; migrated?: string[]; error?: string }
@@ -1636,12 +1806,18 @@ export type JavaResponse =
   | { op: 'sessionDebug'; sessionId: string; rounds?: SessionDebugRound[]; cache?: SessionDebugSummary['cache'] }
   /** P2 同 usageError：streaming 期轮询失败静默（会话未 active / agent 刚重启快照为空）*/
   | { op: 'sessionDebugError'; sessionId: string; message: string }
+  /** 当前会话累计 token（session/usage）；error 时静默保留旧值 */
+  | { op: 'sessionUsage'; sessionId: string; data?: SessionUsageData; error?: string }
+  | { op: 'sessionUsageError'; sessionId: string; message: string }
   // providerId/providerName：monitor 三路 HTTP 实际取 key 的渠道（回退链不筛身份，
   // 可能落到非 coding-plan 渠道，用量页据此提示数据口径）
   | { op: 'quota'; data?: QuotaData | null; error?: string; providerId?: string; providerName?: string; providerKeyMasked?: string }
   /** 额度历史采样（op=getQuotaHistory 的响应，ts 升序）*/
   | { op: 'quotaHistory'; data?: QuotaHistorySample[]; error?: string }
   | { op: 'appUsage'; data?: AppUsageData | null; error?: string }
+  /** getUsageByWorkspace 应答：error=库结构不符/读取失败（只在区块内提示，不影响应用用量）；
+   *  reason='schemaMismatch' = 用量库与当前 CLI 结构不符（前端按语言渲染）*/
+  | { op: 'usageByWorkspace'; data?: UsageByWorkspaceData | null; error?: string; reason?: string }
   | { op: 'modelUsage'; data?: ModelUsageData | null; error?: string; providerId?: string; providerName?: string; providerKeyMasked?: string }
   | { op: 'toolUsage'; data?: ToolUsageData | null; error?: string; providerId?: string; providerName?: string; providerKeyMasked?: string }
   | { op: 'fileOpened' }
@@ -1687,10 +1863,23 @@ export type JavaResponse =
   | { op: 'mcpServerSaved'; ok: boolean; name?: string; scope: string; error?: string }
   /** op=mcpDeleteServer 的响应（ok=false 时 error = 列表红条展示）*/
   | { op: 'mcpServerDeleted'; ok: boolean; name?: string; scope?: string; error?: string }
+  /** op=mcpSetServerEnabled 的响应（ok=false 时 error = 列表红条展示）*/
+  | { op: 'mcpServerEnabled'; ok: boolean; name?: string; enabled?: boolean; scope?: string; error?: string }
   /** op=mcpTrustServer 的响应（ok=false 时 error = 列表红条展示；digest 过期提示刷新重试）*/
   | { op: 'mcpServerTrusted'; ok: boolean; name?: string; error?: string }
   /** MCP 连接日志条目（McpLogReader 读 CLI jsonl，中文摘要已拼好）*/
   | { op: 'mcpLogs'; logs: McpLogEntry[] }
+  /** 插件市场总览（supported=false = 当前 CLI 无插件市场能力）*/
+  | { op: 'pluginsOverview'; supported: boolean; data?: PluginsOverviewData; error?: string }
+  /** 插件展示元数据（error 存在 = 读取失败；页面退回插件名与默认图标）*/
+  | { op: 'pluginMeta'; meta?: PluginMetaInfo[]; error?: string }
+  /** 插件组件明细（详情页；unsupported=true = 老 CLI 无 plugins/describe，只展示 listing）*/
+  | { op: 'pluginsDescribe'; pluginName?: string; ok?: boolean; unsupported?: boolean; result?: PluginsDescribeData; error?: string }
+  /** 插件市场写操作回执（安装/启停/卸载/更新/恢复内置）*/
+  | { op: 'pluginsOperation'; action: 'install' | 'setEnabled' | 'uninstall' | 'update' | 'restoreBuiltin'; ok: boolean; error?: string }
+  /** 取消在途插件操作回执：cancelled=true 已中止（随后 pluginsOperation 会带失败到达）；
+   *  false=无在途操作（已完成/不存在）*/
+  | { op: 'pluginsOperationCancelled'; cancelled: boolean; error?: string }
   /** 模型调用轨迹（ModelIoTrajectoryReader 读 model-io jsonl；error 存在 = 读取失败）*/
   | { op: 'modelTrajectoryResult'; sessionId: string; records?: TrajectoryRecord[]; sourceFiles?: string[]; truncated?: boolean; totalCount?: number; error?: string }
   /** envStatus 存在 = 环境前置检查失败（EnvCheckException），前端据此刷新环境提醒条；
@@ -1698,7 +1887,9 @@ export type JavaResponse =
    *  sessionId 存在 = send 来源错误附带的目标会话（落位看门狗快路定位凭据用）；
    *  reason='coldBoot' = 冷启动载入窗口（Java 按驻留账本水位判定，2026-11-13 案例）：
    *  -32004 家族在刚重启后是服务端冷启动载入重会话而非槽位满，前端据此走
-   *  冷启动文案（结构化判据优先于 message 文本正则） */
+   *  冷启动文案（结构化判据优先于 message 文本正则）；
+   *  reason='sendTimeout' = session/send 请求超时（受理未知，请求可能仍在服务端
+   *  队列）：前端保留落位哨兵继续确认，不按发送失败退回队列（issue#58） */
   | { op: 'error'; message: string; envStatus?: EnvStatus; sourceOp?: string; sessionId?: string; reason?: string }
   /** app-server stderr 解析出的后端模型 API 错误（APICallError 兜底通道）：
    *  429 配额超限等被服务端按可重试分类退避重试，turn 终止帧迟迟不发时的第一现场 */
@@ -2103,6 +2294,26 @@ export interface AppUsageData {
   models?: AppModelUsage[]
   tools?: AppToolUsage[]
   dailyModelUsage?: { date?: string; models?: { modelId?: string; totalTokens?: number }[] }[]
+}
+
+/** 一个工作区（目录）在时间窗内的用量（按工作区聚合）*/
+export interface WorkspaceUsageRow {
+  /** 目录原始写法（同一目录的斜杠/大小写变体已合并，这里取请求最多的那种）*/
+  path: string
+  requests: number
+  sessions: number
+  totalTokens: number
+  inputTokens: number
+  outputTokens: number
+  cacheReadTokens: number
+}
+
+/** 按工作区聚合（只读本地用量库；totalTokens 为窗口内全部请求，各工作区之和与之相等）*/
+export interface UsageByWorkspaceData {
+  range: AppUsageRange
+  totalTokens: number
+  requests: number
+  workspaces: WorkspaceUsageRow[]
 }
 
 /** worktree 会话元数据（0.4.6，spec #52）：Java 列表合并/创建响应注入，chip 与打开锚定用 */

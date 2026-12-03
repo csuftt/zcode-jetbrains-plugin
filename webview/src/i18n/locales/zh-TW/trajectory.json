@@ -24,7 +24,7 @@
     "compact": "上下文壓縮",
     "promptEnhance": "提示優化",
     "targetCompletion": "目標驗證",
-    "subagent": "子智慧體",
+    "subagent": "子代理",
     "sidecar": "輔助請求",
     "unknown": "未知來源"
   },

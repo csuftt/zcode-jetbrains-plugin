@@ -5,6 +5,7 @@ import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.boolean
 import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import java.io.File
@@ -240,8 +241,9 @@ object SlashCommandScanner {
         val cacheDir = File(root, "cache")
         if (!dataDir.isDirectory || !cacheDir.isDirectory) return emptyList()
         val disabled = disabledPluginIds(root)
+        val known = knownPluginIds(root)
         return dataDir.listFiles().orEmpty()
-            .filter { it.isDirectory && it.name.contains('@') && it.name !in disabled }
+            .filter { it.isDirectory && it.name.contains('@') && it.name !in disabled && (known == null || it.name in known) }
             .mapNotNull { data ->
                 val pluginName = data.name.substringBefore('@')
                 val marketplace = data.name.substringAfter('@')
@@ -261,6 +263,52 @@ object SlashCommandScanner {
                 if (runCatching { v.jsonPrimitive.boolean }.getOrNull() == false) id else null
             }.toSet()
         }.getOrElse { emptySet() }
+    }
+
+    /**
+     * 已知插件 id 集合（name@marketplace）：
+     * - installed_plugins.json 的安装记录（含市场已删除但插件仍保留的 orphan 情形）
+     * - marketplaces/<id>/marketplace.json 与 .claude-plugin/marketplace.json 的 plugins[].name
+     *
+     * data/ 目录只是「曾初始化」残留：插件在新市场清单里消失后目录仍在，
+     * 直接按目录枚举会把 CLI 已不加载的陈旧插件（如拆分为 documents/pdf/presentations/
+     * spreadsheets 之前的 document-skills）列进技能/MCP 页。返回 null = 读不到任何
+     * 市场清单（首次启动/结构异常），调用方退回不按清单过滤。
+     */
+    private fun knownPluginIds(root: File): Set<String>? {
+        val ids = LinkedHashSet<String>()
+        var sawManifest = false
+        val installed = File(root, "installed_plugins.json")
+        if (installed.isFile) {
+            runCatching {
+                Json.parseToJsonElement(installed.readText(Charsets.UTF_8)).jsonObject["plugins"]?.jsonArray
+            }.getOrNull()?.forEach { el ->
+                runCatching { el.jsonObject["id"]?.jsonPrimitive?.contentOrNull }.getOrNull()
+                    ?.takeIf { it.isNotBlank() }?.let { ids.add(it) }
+            }
+        }
+        File(root, "marketplaces").listFiles().orEmpty().filter { it.isDirectory }.forEach { marketDir ->
+            for (candidate in listOf(
+                File(marketDir, "marketplace.json"),
+                File(marketDir, ".claude-plugin/marketplace.json"),
+            )) {
+                if (!candidate.isFile) continue
+                val json = runCatching {
+                    Json.parseToJsonElement(candidate.readText(Charsets.UTF_8)).jsonObject
+                }.getOrNull() ?: continue
+                sawManifest = true
+                val marketName = runCatching { json["name"]?.jsonPrimitive?.contentOrNull }.getOrNull()
+                    ?.takeIf { it.isNotBlank() } ?: marketDir.name
+                val plugins = runCatching { json["plugins"]?.jsonArray }.getOrNull() ?: continue
+                plugins.forEach { el ->
+                    val name = runCatching { el.jsonObject["name"]?.jsonPrimitive?.contentOrNull }.getOrNull()
+                        ?.takeIf { it.isNotBlank() } ?: return@forEach
+                    ids.add("$name@$marketName")
+                    ids.add("$name@${marketDir.name}")
+                }
+            }
+        }
+        return if (sawManifest) ids else null
     }
 
     /** 版本目录取语义最新（点分数值比较，0.10.0 > 0.9.0；非数字段按 0）*/
@@ -295,13 +343,36 @@ object SlashCommandScanner {
     /** 解析 YAML frontmatter 首行值（name/description 等单行标量；SkillScanner 共用） */
     internal fun parseFrontmatter(text: String): Map<String, String> {
         val m = FRONTMATTER_RE.find(text) ?: return emptyMap()
+        val lines = m.groupValues[1].lines()
         val map = LinkedHashMap<String, String>()
-        for (line in m.groupValues[1].lineSequence()) {
+        var i = 0
+        while (i < lines.size) {
+            val line = lines[i]
             val idx = line.indexOf(':')
-            if (idx <= 0) continue
+            if (idx <= 0) { i++; continue }
             val key = line.substring(0, idx).trim().lowercase()
-            if (key in map) continue // 首值生效
             var value = line.substring(idx + 1).trim()
+            i++
+            if (key in map) continue // 首值生效（块标量行随后被当作无冒号行跳过）
+            // YAML 块标量：description: > / |（含 -/+ 修饰）——收集后续缩进行
+            if (value.startsWith(">") || value.startsWith("|")) {
+                val folded = value[0] == '>'
+                val body = mutableListOf<String>()
+                var minIndent = Int.MAX_VALUE
+                while (i < lines.size) {
+                    val next = lines[i]
+                    if (next.isBlank()) { body.add(""); i++; continue }
+                    val indent = next.length - next.trimStart().length
+                    if (indent == 0) break
+                    minIndent = minOf(minIndent, indent)
+                    body.add(next)
+                    i++
+                }
+                if (minIndent == Int.MAX_VALUE) minIndent = 0
+                val cleaned = body.map { if (it.length >= minIndent) it.substring(minIndent) else it.trimStart() }
+                    .dropLastWhile { it.isBlank() }
+                value = if (folded) foldBlockScalar(cleaned) else cleaned.joinToString("\n") { it.trimEnd() }
+            }
             // 去掉首尾引号
             if (value.length >= 2 && value.first() == value.last() && (value.first() == '"' || value.first() == '\'')) {
                 value = value.substring(1, value.length - 1)
@@ -309,6 +380,22 @@ object SlashCommandScanner {
             map[key] = value
         }
         return map
+    }
+
+    /** YAML `>` 折叠：连续非空行用空格连接，空行保留为换行 */
+    private fun foldBlockScalar(lines: List<String>): String {
+        val sb = StringBuilder()
+        var pendingBlank = false
+        for (line in lines) {
+            if (line.isBlank()) {
+                if (sb.isNotEmpty()) pendingBlank = true
+                continue
+            }
+            if (sb.isNotEmpty()) sb.append(if (pendingBlank) '\n' else ' ')
+            sb.append(line.trim())
+            pendingBlank = false
+        }
+        return sb.toString()
     }
 
     private fun isUserInvocable(fm: Map<String, String>): Boolean {

@@ -24,6 +24,82 @@ export interface ChangelogEntry {
 
 export const CHANGELOG_DATA: ChangelogEntry[] = [
   {
+    "version": "0.4.8",
+    "date": "2026-12-03",
+    "zh": {
+      "sections": [
+        {
+          "title": "适配",
+          "items": [
+            "**CLI 4.1 的文件更改事件口径**：4.1 起更改事件按检查点增量投影，回合进行中每写一次文件就刷新一次，导致「更改」条提前出条、展开明细读取失败；现已恢复稳定口径——回合中不出条，回合结束统一落地累计值。"
+          ]
+        },
+        {
+          "title": "新增",
+          "items": [
+            "**插件市场**：设置页新增「插件」分区——市场总览、搜索与分类、安装、启停、卸载、更新、恢复内置一应俱全；插件卡片进入详情页（图标、描述、组件分区、信息与高级信息）；安装与启停等长操作可取消；旧版 CLI 自动降级为只读清单。",
+            "**插件 MCP 自动发现**：插件清单声明的 MCP 服务器自动进入 MCP 列表（地址占位符按插件根展开），MCP 与技能卡片改用插件头像与本地化名称，MCP 卡片上直接启停。",
+            "**模型渠道一键拉取模型**：编辑弹窗新增「拉取模型」（OpenAI 兼容 /models 与 Anthropic /v1/models），按接口预填上下文长度与最大输出，失败回退手填；拉取失败的提示按错误种类本地化显示。",
+            "**上下文自动压缩**：行为设置新增「上下文压缩」开关与阈值（窗口百分比，默认关闭，开启默认 60%）；回合结束达到阈值先压缩再发送排队消息，不打断进行中的回合，后台任务、子代理等在途场景自动让位到下一回合；压后仍超阈值只提示一次，不再反复压缩。",
+            "**按工作区用量统计**：用量页新增「按工作区」表——目录名与全路径两行展示、占比条、限高滚动，统计口径与官方 usage/stats 一致；上下文悬浮框的「已用」行尾弱化显示当前压缩阈值。",
+            "**会话用量标注**：助手消息底部显示本轮输入 / 输出 token（行为设置开关，默认开启）；上下文环弹层新增本会话累计用量（悬停懒加载）。",
+            "**额度趋势当日档**：区间档位扩展为当日 / 近 7 天 / 近 30 天（当日从本地零点起算），档位顺序与用量明细一致。",
+            "**发送超时可配置**：行为设置新增发送确认超时时长（10~120 秒，默认 30 秒），慢环境可调大减少误报。",
+            "**回合折叠区分结论与过程插播**：结论之后成片的过程输出整段折叠，不再把进度说明当结论外露。",
+            "**环境页显示客户端版本**：环境设置的 CLI 版本旁新增 ZCode 客户端版本标识（读不到不展示）；移除「供应商注册表体系」判代徽章。",
+            "**设置页布局**：左栏图标下常显文字标签、宽度自适应，条目按使用频率重排；主题卡片、字体 / 语言下拉与色板行随主界面宽度自适应；内置子代理卡片的模型与思考深度下拉改两列定宽，长模型名不再顶歪。",
+            "**术语统一**：中文界面与报错统一为「子代理」。"
+          ]
+        },
+        {
+          "title": "修复",
+          "items": [
+            "修复冷启动载入窗口期卡死（issue #57）：服务端载入耗时超过插件固定超时的会话，此前聊天区空白、模型选择器停在未选择，只能手动切走切回；现在失败后自动多档重试补拉设置与历史，就绪即恢复；读设置不再下载整条会话转录（大会话 14.9MB 降到 5KB），载入与轮询开销大幅下降。",
+            "修复发送超时被误判为失败导致重复发送（issue #58）：超时改按「受理未知」处理，保留原消息气泡并延期探测落位，已落位则忽略迟到回执，不再重发同一条；默认超时 10 秒放宽到 30 秒。",
+            "修复工具输出中的 URL 形态路径被当作 UNC 网络路径探测：Windows 上单次阻塞十余秒，且该逻辑跑在协议读线程上，连带堵死 app-server 事件循环、进程被判死重建；现在字面白名单先行判定，URL 与越界路径不触盘直接跳过。",
+            "修复知识库 MCP 删除不存在的条目虚报成功：现在返回条目不存在，与更新、移动的报错口径一致。"
+          ]
+        }
+      ]
+    },
+    "en": {
+      "sections": [
+        {
+          "title": "Adapted",
+          "items": [
+            "**File-change event semantics of CLI 4.1**: since 4.1 change events are projected incrementally per checkpoint, refreshing every time a file is written mid-turn, which made the \"Changes\" row appear prematurely and its detail view fail to load; the stable semantics are restored — no row during a turn, the accumulated value lands when the turn ends."
+          ]
+        },
+        {
+          "title": "Added",
+          "items": [
+            "**Plugin marketplace**: a new \"Plugins\" section in settings — marketplace overview, search and categories, install, enable/disable, uninstall, update, and restoring built-ins; plugin cards open a detail page (icon, description, component sections, info and advanced info); long operations like install and enable/disable can be cancelled; older CLIs degrade to a read-only list.",
+            "**Plugin-declared MCP auto-discovery**: MCP servers declared in plugin manifests appear in the MCP list automatically (address placeholders expand against the plugin root); MCP and skill cards use the plugin avatar and localized names, with an enable/disable toggle right on the MCP card.",
+            "**One-click model fetching for channels**: the edit dialog gains \"Fetch models\" (OpenAI-compatible /models and Anthropic /v1/models), prefilling context length and max output per the API, falling back to manual entry on failure; fetch errors are localized by kind.",
+            "**Context auto-compaction**: a \"Context compaction\" toggle with threshold in behavior settings (window percentage, off by default, 60% when enabled); when a turn ends above the threshold, compaction runs before queued messages are sent, never interrupting an in-flight turn — background tasks, subagents and other in-flight work yield to the next turn; if still above the threshold after compacting it only hints once instead of compacting repeatedly.",
+            "**Usage by workspace**: a \"By workspace\" table on the usage page — directory name plus full path on two lines, share bars, capped scrolling; figures match the official usage/stats. The context hover's \"used\" row shows the current compaction threshold in a subdued style.",
+            "**Per-session usage**: assistant messages show this turn's input / output tokens (a behavior-settings toggle, on by default); the context-ring popup shows the session's cumulative usage (lazy-loaded on hover).",
+            "**Today range for the quota trend**: range options extend to Today / 7 days / 30 days (today starts at local midnight), matching the usage-detail ordering.",
+            "**Configurable send timeout**: behavior settings gain the send-confirmation timeout (10–120 s, default 30 s) so slower environments can raise it and avoid false alarms.",
+            "**Turn folding separates conclusions from interludes**: procedural output after a conclusion folds as a whole, no longer leaking progress notes as conclusions.",
+            "**Client version in the environment page**: next to the CLI version, the environment settings show the ZCode client version (hidden when unreadable); the \"provider registry generation\" badge is removed.",
+            "**Settings layout**: the left rail shows text labels under icons with adaptive width, entries reordered by frequency of use; theme cards, font / language dropdowns and the palette row adapt to the main width; built-in subagent cards lay out model and thought-depth dropdowns in a fixed two-column grid so long model names no longer skew the card.",
+            "**Terminology**: the Chinese UI and errors consistently say 子代理 (subagent)."
+          ]
+        },
+        {
+          "title": "Fixed",
+          "items": [
+            "Fixed cold-start sessions getting stuck in the loading window (issue #57): sessions whose server-side load exceeded the plugin's fixed timeouts previously left the chat blank and the model selector stuck on \"not selected\" until manually switching away and back; they now retry in escalating tiers, re-pull settings and history, and recover once ready; reading settings no longer downloads the whole session transcript (14.9 MB down to 5 KB for large sessions), slashing load and polling overhead.",
+            "Fixed send timeouts being misjudged as failures and causing duplicate sends (issue #58): a timeout is now treated as \"delivery unknown\" — the original message bubble is kept and settlement is probed later; once settled, late receipts are ignored and the same message is never resent; the default timeout was relaxed from 10 s to 30 s.",
+            "Fixed URL-shaped paths in tool output being probed as UNC network paths: on Windows a single probe blocked for over ten seconds on the protocol reader thread, which stalled the app-server event loop until the process was declared dead and rebuilt; a literal whitelist check now runs first and URL / out-of-bounds paths are skipped without touching the disk.",
+            "Fixed knowledge-base MCP deletions of nonexistent entries falsely reporting success: they now return \"entry not found\", consistent with update and move."
+          ]
+        }
+      ]
+    }
+  },
+  {
     "version": "0.4.7",
     "date": "2026-11-25",
     "zh": {

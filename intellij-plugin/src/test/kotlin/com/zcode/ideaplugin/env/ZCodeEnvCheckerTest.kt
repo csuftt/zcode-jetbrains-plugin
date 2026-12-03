@@ -341,8 +341,12 @@ class ZCodeEnvCheckerTest {
         assertTrue(s.cli.found, "本机应有标准位置 ZCode: ${s.cli.error}")
         assertTrue(!s.cli.version.isNullOrBlank() && Regex("""\d+\.\d+\.\d+""").matches(s.cli.version!!),
             "CLI 版本应探测成功且形如 N.N.N: ${s.cli.version}")
-        // 判代标识恒有值（fail-soft 总有结果），且取值合法
-        assertTrue(s.cli.generation in listOf("v1", "v2"), "generation 应为 v1/v2: ${s.cli.generation}")
+        // 客户端版本 chip 数据（读客户端安装目录 app.asar；手动配置无客户端时可缺省）
+        println("✅ 客户端版本: ${s.cli.clientVersion}")
+        assertTrue(
+            s.cli.clientVersion == null || Regex("""\d+\.\d+\.\d+""").matches(s.cli.clientVersion!!),
+            "客户端版本应形如 N.N.N: ${s.cli.clientVersion}",
+        )
     }
 
     @Test
@@ -366,14 +370,15 @@ class ZCodeEnvCheckerTest {
 
     @Test
     fun `statusJson 字段结构与前端契约对齐`() {
-        val cli = okCli().copy(version = "0.16.5", generation = "v2")
+        val cli = okCli().copy(version = "0.16.5", clientVersion = "3.14.3")
         val json = ZCodeEnvChecker.statusJson(EnvStatus(okNode(), cli))
         val node = json["node"]!!.jsonObject
         assertEquals("/usr/bin/node", node["path"]!!.jsonPrimitive.content)
         assertEquals("v20.11.1", node["version"]!!.jsonPrimitive.content)
         assertEquals(18, node["minVersion"]!!.jsonPrimitive.content.toInt())
         assertEquals("0.16.5", json["cli"]!!.jsonObject["version"]!!.jsonPrimitive.content)
-        assertEquals("v2", json["cli"]!!.jsonObject["generation"]!!.jsonPrimitive.content)
+        assertEquals("3.14.3", json["cli"]!!.jsonObject["clientVersion"]!!.jsonPrimitive.content)
+        assertTrue("generation" !in json["cli"]!!.jsonObject, "判代 chip 已撤出，JSON 不应再含 generation")
         assertEquals(true, json["allOk"]!!.jsonPrimitive.content.toBoolean())
         assertTrue("credentials" !in json, "凭证状态已撤出，JSON 不应再含 credentials 节点")
 
@@ -387,6 +392,7 @@ class ZCodeEnvCheckerTest {
         assertTrue("path" !in bad["node"]!!.jsonObject, "null path 应省略")
         assertTrue("version" !in bad["node"]!!.jsonObject)
         assertTrue("version" !in bad["cli"]!!.jsonObject, "探测失败的 cli version 应省略")
+        assertTrue("clientVersion" !in bad["cli"]!!.jsonObject, "读不到客户端版本时 clientVersion 应省略")
         assertFalse(bad["allOk"]!!.jsonPrimitive.content.toBoolean())
     }
     // ============ resolveCliPathForOps（2026-09-18 模型管理链路缺陷修复） ============

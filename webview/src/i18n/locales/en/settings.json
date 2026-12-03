@@ -7,7 +7,7 @@
     "usage": "Usage",
     "memory": "Memory",
     "skills": "Skills",
-    "agents": "Subagents",
+    "agents": "Agents",
     "mcp": "MCP",
     "hooks": "Hooks",
     "browser": "Browser",
@@ -15,7 +15,90 @@
     "other": "Other",
     "processes": "Processes",
     "computer": "Computer Control",
-    "kb": "Knowledge Base"
+    "kb": "Knowledge",
+    "plugins": "Plugins"
+  },
+  "plugins": {
+    "refresh": "Refresh",
+    "searchPlaceholder": "Search plugins",
+    "tabInstalled": "Installed plugins",
+    "tabMarket": "Marketplace",
+    "segmentPublic": "Public",
+    "segmentCommunity": "Community",
+    "segmentPersonal": "Personal",
+    "claudeCodePlugins": "Claude Code plugins",
+    "categoryDeveloperTools": "Developer tools",
+    "categoryProductivity": "Productivity",
+    "categoryUtilities": "Utilities",
+    "categoryFinance": "Finance",
+    "categoryLegal": "Legal",
+    "categoryTemplate": "Template",
+    "categoryOther": "Other",
+    "installedTitle": "Installed",
+    "marketTitle": "Plugin marketplace",
+    "restorableTitle": "Restorable built-in plugins",
+    "builtin": "Built-in",
+    "emptyInstalled": "No plugins installed",
+    "emptyMarket": "No matching plugins",
+    "loading": "Loading plugins…",
+    "error": "Failed to load: {{error}}",
+    "unsupported": "This CLI does not support the plugin marketplace",
+    "unsupportedHint": "Upgrade the ZCode CLI and try again",
+    "retry": "Retry",
+    "install": "Install",
+    "installing": "Installing…",
+    "installed": "Installed",
+    "enabled": "Enabled",
+    "disabled": "Disabled",
+    "enable": "Enable",
+    "disable": "Disable",
+    "uninstall": "Uninstall",
+    "moreActions": "More actions",
+    "update": "Update",
+    "restore": "Restore",
+    "desktopOnly": "Desktop only",
+    "desktopOnlyHint": "This plugin needs the ZCode desktop renderer and is not usable in the JetBrains plugin",
+    "version": "v{{version}}",
+    "scopeUser": "User",
+    "scopeWorkspace": "Workspace",
+    "confirmUninstallTitle": "Uninstall plugin",
+    "confirmUninstallBody": "Uninstall \"{{name}}\"? Its skills, commands, MCP servers and hooks will be removed.",
+    "opFailed": "Operation failed: {{error}}",
+    "cancelOperation": "Cancel",
+    "cancelling": "Cancelling…",
+    "cancelUnavailable": "Operation already finished or cannot be cancelled",
+    "newSessionHint": "New sessions pick up changes after install or toggle",
+    "diagnostics": "Diagnostics",
+    "showAll": "Show all ({{count}})",
+    "showLess": "Show less",
+    "detailBack": "Back",
+    "detailLoading": "Loading plugin components…",
+    "detailFailed": "Failed to load plugin details",
+    "paidPlan": "Coding Plan",
+    "sectionMcp": "MCP Servers",
+    "sectionSkills": "Skills",
+    "sectionCommands": "Commands",
+    "sectionAgents": "Agents",
+    "sectionHooks": "Hooks",
+    "infoTitle": "Info",
+    "infoDeveloper": "Developer",
+    "infoCategory": "Category",
+    "infoVersion": "Version",
+    "advancedTitle": "Advanced",
+    "advancedId": "Plugin ID",
+    "advancedMarketplace": "Marketplace",
+    "advancedSource": "Source",
+    "advancedScope": "Scope",
+    "advancedInstallPath": "Install path",
+    "advancedInstalledAt": "Installed at",
+    "advancedUpdateStatus": "Update status",
+    "advancedLatestVersion": "Latest version",
+    "advancedPublisher": "Publisher type",
+    "advancedPublisherOfficial": "Official",
+    "advancedPublisherCommunity": "Community",
+    "advancedRegions": "Regions",
+    "advancedComponents": "Component types",
+    "advancedHomepage": "Homepage"
   },
   "processesView": {
     "desc": "One resident app-server per project window, shared across tabs. Killing a process interrupts any running turn; it respawns automatically on next use.",
@@ -161,16 +244,8 @@
       "placeholder": "Leave empty to auto-detect the standard install location",
       "hint": "Path to zcode.cjs (fill in for non-standard installs). File existence is verified on save; clear and save to restore auto-detection",
       "found": "Found",
-      "generation": {
-        "v1": {
-          "label": "Builtin channel system",
-          "hint": "Channel system v1: model channels come from the client login (config.json); API keys can be managed inside the plugin"
-        },
-        "v2": {
-          "label": "Provider registry system",
-          "hint": "Channel system v2: model channels are managed by the provider registry — custom providers (provider_config.json) are editable in the plugin, and official account channels (OAuth sign-in) are resolved and activated by the plugin"
-        }
-      }
+      "clientVersionBadge": "Client {{version}}",
+      "clientVersionHint": "ZCode client version (read from the client install directory); hidden when zcode.cjs is set to a script outside the client"
     },
     "cdp": {
       "label": "CDP Port File",
@@ -212,6 +287,21 @@
       "hint": "Plan approvals keep the 5-minute timeout; independent of the client setting",
       "onHint": "Click to disable auto-continue",
       "offHint": "Click to enable auto-continue"
+    },
+    "autoCompactTitle": "Context compaction",
+    "autoCompact": {
+      "title": "Auto-compact at threshold",
+      "desc": "When a turn ends and context usage has reached the threshold, compact before continuing",
+      "hint": "The built-in auto-compact only fires near the window limit; this compacts earlier at your threshold",
+      "enabledHint": "The session is unavailable while compacting; triggers only at turn end and will not repeat if usage stays above the threshold",
+      "onHint": "Click to disable auto-compact",
+      "offHint": "Click to enable auto-compact",
+      "thresholdLabel": "Threshold (% of window)"
+    },
+    "sendTimeoutTitle": "Send confirmation",
+    "sendTimeout": {
+      "label": "Send confirmation timeout (seconds)",
+      "hint": "How long to wait for the server to accept a send. A timeout is not a failure: the message may still be queued server-side; the plugin keeps verifying delivery and will not auto-resend. Increase for large sessions or slow machines."
     },
     "enhanceTitle": "Prompt Enhancer",
     "enhanceEnabled": {
@@ -268,6 +358,13 @@
       "saved": "Saved",
       "placeholder": "e.g. use feat#/fix# type markers (no scope parentheses); body summarizes what & why first",
       "hint": "Takes priority over the built-in spec; recent commit subjects are auto-referenced for style. Leave empty for the default style."
+    },
+    "turnTokensTitle": "Per-turn token labels",
+    "turnTokens": {
+      "title": "Per-turn token labels",
+      "desc": "Show this turn’s input/output tokens under each assistant reply",
+      "onHint": "Click to enable per-turn token labels",
+      "offHint": "Click to disable per-turn token labels"
     }
   }
 }

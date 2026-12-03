@@ -140,10 +140,15 @@
   row-gap: 6px;
 }
 
-/* 模型 + 思考深度成组：宽面板右对齐同一行，窄面板整组换行；组内只让模型下拉
-   收缩（min-width:0），思考深度下拉始终可见 */
+/* 模型 + 思考深度成组：宽面板右对齐同一行，窄面板整组换行。
+   用两列定宽栅格而不是 flex：原生 select 按内容自适应，模型名长短不一
+   （GLM-5.3 / deepseek-v4.1-flash-1017）会让两张卡的模型下拉左右边缘对不齐；
+   且有的卡（继承默认）没有档位下拉，纯 flex 靠右对齐时那一格会整列右移。
+   定宽轨道后两行同一竖线，缺档位下拉的卡也留出空列。轨道取 minmax(0,…)
+   以便极窄面板仍可收缩 */
 .agent-builtin-card__controls {
-  display: flex;
+  display: grid;
+  grid-template-columns: minmax(0, 150px) minmax(0, 96px);
   align-items: center;
   gap: 8px;
   margin-left: auto;
@@ -171,7 +176,6 @@
   font-family: inherit;
   outline: none;
   cursor: pointer;
-  flex-shrink: 0;
 
   &:focus {
     border-color: var(--accent-primary);
@@ -184,16 +188,13 @@
   }
 }
 
-.agent-builtin-card__model {
-  flex: 1 1 auto;
-  min-width: 0;
-  max-width: 240px;
-  text-overflow: ellipsis;
-}
-
-/* 思考深度下拉不参与收缩：宁可模型名截断，档位入口必须在场 */
+/* 两个下拉都占满各自栅格轨道：同一列恒等宽，长模型名/长档位名截断显示，
+   完整候选在展开的原生列表里可见 */
+.agent-builtin-card__model,
 .agent-builtin-card__level {
-  flex-shrink: 0;
+  width: 100%;
+  min-width: 0;
+  text-overflow: ellipsis;
 }
 
 /* 生效时机说明：接在 desc 后面的独立一句，靠间距断句（西文不能靠空格、中文不用空格）*/

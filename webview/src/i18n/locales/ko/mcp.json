@@ -12,6 +12,11 @@
   "loadingConfig": "MCP 설정 읽는 중…",
   "empty": "구성된 MCP 서버 없음",
   "emptyHint": "~/.zcode/cli/config.json의 mcp.servers에 추가하거나 MCP가 포함된 플러그인을 설치하세요",
+  "installedSection": "설치됨",
+  "noUserServers": "수동으로 추가한 MCP 서버가 없습니다",
+  "enableHint": "이 서버 사용",
+  "disableHint": "이 서버 사용 안 함",
+  "toggleFailed": "전환 실패: {{error}}",
   "scope": {
     "user": "전역",
     "project": "프로젝트",

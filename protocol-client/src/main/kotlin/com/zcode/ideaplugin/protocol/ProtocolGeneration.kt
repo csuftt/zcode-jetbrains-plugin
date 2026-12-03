@@ -50,6 +50,13 @@ object ProtocolGenerations {
     /** zcode.cjs → mcp 两键有无，同 [cache] 的 (mtime, size) 缓存口径 */
     private val mcpKeysCache = ConcurrentHashMap<Path, Pair<Pair<Long, Long>, Boolean>>()
 
+    /** session/read 参数 contentProfile 的枚举字面量（zod `enum(["full","index"])`），
+     *  cjs 里只此一处，作该键有无的探测标记 */
+    private val CONTENT_PROFILE_MARKER = "enum([\"full\",\"index\"])".toByteArray(Charsets.US_ASCII)
+
+    /** zcode.cjs → session/read 是否实含 contentProfile，同 [cache] 的 (mtime, size) 缓存口径 */
+    private val contentProfileCache = ConcurrentHashMap<Path, Pair<Pair<Long, Long>, Boolean>>()
+
     fun detect(zcodePath: Path, home: String = System.getProperty("user.home") ?: "."): ProtocolGeneration {
         try {
             if (Files.isRegularFile(zcodePath)) {
@@ -108,6 +115,29 @@ object ProtocolGenerations {
             }
         }
         return false
+    }
+
+    /**
+     * 当代 cjs 的 session/read 参数 schema 是否实含 contentProfile（"full" | "index"）。
+     * 只取 runtime / goalStats 的读取带上 contentProfile=index 可把应答降到约 1/3；schema 是
+     * strict 的，键不在的旧版会 -32602 拒整条，而 contextUsage 是流式期间的高频轮询——故与
+     * [probeMcpServerKeys] 同款按 cjs 内容探测、同缓存口径。
+     *
+     * @return true/false = 键的有无；null = cjs 不可读不可判（调用方保守不下发，回到全量读取）
+     */
+    fun probeSessionReadContentProfile(zcodePath: Path?): Boolean? {
+        if (zcodePath == null) return null
+        return try {
+            if (!Files.isRegularFile(zcodePath)) return null
+            val attrs = Files.readAttributes(zcodePath, java.nio.file.attribute.BasicFileAttributes::class.java)
+            val key = attrs.lastModifiedTime().toMillis() to attrs.size()
+            contentProfileCache[zcodePath]?.let { (k, v) -> if (k == key) return v }
+            val has = containsBytes(zcodePath, CONTENT_PROFILE_MARKER)
+            contentProfileCache[zcodePath] = key to has
+            has
+        } catch (_: Exception) {
+            null
+        }
     }
 
     /**

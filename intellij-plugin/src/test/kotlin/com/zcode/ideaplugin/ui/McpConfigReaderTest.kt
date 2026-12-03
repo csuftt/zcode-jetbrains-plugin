@@ -181,4 +181,23 @@ class McpConfigReaderTest {
         val json = McpConfigReader.toProtocolParam(entry, "E:/ws").toString()
         assertFalse(json.contains("Authorization"), "跨 origin 不得携带身份头：$json")
     }
+
+    @Test
+    fun `插件清单 mcpServers 被扫描且插件根占位符可展开`() {
+        // image-generation 这类插件只在 .zcode-plugin/plugin.json 里声明 mcpServers
+        //（没有 .mcp.json）：CLI 运行时以 plugin:image-generation:image_generation 上报，
+        // 磁盘扫描必须读清单，否则设置页工具列表找不到服务器定义。
+        val servers = McpConfigReader.scan(null)
+        val target = servers.firstOrNull { it.name == "image_generation" && it.pluginName == "image-generation" }
+        if (target == null) {
+            println("⚠️ 本机无 image-generation 插件，跳过")
+            return
+        }
+        assertEquals("node", target.command)
+        assertNotNull(target.pluginRoot, "清单条目应带插件根目录")
+        assertTrue(target.args.any { it.contains("\${ZCODE_PLUGIN_ROOT}") }, "args 保留占位符原文")
+        val launch = assertNotNull(McpConfigReader.resolvedStdioLaunch(target, "G:/mock/ws"))
+        assertFalse(launch.second.any { it.contains("\${ZCODE_PLUGIN_ROOT}") }, "展开后不应残留占位符: ${launch.second}")
+        assertTrue(launch.second.any { it.replace('\\', '/').endsWith("/mcp/server.mjs") }, "应解析到插件根下入口: ${launch.second}")
+    }
 }

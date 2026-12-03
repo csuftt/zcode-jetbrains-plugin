@@ -2,8 +2,8 @@
   "title": "設定",
   "backToChat": "チャットに戻る",
   "tabs": {
-    "basic": "基本設定",
-    "models": "モデル管理",
+    "basic": "基本",
+    "models": "モデル",
     "usage": "使用量",
     "memory": "メモリ",
     "skills": "スキル",
@@ -15,7 +15,90 @@
     "other": "その他",
     "processes": "プロセス",
     "computer": "コンピューター操作",
-    "kb": "ナレッジベース"
+    "kb": "ナレッジ",
+    "plugins": "プラグイン"
+  },
+  "plugins": {
+    "refresh": "更新",
+    "searchPlaceholder": "プラグインを検索",
+    "tabInstalled": "インストール済みプラグイン",
+    "tabMarket": "マーケットプレイス",
+    "segmentPublic": "公開",
+    "segmentCommunity": "コミュニティ",
+    "segmentPersonal": "個人",
+    "claudeCodePlugins": "Claude Code プラグイン",
+    "categoryDeveloperTools": "開発者ツール",
+    "categoryProductivity": "生産性",
+    "categoryUtilities": "ユーティリティ",
+    "categoryFinance": "金融",
+    "categoryLegal": "法務",
+    "categoryTemplate": "テンプレート",
+    "categoryOther": "その他",
+    "installedTitle": "インストール済み",
+    "marketTitle": "プラグインマーケット",
+    "restorableTitle": "復元可能な組み込みプラグイン",
+    "builtin": "内蔵",
+    "emptyInstalled": "インストール済みのプラグインはありません",
+    "emptyMarket": "一致するプラグインがありません",
+    "loading": "プラグインを読み込み中…",
+    "error": "読み込み失敗：{{error}}",
+    "unsupported": "現在の CLI はプラグインマーケットに対応していません",
+    "unsupportedHint": "ZCode CLI をアップグレードして再試行してください",
+    "retry": "再試行",
+    "install": "インストール",
+    "installing": "インストール中…",
+    "installed": "インストール済み",
+    "enabled": "有効",
+    "disabled": "無効",
+    "enable": "有効化",
+    "disable": "無効化",
+    "uninstall": "アンインストール",
+    "moreActions": "その他の操作",
+    "update": "更新",
+    "restore": "復元",
+    "desktopOnly": "デスクトップ専用",
+    "desktopOnlyHint": "このプラグインは ZCode デスクトップのレンダラーが必要で、JetBrains プラグインでは使用できません",
+    "version": "v{{version}}",
+    "scopeUser": "ユーザー",
+    "scopeWorkspace": "ワークスペース",
+    "confirmUninstallTitle": "プラグインをアンインストール",
+    "confirmUninstallBody": "「{{name}}」をアンインストールしますか？スキル、コマンド、MCP、フックも削除されます。",
+    "opFailed": "操作失敗：{{error}}",
+    "cancelOperation": "キャンセル",
+    "cancelling": "キャンセル中…",
+    "cancelUnavailable": "操作は完了済みかキャンセルできません",
+    "newSessionHint": "インストールまたは切り替え後、新しいセッションで反映されます",
+    "diagnostics": "診断",
+    "showAll": "すべて表示（{{count}}）",
+    "showLess": "折りたたむ",
+    "detailBack": "戻る",
+    "detailLoading": "プラグインのコンポーネントを読み込み中…",
+    "detailFailed": "プラグイン詳細の読み込みに失敗しました",
+    "paidPlan": "コーディングプラン",
+    "sectionMcp": "MCP サーバー",
+    "sectionSkills": "スキル",
+    "sectionCommands": "コマンド",
+    "sectionAgents": "サブエージェント",
+    "sectionHooks": "Hooks",
+    "infoTitle": "情報",
+    "infoDeveloper": "開発者",
+    "infoCategory": "カテゴリ",
+    "infoVersion": "バージョン",
+    "advancedTitle": "詳細情報",
+    "advancedId": "プラグイン ID",
+    "advancedMarketplace": "マーケット",
+    "advancedSource": "ソース",
+    "advancedScope": "インストール範囲",
+    "advancedInstallPath": "インストールパス",
+    "advancedInstalledAt": "インストール日時",
+    "advancedUpdateStatus": "更新状態",
+    "advancedLatestVersion": "最新バージョン",
+    "advancedPublisher": "公開者タイプ",
+    "advancedPublisherOfficial": "公式",
+    "advancedPublisherCommunity": "コミュニティ",
+    "advancedRegions": "対象リージョン",
+    "advancedComponents": "コンポーネントタイプ",
+    "advancedHomepage": "ホームページ"
   },
   "processesView": {
     "desc": "常駐 app-server はプロジェクトウィンドウごとに 1 つ、タブ間で共有されます。プロセスを終了すると実行中のターンが中断されますが、次回利用時に自動的に再起動されます。",
@@ -161,16 +244,8 @@
       "placeholder": "空欄で標準インストール位置を自動検出",
       "hint": "zcode.cjs のパス（標準以外の位置にインストールした場合に入力）。保存時にファイルの存在を検証。空欄で保存すると自動検出に戻ります",
       "found": "検出済み",
-      "generation": {
-        "v1": {
-          "label": "内蔵チャネル体系",
-          "hint": "チャネル体系 v1：モデルチャネルはクライアントログイン由来（config.json）。API Key はプラグイン内で管理できます"
-        },
-        "v2": {
-          "label": "プロバイダーレジストリ体系",
-          "hint": "チャネル体系 v2：モデルチャネルはプロバイダーレジストリで一元管理。カスタムプロバイダー（provider_config.json）はプラグインで追加・編集でき、公式アカウントチャネル（OAuth ログイン）はプラグインが解決して有効化します"
-        }
-      }
+      "clientVersionBadge": "クライアント {{version}}",
+      "clientVersionHint": "ZCode クライアントのバージョン（クライアントのインストールディレクトリから読み取り）。クライアント以外の zcode.cjs を指定した場合は表示されません"
     },
     "cdp": {
       "label": "CDP ポートファイル",
@@ -212,6 +287,21 @@
       "hint": "計画承認などは5分のタイムアウトを維持。クライアント側の同名設定とは独立",
       "onHint": "クリックで自動続行を無効化",
       "offHint": "クリックで自動続行を有効化"
+    },
+    "autoCompactTitle": "コンテキスト圧縮",
+    "autoCompact": {
+      "title": "しきい値で自動圧縮",
+      "desc": "ターン終了時にコンテキスト使用率がしきい値に達したら、先に圧縮してから続行",
+      "hint": "公式の自動圧縮はウィンドウ上限付近でしか発動しません。ここでは設定したしきい値で早めに圧縮します",
+      "enabledHint": "圧縮中は会話を利用できません。ターン終了時のみ発動し、圧縮後もしきい値を超えている場合は繰り返しません",
+      "onHint": "クリックで自動圧縮を無効化",
+      "offHint": "クリックで自動圧縮を有効化",
+      "thresholdLabel": "しきい値（ウィンドウ比 %）"
+    },
+    "sendTimeoutTitle": "送信確認",
+    "sendTimeout": {
+      "label": "送信確認タイムアウト（秒）",
+      "hint": "送信後にサーバーが受理するまで待つ時間。タイムアウトは失敗ではありません：メッセージはまだサーバー側で待機中の可能性があり、プラグインは送達を確認し続け、自動再送信しません。大きなセッション/低速マシンでは大きくしてください。"
     },
     "enhanceTitle": "プロンプト改善",
     "enhanceEnabled": {
@@ -268,6 +358,13 @@
       "saved": "保存済み",
       "placeholder": "例：タイプマーカーは feat#/fix# 形式（scope 括弧なし）；本文は何を・なぜを先に要約",
       "hint": "内蔵仕様より優先。最近のコミット件名をスタイル参照として自動取得。空欄でデフォルト形式"
+    },
+    "turnTokensTitle": "ターン別トークン表示",
+    "turnTokens": {
+      "title": "ターン別トークン表示",
+      "desc": "各アシスタント返信の下に今回の入力/出力トークンを表示",
+      "onHint": "クリックでターン別トークン表示を有効化",
+      "offHint": "クリックでターン別トークン表示を無効化"
     }
   }
 }

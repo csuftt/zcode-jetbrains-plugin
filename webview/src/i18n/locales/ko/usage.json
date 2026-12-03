@@ -22,6 +22,7 @@
     "dailyAvg": "일평균 소비",
     "tokenPerPct": "1%당 평균 Token",
     "tokenPerPctHint": "최근 {{days}}일: {{tokens}} Token / {{pct}}%",
+    "tokenPerPctHintToday": "당일 기준: {{tokens}} Token / {{pct}}%",
     "tokenPerPctUnavailable": "Token 환산 샘플이 부족합니다 (1% 이상 소비와 서버 모델 사용량 필요)",
     "curveTitle": "{{name}} 사용률",
     "coveredDays": "{{days}}일 커버",
@@ -49,6 +50,14 @@
       "tableTitle": "모델 상세",
       "colCalls": "요청 수",
       "colShare": "비중"
+    },
+    "workspace": {
+      "title": "워크스페이스별",
+      "source": "세션 디렉터리 기준 집계",
+      "colName": "워크스페이스",
+      "empty": "선택한 범위의 사용 기록이 없습니다",
+      "badResponse": "읽기 실패 (빈 응답)",
+      "schemaMismatch": "사용량 데이터베이스 구조가 현재 CLI와 일치하지 않아 워크스페이스별 통계를 사용할 수 없습니다."
     },
     "tool": {
       "title": "도구 호출",
@@ -84,6 +93,7 @@
     "titleUsage": "컨텍스트 사용량",
     "used": "사용됨",
     "waitingData": "세션 데이터 대기 중…",
+    "compactThreshold": "자동 압축 임계값 {{percent}}%",
     "titleBreakdown": "컨텍스트 구성",
     "noBreakdown": "구성 상세 없음(대화 후 표시됨)",
     "hitRate": "캐시 적중률",
@@ -101,6 +111,13 @@
       "mcpTools": "MCP 도구",
       "other": "기타"
     }
+  },
+  "session": {
+    "title": "현재 세션 사용량",
+    "total": "총 토큰",
+    "inputOutput": "입력 / 출력",
+    "requestsErrors": "요청 / 오류",
+    "loading": "사용량 불러오는 중…"
   },
   "speed": {
     "title": "생성 속도",

@@ -698,14 +698,9 @@ export function ModelListView() {
             <span className="codicon codicon-info" />
             {t('models.toolbarHint')}
           </span>
-          {newCli && (
-            <span className="model-list-view__gen-badge" title={t('models.genBadgeV2Hint')}>
-              {t('models.genBadgeV2')}
-            </span>
-          )}
         </div>
         <div className="model-list-view__toolbar-row">
-        <div className="model-list-view__search">
+        <div className="settings-search">
           <span className="codicon codicon-search" />
           <input
             value={query}
@@ -715,7 +710,7 @@ export function ModelListView() {
           />
           {query && (
             <button
-              className="model-list-view__search-clear"
+              className="settings-search__clear"
               onClick={() => setQuery('')}
               title={t('models.searchClear')}
             >
@@ -735,12 +730,13 @@ export function ModelListView() {
           </button>
         )}
         <button
-          className="model-list-view__refresh"
+          className="settings-refresh"
           onClick={() => loadModelManage()}
           disabled={loading}
           title={t('models.refreshTitle')}
         >
           <span className={cx('codicon', loading ? 'codicon-loading spin' : 'codicon-refresh')} />
+          {t('common.refresh')}
         </button>
         <button
           className="model-list-view__add"

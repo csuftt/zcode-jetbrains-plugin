@@ -19,29 +19,36 @@
     border-radius: 3px;
   }
 
+  /* 主 tab：与基础设置页同一套凹槽等分样式 */
   &__main-tabs {
-    display: inline-flex;
-    gap: 4px;
-    padding-bottom: 4px;
-    border-bottom: 1px solid var(--border-primary);
+    display: flex;
+    background: var(--bg-secondary);
+    padding: 4px;
+    border: 1px solid var(--border-secondary);
+    border-radius: 6px;
   }
 
   &__main-tab {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    flex: 1;
+    padding: 6px 16px;
+    border: none;
+    border-radius: 4px;
     background: transparent;
-    border: 1px solid transparent;
-    border-radius: 6px;
-    padding: 5px 14px;
+    color: var(--text-primary);
     font-size: var(--fs-body);
-    color: var(--text-secondary);
     cursor: pointer;
-    transition: all 0.15s;
+    transition: all 0.2s;
 
     &:hover {
-      color: var(--text-primary);
+      background: var(--bg-hover);
     }
     &.active {
       background: var(--accent-primary, #3574f0);
-      color: #fff;
+      color: var(--color-button-text, #fff);
+      font-weight: 500;
     }
   }
 
@@ -258,6 +265,12 @@
     border-radius: 6px;
     line-height: 1.6;
   }
+
+  /* 按工作区表：行多时限高滚动（只声明纵向，overflow 简写会把表格横向也裁掉）*/
+  &__ws-scroll {
+    max-height: 320px;
+    overflow-y: auto;
+  }
 }
 
 /* 用量明细表 */
@@ -287,6 +300,71 @@
   &__num {
     text-align: right;
     font-variant-numeric: tabular-nums;
+  }
+}
+
+/* 按工作区表：首列自适应（目录名 + 全路径两行，超长省略），数值列定宽 */
+.usage-table--ws {
+  table-layout: fixed;
+
+  .usage-table__ws-col-tokens {
+    width: 96px;
+  }
+
+  .usage-table__ws-col-share {
+    width: 132px;
+  }
+
+  .usage-table__ws-col-num {
+    width: 72px;
+  }
+
+  th,
+  td {
+    padding-left: 6px;
+    padding-right: 6px;
+  }
+}
+
+.usage-table__ws-name {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  min-width: 0;
+}
+
+.usage-table__ws-dir {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.usage-table__ws-path {
+  color: var(--text-tertiary);
+  font-size: var(--fs-hint);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.usage-table__ws-share {
+  white-space: nowrap;
+
+  .usage-table__ws-bar {
+    display: inline-block;
+    vertical-align: middle;
+    width: 64px;
+    height: 4px;
+    margin-right: 6px;
+    border-radius: 2px;
+    background: var(--bg-tertiary);
+    overflow: hidden;
+
+    i {
+      display: block;
+      height: 100%;
+      background: var(--accent-primary);
+    }
   }
 }
 

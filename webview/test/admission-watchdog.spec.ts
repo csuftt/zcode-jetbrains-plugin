@@ -15,7 +15,9 @@
  *   4. 30s 无落位 → 发普通 messages 探测：
  *      转录有同文本（时间窗内）→ 静默认领；无 → 撤气泡+退回队头+横幅；
  *      20s 探测无应答 → 同退回 + 「app-server 无响应」指引横幅
- *   5. error sourceOp=send → 秒级退回队列 + 跳过 flushQueue 续灌
+ *   5. error sourceOp=send（显式失败：管道断/服务端拒绝）→ 秒级退回队列 + 跳过
+ *      flushQueue 续灌；reason=sendTimeout（请求超时=受理未知，issue#58）→ 保留
+ *      哨兵与气泡，推迟验证窗口再探，探不到才退回
  *   6. 切会话后收尾 → 静默丢弃（不往新会话队列插旧会话消息）
  *   7. 历史同文（时间窗外）不得误认领
  */
@@ -181,7 +183,7 @@ describe('发送落位看门狗（缺陷FF）', () => {
     expect(useStore.getState().lastNotice).toBe(i18n.t('input.queue.admissionServerUnresponsive'))
   })
 
-  it('error sourceOp=send → 秒级退回队列，且不续灌队列下一条', () => {
+  it('error sourceOp=send 显式失败（管道断）→ 秒级退回队列，且不续灌队列下一条', () => {
     // 预置一条更早的排队消息：error 后 flushQueue 被跳过，它不得被发出
     useStore.setState({
       queuedMessages: [{
@@ -190,7 +192,7 @@ describe('发送落位看门狗（缺陷FF）', () => {
     })
     realSend()
     handleResponse(
-      { op: 'error', sourceOp: 'send', sessionId: SID, message: '发送失败: 请求超时: session/send (10000ms)' },
+      { op: 'error', sourceOp: 'send', sessionId: SID, message: '发送失败: app-server 连接已断开' },
       useStore.setState, useStore.getState,
     )
     expect(queuedTexts()).toEqual([TEXT, '下一条排队消息'])
@@ -198,6 +200,78 @@ describe('发送落位看门狗（缺陷FF）', () => {
     expect(useStore.getState().lastNotice).toContain(i18n.t('input.queue.sendFailedRequeued'))
     // 不续灌：没有任何新的 send 发出（sentRequests 在 realSend 后已清空）
     expect(sentRequests.some((r) => r.op === 'send')).toBe(false)
+  })
+
+  it('reason=sendTimeout（受理未知）→ 不退回队列/保留气泡，延期验证窗口后才探测', () => {
+    realSend()
+    handleResponse(
+      {
+        op: 'error', sourceOp: 'send', sessionId: SID, reason: 'sendTimeout',
+        message: '发送确认超时: 请求超时: session/send (30000ms)',
+      },
+      useStore.setState, useStore.getState,
+    )
+    // 未知态：文本不退回队列、乐观气泡保留、红色错误条不出现，只弹黄色确认提示
+    expect(queuedTexts()).toEqual([])
+    expect(useStore.getState().messages.some((m) => userText(m) === TEXT)).toBe(true)
+    expect(useStore.getState().lastError).toBeNull()
+    expect(useStore.getState().lastNotice).toBe(i18n.t('input.queue.sendTimeoutVerifying'))
+    expect(useStore.getState().streaming).toBe(false)
+    // 原发送请求可能仍在服务端排队：早探的「未落位」不可信，推迟一个窗口
+    sentRequests.length = 0
+    vi.advanceTimersByTime(25_000)
+    expect(probeRequests()).toEqual([])
+    vi.advanceTimersByTime(10_000)
+    expect(probeRequests().length).toBe(1)
+    // 验证窗口内仍无落位 → 才走退回队列
+    handleResponse(
+      { op: 'messages', sessionId: SID, messages: [] },
+      useStore.setState, useStore.getState,
+    )
+    expect(queuedTexts()).toEqual([TEXT])
+    expect(useStore.getState().lastNotice).toBe(i18n.t('input.queue.admissionTimeoutRequeued'))
+  })
+
+  it('reason=sendTimeout 且 turn.started 已认领 → 迟到回执忽略，不弹提示', () => {
+    realSend()
+    pushBatchEvent('turn.started', { input: TEXT, messageId: 'srv_u_1' })
+    handleResponse(
+      {
+        op: 'error', sourceOp: 'send', sessionId: SID, reason: 'sendTimeout',
+        message: '发送确认超时: 请求超时: session/send (30000ms)',
+      },
+      useStore.setState, useStore.getState,
+    )
+    expect(useStore.getState().lastNotice).toBeNull()
+    expect(useStore.getState().lastError).toBeNull()
+    expect(queuedTexts()).toEqual([])
+    // 已落位的消息不能被退回：气泡仍在
+    expect(useStore.getState().messages.some((m) => userText(m) === TEXT)).toBe(true)
+  })
+
+  it('在途探测遇 sendTimeout → 撤销其裁决权，旧探测未落位不退回，新窗口再探', () => {
+    realSend()
+    vi.advanceTimersByTime(35_000) // 原 30s 截止 → 首个探测已发出
+    expect(probeRequests().length).toBe(1)
+    handleResponse(
+      {
+        op: 'error', sourceOp: 'send', sessionId: SID, reason: 'sendTimeout',
+        message: '发送确认超时: 请求超时: session/send (30000ms)',
+      },
+      useStore.setState, useStore.getState,
+    )
+    // 旧探测应答（无此文本）不得作为未落位结论
+    handleResponse(
+      { op: 'messages', sessionId: SID, messages: [] },
+      useStore.setState, useStore.getState,
+    )
+    expect(queuedTexts()).toEqual([])
+    // 验证窗口到点才允许再次探测
+    sentRequests.length = 0
+    vi.advanceTimersByTime(29_000)
+    expect(probeRequests()).toEqual([])
+    vi.advanceTimersByTime(10_000)
+    expect(probeRequests().length).toBe(1)
   })
 
   it('error 含 session-lineage-invalid → sessionLost：文本仍退回队列，但横幅指路新建会话而非"可重新发送"（缺陷GS）', () => {

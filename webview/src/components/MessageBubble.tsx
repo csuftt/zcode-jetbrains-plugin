@@ -36,8 +36,9 @@ import { AgentNotificationCard } from './AgentNotificationCard'
 import { AssistantPreviewCards } from './AssistantPreviewCards'
 import { FileIcon } from './FileIcon'
 import { isAgentNotification, isCompactSummaryMessage, findTimelinePart } from '@/utils/parseNotification'
-import { clockTime, formatDuration } from '@/utils/time'
+import { clockTime, formatDuration, compactTokens } from '@/utils/time'
 import { readTurnCollapseConfig } from '@/utils/turnCollapseConfig'
+import { readTurnTokensConfig } from '@/utils/turnTokensConfig'
 import { KV_HYDRATED_EVENT } from '@/utils/persist'
 import { useTick } from '@/hooks/useTick'
 import { copyText, copyTextWithImages, useCopyFeedback } from '@/utils/clipboard'
@@ -722,8 +723,17 @@ function UserTextPreviewDialog({
  * 不阻断折叠，保留在结论之后渲染（折的是结论之前的过程）。
  * 折叠态只渲染结论+尾部，过程不进 DOM（性能收益 + 老会话减负）；
  * 会话内搜索靠 searchActive 强制展开兜底（与 UserBubble 长文折叠同策略）。
+ *
+ * 无结论态（lastTextIdx=-1 且 collapsible=true）：last text 之后还挂着成片过程件
+ * （工具/思考 > CONCLUSION_TAIL_EPSILON 个），说明它是过程性插播而非结论——典型形态：
+ * 回合开头的进度说明 + 大段工具执行，真结论在被排队消息隔开的下一段合并 run 里
+ * （2026-12-02 用户反馈「只有一个思考过程就折叠了，后面全是展开的」）。此时整体折叠：
+ * 折叠栏收全部过程（含该 text），折叠态不出「结论」，避免误把进度说明当结论外露。
  */
 const PROCESS_TYPES: ReadonlySet<string> = new Set(['text', 'reasoning', 'tool', 'image', 'file'])
+
+/** 结论之后残留的过程件容忍数：1~2 个算收尾动作（收纳面板等），更多即判定为过程插播 */
+const CONCLUSION_TAIL_EPSILON = 2
 
 function turnCollapseInfo(parts: MessagePart[]): { lastTextIdx: number; collapsible: boolean } {
   let lastTextIdx = -1
@@ -734,6 +744,10 @@ function turnCollapseInfo(parts: MessagePart[]): { lastTextIdx: number; collapsi
     }
   }
   if (lastTextIdx < 0) return { lastTextIdx, collapsible: false }
+  const tailProcess = parts
+    .slice(lastTextIdx + 1)
+    .filter((p) => p.type !== 'text' && PROCESS_TYPES.has(p.type)).length
+  if (tailProcess > CONCLUSION_TAIL_EPSILON) return { lastTextIdx: -1, collapsible: true }
   return { lastTextIdx, collapsible: parts.slice(0, lastTextIdx).some((p) => PROCESS_TYPES.has(p.type)) }
 }
 
@@ -797,8 +811,8 @@ function AssistantBubble({
     () => (segments ? segments.flatMap((s) => s.msg.parts) : parts),
     [segments, parts],
   )
-  // 合并轮组 footer：耗时跨段（lead.created → 末段 completed）；token 统计已随
-  // footer 展示撤除，不再跨段求和
+  // 合并轮组 footer：耗时跨段（lead.created → 末段 completed）；tokens 已由
+  // mergeTurnMessages.sumTokens 汇总在 lead.info.tokens，footer 直接读该值
   const footerInfo = useMemo(() => {
     if (!segments) return info
     const lastInfo = segments[segments.length - 1].msg.info
@@ -860,24 +874,27 @@ function AssistantBubble({
   // 折的是结论之前的过程；结论之后挂的收尾动作（工具/思考）不折，保留在结论后面
   // 合并轮组（缺陷EG）：判定/统计/结论定位全部在跨段虚拟序列（allParts）上做
   const { lastTextIdx, collapsible } = useMemo(() => turnCollapseInfo(allParts), [allParts])
+  // 无结论态（lastTextIdx=-1 且可折叠）：整体折叠，折叠态只出折叠栏不出「结论」
+  const foldAll = collapsible && lastTextIdx < 0
   const autoCollapse = useAutoCollapseConfig()
   const [manualExpand, setManualExpand] = useState<boolean | null>(null)
   // 设置开 → 默认收起；手动点击过的意图（非 null）优先于设置默认值
   const expanded = manualExpand ?? !autoCollapse
   const collapsed = collapsible && !streaming && !expanded && !searchActive
-  // 折叠栏概览只统计结论之前的过程（尾部收尾动作不折，不计数）
+  // 折叠栏概览只统计结论之前的过程（尾部收尾动作不折，不计数）；无结论态统计全部
   const processParts = useMemo(
-    () => (collapsible ? allParts.slice(0, lastTextIdx) : allParts),
-    [collapsible, lastTextIdx, allParts],
+    () => (collapsible ? (foldAll ? allParts : allParts.slice(0, lastTextIdx)) : allParts),
+    [collapsible, foldAll, lastTextIdx, allParts],
   )
   // 折叠态下保留的尾部单元：整组/单个 part 全部落在结论之后（工具组是连续同类
-  // tool 的极大游程，text 不在其中，不会出现跨越结论的组）。
+  // tool 的极大游程，text 不在其中，不会出现跨越结论的组）；无结论态无尾部（全折）。
   // 合并轮组只看末段的收尾动作（索引相对其自身 parts，跨界组合并无意义）
   const renderedTailUnits = useMemo(() => {
-    if (!collapsible) return []
+    if (!collapsible || foldAll) return []
     if (segments && lastSeg) {
       const lp = lastSeg.msg.parts
       const lUnits = groupParts(lp)
+      // 末段无文本时 lLastTextIdx=-1：过滤条件恒真 = 末段整段算收尾（既有语义，保留）
       const lLastTextIdx = turnCollapseInfo(lp).lastTextIdx
       return renderPartUnits(
         lUnits.filter((u) => (u.kind === 'toolGroup' ? u.startIndex : u.index) > lLastTextIdx),
@@ -916,11 +933,13 @@ function AssistantBubble({
         )}
         {collapsed ? (
           <>
-            {/* 折叠态只留最终结论：同样打划词行标记（c 前缀区分于展开态的单元序号，
-                rowId 只做归属/去重锚点，不要求与展开态一致） */}
-            <div style={{ display: 'contents' }} {...selectionMark(`${info.id}-c${lastTextIdx}`, 'assistant')}>
-              <MarkdownBlock markdown={(allParts[lastTextIdx] as TextPart).text} />
-            </div>
+            {/* 折叠态只留最终结论（无结论态整折，只出上方折叠栏）：同样打划词行标记
+                （c 前缀区分于展开态的单元序号，rowId 只做归属/去重锚点，不要求与展开态一致） */}
+            {!foldAll && (
+              <div style={{ display: 'contents' }} {...selectionMark(`${info.id}-c${lastTextIdx}`, 'assistant')}>
+                <MarkdownBlock markdown={(allParts[lastTextIdx] as TextPart).text} />
+              </div>
+            )}
             {renderedTailUnits}
           </>
         ) : segments ? (
@@ -946,7 +965,10 @@ function AssistantBubble({
           renderedUnits
         )}
       </div>
-      {turnFileChanges && turnFileChanges.files > 0 && (
+      {/* 逐轮更改条：轮末才出（CLI 4.1+ 回合中增量投影 fileChanges，Java 侧已按
+          state=running 过滤；此处再挡流式壳/乐观壳 id——轮末事件可能先于权威重拉
+          到达，壳 id 查询必 targetGone，与产物卡同款守卫） */}
+      {!streaming && !/^(stream_|local_)/.test(info.id) && turnFileChanges && turnFileChanges.files > 0 && (
         <TurnFileChangesBar fc={turnFileChanges} messageId={info.id} />
       )}
       {/* 产物预览卡（B2 二期）：轮末文档/网站卡——轮文本五源提取，md/html 需命中
@@ -1288,6 +1310,7 @@ function MessageFooter({
   fork?: { busy: boolean; onClick: () => void; menu?: ReactNode; onCloseMenu?: () => void }
 }) {
   const { t } = useTranslation()
+  const turnTokensEnabled = readTurnTokensConfig().enabled
   const { state: copyState, showResult: showCopyResult } = useCopyFeedback(1200)
   // 分叉菜单 portal（0.4.6）：footer 整行 opacity:0.8（淡显），复合透明不可被子级
   // 抵消——菜单挂 footer 子树会透出底下消息内容（真机 2026-11-14 反馈）。portal 到
@@ -1335,6 +1358,22 @@ function MessageFooter({
         </span>
       )}
       {info.cost ? <span className="msg__footer-cost">${info.cost.toFixed(4)}</span> : null}
+      {info.role === 'assistant' && turnTokensEnabled && info.tokens && info.tokens.total > 0 ? (
+        <span
+          className="msg__footer-tokens"
+          title={t('chat.message.tokensTitle', {
+            input: (info.tokens.input ?? 0).toLocaleString(),
+            output: (info.tokens.output ?? 0).toLocaleString(),
+            cache: (info.tokens.cache?.read ?? 0).toLocaleString(),
+            reasoning: (info.tokens.reasoning ?? 0).toLocaleString(),
+          })}
+        >
+          {t('chat.message.tokensInOut', {
+            input: compactTokens(info.tokens.input ?? 0),
+            output: compactTokens(info.tokens.output ?? 0),
+          })}
+        </span>
+      ) : null}
       {(copy || fork) && (
         // 操作按钮组容器：推尾（margin-left:auto）只挂容器一处——挂在两个按钮上会
         // 均分剩余空间，复制/分叉被撑开到中间和最右（窄屏换行后同样松散）

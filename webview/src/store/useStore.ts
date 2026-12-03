@@ -16,7 +16,7 @@ import { create } from 'zustand'
 import { onMessage, onStreamEvent, onStreamBatch, sendToJava, initBridge, isInJcef, getWorkspacePath, getInitialSessionId, getTabWorkspacePath } from '@/ipc/bridge'
 import { parseGoalCommand } from '@/utils/goalCommand'
 import { extractTitleExcerpt } from '@/utils/titleExcerpt'
-import type { JavaResponse, SessionInfo, OpenTabInfo, ZCodeMessage, StreamEvent, ModelOption, ModelManageProvider, ProviderSaveDraft, TodoItem, AgentItem, FileChangeItem, QuotaData, QuotaHistorySample, ModelUsageData, ToolUsageData, UsageRange, AppUsageData, AppUsageRange, ContextBreakdownItem, ContextSource, SessionDebugSummary, ThoughtLevelInfo, SubagentActivity, SubagentInfo, ToolUpdatedPayload, MemoryFileInfo, MemoryDirInfo, MemorySearchHitInfo, SkillInfo, McpServerInfo, McpToolsState, McpLogEntry, TrajectoryRecord, EnvStatus, BrowserClearedSite, BrowserDataOverview, AgentDef, AgentDefInput, BuiltinAgentInfo, AgentModelSelection, ImageAttachmentInput, CurrentFileAttachmentInput, SendAttachmentInput, GoalState, AutoArchiveRecord, ToolPart, SlashCommand, MessagePart, TurnFileChangesMap, TurnFileChangeSummary, WorktreeMeta } from '@/types/messages'
+import type { JavaResponse, SessionInfo, OpenTabInfo, ZCodeMessage, StreamEvent, ModelOption, ModelManageProvider, ProviderSaveDraft, ProviderModelMeta, TodoItem, AgentItem, FileChangeItem, QuotaData, QuotaHistorySample, ModelUsageData, ToolUsageData, UsageRange, AppUsageData, AppUsageRange, UsageByWorkspaceData, ContextBreakdownItem, ContextSource, SessionDebugSummary, SessionUsageData, ThoughtLevelInfo, SubagentActivity, SubagentInfo, ToolUpdatedPayload, MemoryFileInfo, MemoryDirInfo, MemorySearchHitInfo, SkillInfo, McpServerInfo, McpToolsState, PluginMetaInfo, McpLogEntry, TrajectoryRecord, EnvStatus, BrowserClearedSite, BrowserDataOverview, AgentDef, AgentDefInput, BuiltinAgentInfo, AgentModelSelection, ImageAttachmentInput, CurrentFileAttachmentInput, SendAttachmentInput, GoalState, AutoArchiveRecord, ToolPart, SlashCommand, MessagePart, TurnFileChangesMap, TurnFileChangeSummary, WorktreeMeta } from '@/types/messages'
 import { applyStreamEvent, isSubagentToolEvent, applySubagentToolEvent, markActivityOutcome, finalizeActivitiesFromNotifications, asSubagentLifecycle, asGoalTargetPayload, looksLikeQuotaError, asSteerDrainedInputs, appendSteerUserMessages, appendMidTurnNotification } from '@/utils/streamReducer'
 import type { TurnErrorInfo, SubagentLifecyclePayload } from '@/utils/streamReducer'
 import { classifyQuotaError, bannerTriggerKey, providerLimitedMessage } from '@/utils/quotaWindows'
@@ -71,6 +71,7 @@ import { readStatusPanelConfig, writeStatusPanelConfig } from '@/utils/statusPan
 import { addSteerMarkers, readSteerMarkers } from '@/utils/steerMarkers'
 import { readEnhanceConfig } from '@/utils/enhanceConfig'
 import { readCurrentFileConfig } from '@/utils/currentFileConfig'
+import { readAutoCompactConfig } from '@/utils/autoCompactConfig'
 import { readCuaInputButtonConfig, writeCuaInputButtonConfig } from '@/utils/cuaInputButtonConfig'
 import { sameModel } from '@/utils/modelChoice'
 import { extractBackgroundTaskIdFromContent } from '@/utils/backgroundTask'
@@ -473,6 +474,45 @@ function failAdmission(id: string, kind: 'notLanded' | 'unresponsive' | 'sendErr
           : kind === 'sendError'
             ? `${i18n.t('input.queue.sendFailedRequeued')}（${detail ?? ''}）`
             : i18n.t('input.queue.admissionTimeoutRequeued'),
+  })
+}
+
+/* 发送请求超时（issue#58）：超时≠未受理——JSON-RPC 请求早已写入 app-server stdin，
+ * 服务端可能只是忙窗口排队/大历史冷载入/事件循环卡顿而迟到处理（reporter 实测
+ * 10s 超时后消息照常落位并回复）。旧行为把超时当发送失败快路收尾：撤气泡 + 退回
+ * 队列头，回合结束 flushQueue 再把同一条发一遍 → 重复发送。
+ * 现行为：保留落位哨兵（气泡、队列都不动），把探测推迟一个验证窗口——原发送请求
+ * 可能仍在服务端队列，早探的「未落位」结论不可信；窗口内探测到落位即静默撤哨，
+ * 探测也失败才按原路退回。哨兵已被流事件认领（turn.started 带同文本先于错误回执）
+ * = 消息已落位，迟到的超时回执直接忽略。 */
+const SEND_TIMEOUT_VERIFY_MS = 30_000
+
+function noteSendTimeoutUnknown(sid: string): void {
+  let newestId: string | null = null
+  for (const [id, e] of pendingAdmissions) {
+    if (e.sid === sid) newestId = id
+  }
+  if (!newestId) {
+    diagWarn('[store] send timeout ignored: admission already claimed (message landed)')
+    return
+  }
+  const e = pendingAdmissions.get(newestId)!
+  // 撤销在途探测的裁决权（原 send 请求可能还在服务端排队，此时 messages 应答
+  // 只是旧转录），重新计一个验证窗口；窗口内探测应答若带回落位仍会正常撤哨
+  e.probing = false
+  e.probeDeadline = 0
+  e.deadline = Date.now() + SEND_TIMEOUT_VERIFY_MS
+  diagWarn(`[store] send timeout (acceptance unknown), verify landing in ${SEND_TIMEOUT_VERIFY_MS}ms: ${e.text.slice(0, 60)}`)
+  const st = useStore.getState()
+  if (sid !== st.currentSessionId) return
+  useStore.setState({
+    // 确认前没有落位信号：清掉发送时的乐观「生成中」（真落位时 turn.started/
+    // 流式帧会重新置位）。已有流式气泡或压缩静默回合（/compact 本就无气泡）
+    // 不动——超时回执可能只是迟到，别把正在跑的回合 UI 清掉
+    ...(st.streaming && st.streamingMessageId == null && !st.compacting
+      ? { streaming: false, waitingSince: null }
+      : {}),
+    lastNotice: i18n.t('input.queue.sendTimeoutVerifying'),
   })
 }
 
@@ -975,10 +1015,185 @@ let serverActiveTurnId: string | null = null
  *  互相误判为重复帧 */
 let lastCompletedTurn: { sid: string; turnId: string } | null = null
 
+/* ============ 上下文阈值自动压缩（utils/autoCompactConfig.ts，默认关闭） ============
+ * 官方运行时的自动压缩阈值写死为「窗口 − 输出预留 − 13K」（1M 窗口约 95 万才触发）且无
+ * 任何配置入口；这里在回合结束处补一道插件侧触发：占比达阈值 → 置压缩态（同 /compact
+ * 即时反馈）→ v4/command compact（裸命令；回合刚结束的锁清算窗口内也立即起压缩回合，
+ * diag-auto-compact-v4-command 实测）→ 排队消息压到压缩回合结束、沿用延迟 flush。
+ * 只在回合边界判定，不打断进行中的回合；后台任务/子代理在跑、目标模式续跑、编辑重放、
+ * 模型切换在途时不触发，留给下一个回合结束。 */
+/** 自动压缩发出后的跟踪。turnId：null=还没见到压缩回合起跑（超时未起跑即恢复常态，
+ *  压缩态否则无人清、看门狗又豁免压缩态）；''=已起跑但帧缺 turnId；其余=压缩回合 id */
+let autoCompactTurn: { sid: string; turnId: string | null; armedAt: number } | null = null
+/** 压缩回合结束后等用量回检的会话 */
+let autoCompactCheckSid: string | null = null
+/** 回检复采计数：首个样本仍在压缩（清算滞后）或仍达阈值时，3s 后复采一次再定 */
+let autoCompactRecheckCount = 0
+/** 自动压缩后占比仍达阈值时记下的压后用量——阈值低于压后体积时每轮都会命中，
+ *  须等用量比它高出两成才再触发 */
+let autoCompactFloor: { sid: string; used: number } | null = null
+/** 触发时写入的提示条文案：压缩回合结束/没能起来时按原文撤下（被别的提示顶掉或用户
+ *  已关掉则不动） */
+let autoCompactNotice: string | null = null
+const AUTO_COMPACT_REGROWTH_RATIO = 1.2
+/** 受理后等压缩回合起跑的耐心：必须盖住 Kotlin 侧 3×8s 请求超时 + 2×1.5s 间隔
+ *  （最坏约 27s）——重试才受理时前端若提前 abort，压缩回合会以普通回合起跑，
+ *  压缩指示与排队消息压住逻辑全部失效。超时且服务端仍报无活动回合才恢复常态。 */
+const AUTO_COMPACT_ARMED_TIMEOUT_MS = 30_000
+const AUTO_COMPACT_RECHECK_DELAY_MS = 3000
+/** 回合结束后补判定时器：turn 结束瞬间 contextUsage 可能还是本回合最后一次轮询的
+ *  旧值（最终 tokens 在 300ms 后的 loadUsage 才回），等一轮用量刷新后再判一次。
+ *  只判一次，不打断随后由 flushQueue 开启的新回合。 */
+let autoCompactRetryTimer: ReturnType<typeof setTimeout> | null = null
+
+function scheduleAutoCompactRetry(sid: string): void {
+  if (!readAutoCompactConfig().enabled) return
+  if (autoCompactRetryTimer) clearTimeout(autoCompactRetryTimer)
+  autoCompactRetryTimer = setTimeout(() => {
+    autoCompactRetryTimer = null
+    const st = useStore.getState()
+    if (st.currentSessionId !== sid || st.streaming || st.compacting) return
+    maybeAutoCompact(sid)
+  }, 1500)
+}
+
+function clearAutoCompactNotice(): void {
+  if (autoCompactNotice !== null && useStore.getState().lastNotice === autoCompactNotice) {
+    useStore.setState({ lastNotice: null })
+  }
+  autoCompactNotice = null
+}
+
+/** 占比是否达自动压缩阈值（纯判定）：返回占比；开关关闭/用量未知/未达阈值/低于压后
+ *  下限 → null */
+export function autoCompactDuePercent(state: Pick<StoreState, 'contextUsage'>, sid: string): number | null {
+  const config = readAutoCompactConfig()
+  if (!config.enabled) return null
+  const usage = state.contextUsage
+  if (!usage || !(usage.size > 0) || !(usage.used > 0)) return null
+  if (autoCompactFloor?.sid === sid && usage.used < autoCompactFloor.used * AUTO_COMPACT_REGROWTH_RATIO) return null
+  const percent = (usage.used / usage.size) * 100
+  return percent >= config.thresholdPercent ? percent : null
+}
+
+/** 此刻不触发自动压缩的会话态（留给下一个回合结束）；null=可触发 */
+function autoCompactBlockedReason(state: StoreState, sid: string): string | null {
+  // backgroundTasks 保留已完成条目（endedAt 用于 UI 定格耗时），必须只认未结束的；
+  // 否则本会话跑过一次后台命令后，自动压缩会被永久挡住（真机 2026-12-01）
+  if (Object.values(state.backgroundTasks).some((t) => t.endedAt == null)) return 'background task running'
+  if (state.subagentActivities.some((a) => a.status === 'running')) return 'subagent running'
+  if (state.goal?.status === 'active') return 'goal active'
+  if (state.editReplay != null) return 'edit replay'
+  if (state.modelPendingSwitch?.sessionId === sid) return 'model pending switch'
+  if (isModelSwitchInFlight(state)) return 'model switch in flight'
+  return null
+}
+
+/** 回合结束处触发自动压缩：达阈值且未被占用 → 置压缩态、压住排队消息、发 v4 compact。
+ *  返回 true=已发出（调用方跳过 flushQueue；队列由压缩回合结束的延迟 flush 接管） */
+function maybeAutoCompact(sid: string): boolean {
+  const st = useStore.getState()
+  if (sid !== st.currentSessionId) return false
+  const percent = autoCompactDuePercent(st, sid)
+  if (percent === null) return false
+  const blockedBy = autoCompactBlockedReason(st, sid)
+  if (blockedBy) {
+    // 后台任务/子代理/目标续跑/编辑重放/模型切换在途：本轮不打断，留给下一个回合结束
+    diagWarn(`auto compact due at ${percent.toFixed(1)}% but blocked by ${blockedBy}`)
+    return false
+  }
+  compactingServerConfirmed = false // 新一轮压缩：服务端确认闩复位（同 /compact 发送处）
+  lastStreamActivityAt = Date.now()
+  autoCompactTurn = { sid, turnId: null, armedAt: Date.now() }
+  autoCompactNotice = i18n.t('chat.compaction.autoStarted', { percent: Math.round(percent) })
+  useStore.setState({
+    streaming: true,
+    streamingMessageId: null,
+    waitingSince: Date.now(),
+    compacting: true,
+    lastNotice: autoCompactNotice,
+  })
+  sendToJava({ op: 'compactContext', sessionId: sid })
+  return true
+}
+
+/** 自动压缩没能起来（受理被拒，或迟迟未见压缩回合起跑）：恢复回合结束后的常态——
+ *  清压缩态、队列照常发出、原因上错误条 */
+function abortAutoCompact(sid: string, reason: string): void {
+  autoCompactTurn = null
+  clearAutoCompactNotice()
+  if (sid !== useStore.getState().currentSessionId) return
+  useStore.setState({
+    streaming: false,
+    streamingMessageId: null,
+    waitingSince: null,
+    compacting: false,
+  })
+  // 队列照常发出（发出即开新回合并清错误条），失败原因在其后落到错误条
+  useStore.getState().flushQueue()
+  useStore.setState({ lastError: reason })
+}
+
+/** 两条流路径的回合事件处调用：记下自动压缩回合的 id；它结束 → 登记用量回检 */
+function trackAutoCompactTurnEvent(sid: string, type: string, turnId: string | null | undefined): void {
+  const armed = autoCompactTurn
+  if (!armed || armed.sid !== sid) return
+  if (type === 'turn.started') {
+    if (armed.turnId === null) armed.turnId = turnId || ''
+  } else if (type === 'turn.completed' || type === 'turn.failed' || type === 'turn.cancelled') {
+    autoCompactTurn = null
+    clearAutoCompactNotice()
+    if (turnId && armed.turnId === turnId) {
+      autoCompactRecheckCount = 0
+      autoCompactCheckSid = sid
+    }
+  }
+}
+
+/** usage 应答处的自动压缩跟踪（各分支幂等）：
+ *  - 受理后超时仍未见压缩回合起跑（服务端报无活动回合）→ 恢复常态；
+ *  - 用量回落到压后下限以下（如手动压缩）→ 下限作废；
+ *  - 压缩回合结束后的用量回检：仍在压缩或仍达阈值 → 3s 后复采一次；复采确认仍达
+ *    阈值 → 记压后下限并提示调高阈值 */
+function trackAutoCompactUsage(sid: string, msg: { used: number; size: number; activeTurnKind?: string }): void {
+  const armed = autoCompactTurn
+  if (armed && armed.sid === sid && armed.turnId === null && msg.activeTurnKind === undefined
+      && Date.now() - armed.armedAt > AUTO_COMPACT_ARMED_TIMEOUT_MS) {
+    abortAutoCompact(sid, i18n.t('chat.compaction.autoNotStarted'))
+    return
+  }
+  if (autoCompactFloor?.sid === sid && msg.used < autoCompactFloor.used) autoCompactFloor = null
+  if (autoCompactCheckSid !== sid) return
+  const percent = msg.size > 0 ? (msg.used / msg.size) * 100 : 0
+  const stillCompacting = msg.activeTurnKind !== undefined
+  if (!stillCompacting && percent < readAutoCompactConfig().thresholdPercent) {
+    autoCompactCheckSid = null
+    return
+  }
+  if (autoCompactRecheckCount++ === 0) {
+    setTimeout(() => {
+      if (autoCompactCheckSid === sid) useStore.getState().loadUsage()
+    }, AUTO_COMPACT_RECHECK_DELAY_MS)
+    return
+  }
+  autoCompactCheckSid = null
+  // 复采时又有回合在跑：不结论，下次压缩后再看
+  if (stillCompacting) return
+  autoCompactFloor = { sid, used: msg.used }
+  useStore.setState({ lastNotice: i18n.t('chat.compaction.autoStillAbove', { percent: Math.round(percent) }) })
+}
+
 /** 测试专用：重置终止帧幂等判重状态（模块级，vitest 用例间不自动重置——不重置时
  *  前用例推进的 turnId 会把后用例同名终止帧误拦，终态善后/flushQueue 全部跳过） */
 export function resetTurnEndGuardsForTest(): void {
   lastCompletedTurn = null
+  autoCompactTurn = null
+  autoCompactCheckSid = null
+  autoCompactRecheckCount = 0
+  autoCompactFloor = null
+  autoCompactNotice = null
+  if (autoCompactRetryTimer) clearTimeout(autoCompactRetryTimer)
+  autoCompactRetryTimer = null
 }
 /** locateSession 在途应答的解析器（单槽，见 locateSessionTab）*/
 let pendingTabLocate: ((found: boolean) => void) | null = null
@@ -1434,6 +1649,11 @@ interface StoreState {
   syntheticModelChanges: Record<string, ZCodeMessage[]>
   /** 信息条（区别于 lastError 的非错误提示：延迟切模型等），modelSet/modelSetFailed/切会话清除 */
   lastNotice: string | null
+  /** 冷启动载入提示（issue#57，reason=coldBoot）：非错误，走黄色信息条而非红色错误条
+   *  （2026-12-01 真机后用户反馈：红色=报错，太严重）。独立于 lastNotice——后者会被
+   *  modelSet/setModel 清掉，而打开会话的流程里就有一次下发记忆模型的 setModel。
+   *  就绪回执（busyRetryRecovered）/历史快照落地/切会话/手动关闭时清除 */
+  coldBootNotice: string | null
   /** createSession 级别补发被推迟暂存的级别（等 modelSet 落定后按新模型下发，防 -32603 竞态）*/
   pendingThoughtLevel: string | null
 
@@ -1484,6 +1704,10 @@ interface StoreState {
   // 生成速度（session/debug → 官方开发者工具 TPS 面板数据源，服务端算好真值）
   /** 进程内存快照：agent 重启清零、只收 main_turn；WaitingIndicator 2s 轮询 + 圆环弹窗懒加载 */
   sessionDebug: SessionDebugSummary | null
+
+  // 当前会话累计 token（session/usage → 圆环弹层「本会话用量」）
+  sessionUsage: SessionUsageData | null
+  sessionUsageLoading: boolean
 
   // 额度（glm plan usage API → 设置视图 + 圆环 popover 用）
   quota: QuotaData | null
@@ -1555,6 +1779,8 @@ interface StoreState {
   /** 正在切换启用状态的技能路径（卡片开关 loading + 防重复点击）*/
   skillTogglingPath: string | null
   skillsError: string | null
+  /** 插件展示元数据（MCP/技能页按插件分组：显示名/图标；null=未加载）*/
+  pluginMeta: PluginMetaInfo[] | null
 
   // 斜杠命令/技能名清单（Kotlin 磁盘扫描，kind 区分技能与命令）。
   // 消息气泡把 /name 引用 chip 化时按此清单精确匹配防误判
@@ -1612,6 +1838,10 @@ interface StoreState {
   mcpTrustingName: string | null
   /** 信任授予失败文案（列表红条展示，可手动关闭）*/
   mcpTrustError: string | null
+  /** 启停进行中的服务器名（开关 loading；null = 空闲）*/
+  mcpTogglingName: string | null
+  /** 启停失败文案（列表红条展示，可手动关闭）*/
+  mcpToggleError: string | null
   // MCP 连接日志（CLI 落盘 mcp.* 事件，McpLogReader 读）
   mcpLogs: McpLogEntry[] | null
   // 模型调用轨迹（CLI 落盘 model-io，ModelIoTrajectoryReader 读；null=未加载）
@@ -1642,6 +1872,10 @@ interface StoreState {
   modelProvidersReordering: boolean
   /** 渠道增/改/删失败文案（弹窗内提示；成功时清除）*/
   providerSaveError: string | null
+  /** 供应商模型拉取中（编辑弹窗「拉取模型」按钮 loading）*/
+  providerModelsFetching: boolean
+  /** 供应商模型拉取结果（弹窗内选择列表；null=未拉取；失败为结构化原因，文案在弹窗内渲染）*/
+  providerModelsFetchResult: { ok: boolean; models: string[]; meta?: Record<string, ProviderModelMeta>; errorKind?: string; errorStatus?: number; errorDetail?: string } | null
   /** 连通性测试进行中的「providerId|modelId」组合键（按钮 loading + 防重复）*/
   connectivityTestingId: string | null
   /** 连通性测试结果（「providerId|modelId」组合键 → 结果，模型行徽章；重测覆盖，未测无键）*/
@@ -1682,6 +1916,10 @@ interface StoreState {
   appUsageRange: AppUsageRange
   /** 应用用量查询局部错误（app-server 不可达/协议错误）*/
   appUsageError: string | null
+  // 按工作区聚合（只读本地用量库，跟随 appUsageRange）：独立加载/出错，不影响应用用量
+  usageByWorkspace: UsageByWorkspaceData | null
+  usageByWorkspaceError: string | null
+  usageByWorkspaceLoading: boolean
 
   // AskUserQuestion 弹窗（deadlineMs = Java 侧应答超时时刻，弹窗倒计时用；旧链路可缺省。
   // askedAt = 事件到达时刻：永远等待模式（无 deadlineMs）下 header 的「已等待」正计时起点）
@@ -1869,6 +2107,8 @@ interface StoreState {
   loadUsage: () => void
   /** 拉取当前会话调试快照（生成速度真值；WaitingIndicator 流式轮询 + 圆环弹窗懒加载共用）*/
   loadSessionDebug: () => void
+  /** 拉取当前会话累计 token（圆环弹层「本会话用量」）*/
+  loadSessionUsage: () => void
   /** 拉取额度（设置视图 + 圆环 popover 用）*/
   loadQuota: () => void
   /** 拉取额度历史采样（用量页「额度趋势」；days 缺省 7，上限 60）*/
@@ -1905,6 +2145,8 @@ interface StoreState {
   clearBrowserError: () => void
   /** 拉取技能清单（设置视图「技能」条目）*/
   loadSkills: (path?: string) => void
+  /** 拉取插件展示元数据（MCP/技能页分组；已加载不重拉，force 重拉）*/
+  loadPluginMeta: (force?: boolean) => void
   /** 启用/禁用技能（写 config skill 节点，CLI 下次发现生效）*/
   toggleSkill: (path: string, enabled: boolean) => void
 
@@ -1950,6 +2192,10 @@ interface StoreState {
   trustMcpServer: (name: string, declarationDigest: string, trusted?: boolean) => void
   /** 清除信任失败红条 */
   clearMcpTrustError: () => void
+  /** 启用/停用用户或项目级 MCP 服务器（写条目 enabled 字段）*/
+  setMcpServerEnabled: (name: string, scope: 'user' | 'project', enabled: boolean) => void
+  /** 清除启停失败红条 */
+  clearMcpToggleError: () => void
   /** 拉取会话的模型调用轨迹（CLI 落盘 model-io，直读文件非协议 RPC）*/
   loadTrajectory: (sessionId: string) => void
   /** 拉取模型管理清单（设置视图「模型」条目，config.json 只读结构）*/
@@ -1962,6 +2208,10 @@ interface StoreState {
   toggleModel: (providerId: string, modelId: string, enabled: boolean) => void
   /** 添加自定义模型渠道（写 config.json provider 注册表，UUID 作 providerId）*/
   addModelProvider: (draft: ProviderSaveDraft) => void
+  /** 从供应商接口拉取模型 ID（编辑弹窗「拉取模型」，仅内存态）*/
+  fetchProviderModels: (baseURL: string, kind: 'anthropic' | 'openai-compatible', apiKey: string) => void
+  /** 清空拉取结果（弹窗关闭/添加完成）*/
+  clearProviderModelsFetch: () => void
   /** 编辑自定义渠道（apiKey null=不变 空串=清除；models 整表替换），providerId 不变 */
   updateModelProvider: (providerId: string, draft: ProviderSaveDraft) => void
   /** 删除自定义渠道（含其全部模型）*/
@@ -1989,9 +2239,13 @@ interface StoreState {
   setAppUsageRange: (range: AppUsageRange) => void
   /** 拉取应用用量（usage/stats，app-server 本地聚合）*/
   loadAppUsage: () => void
+  /** 拉取按工作区聚合（范围取 appUsageRange；Kotlin 侧按库指纹缓存 30s）*/
+  loadUsageByWorkspace: () => void
   /** 清除错误（错误栏关闭按钮）*/
   clearError: () => void
   clearNotice: () => void
+  /** 收起冷启动载入信息条（关闭按钮）*/
+  clearColdBootNotice: () => void
   /** 清除驻留水位提醒（toast 自动消失/手动关闭）*/
   clearResidentPoolNotice: () => void
   /** 设置页跳转意图（EnvBanner / AgentSelect / 模型管理 / 钩子横幅 / 同步没配远端共用），分区页消费后清除 */
@@ -2249,10 +2503,13 @@ export const useStore = create<StoreState>((set, get) => ({
   modelSwitchPrevModel: null,
   syntheticModelChanges: {},
   lastNotice: null,
+  coldBootNotice: null,
   pendingThoughtLevel: null,
   contextUsage: null,
   contextBreakdown: null,
   sessionDebug: null,
+  sessionUsage: null,
+  sessionUsageLoading: false,
   quota: null,
   quotaLoading: false,
   quotaFetchedAt: 0,
@@ -2299,6 +2556,7 @@ export const useStore = create<StoreState>((set, get) => ({
   skillsWorkspace: '',
   skillTogglingPath: null,
   skillsError: null,
+  pluginMeta: null,
   slashCommands: null,
   slashCommandsRequested: false,
 
@@ -2315,6 +2573,8 @@ export const useStore = create<StoreState>((set, get) => ({
   mcpDeleteError: null,
   mcpTrustingName: null,
   mcpTrustError: null,
+  mcpTogglingName: null,
+  mcpToggleError: null,
   mcpLogs: null,
   mcpLogsLoading: false,
   trajectory: null,
@@ -2333,6 +2593,8 @@ export const useStore = create<StoreState>((set, get) => ({
   modelTogglingKey: null,
   providerSaving: false,
   providerSaveError: null,
+  providerModelsFetching: false,
+  providerModelsFetchResult: null,
   connectivityTestingId: null,
   connectivityResults: {},
   pendingInteractionCounts: {},
@@ -2357,6 +2619,9 @@ export const useStore = create<StoreState>((set, get) => ({
   appUsage: null,
   appUsageRange: '7d',
   appUsageError: null,
+  usageByWorkspace: null,
+  usageByWorkspaceError: null,
+  usageByWorkspaceLoading: false,
 
   init: () => {
     if (bridgeInitialized) return
@@ -2688,6 +2953,7 @@ export const useStore = create<StoreState>((set, get) => ({
       modelPendingSwitch: null, // 旧会话的延迟切换提示不带到新会话（补发 modelSet 有 sessionId 守卫）
       modelSwitchPrevModel: null,
       lastNotice: null,
+      coldBootNotice: null, // 旧会话的冷启动载入提示不带到新会话
       // 待命绑定（懒创建）随切会话作废：删当前会话回待命态时不得把旧绑定带进建会话
       // （Java 侧 handleSubscribe 同步清 pendingWorktree，两侧成对）
       worktreePending: null,
@@ -2697,6 +2963,8 @@ export const useStore = create<StoreState>((set, get) => ({
       backgroundTasks: {},
       contextUsage: null, // 清空旧会话数据，等 getUsage 回来更新
       sessionDebug: null,
+      sessionUsage: null,
+      sessionUsageLoading: false,
       contextBreakdown: null,
       thoughtLevel: null, // 清空旧会话设置，等 getSettings 回来更新（currentMode 由 messages 推断兜底）
       subagentReport: null,
@@ -3173,11 +3441,14 @@ export const useStore = create<StoreState>((set, get) => ({
       pendingFirstMessage: null,
       pendingFirstAttachments: null,
       pendingFirstScheduledFireAt: null,
+      coldBootNotice: null, // 旧会话的冷启动载入提示不带到新会话
       ...sessionResetBase(),
       compacting: false,
       backgroundTasks: {},
       contextUsage: null,
       sessionDebug: null,
+      sessionUsage: null,
+      sessionUsageLoading: false,
       contextBreakdown: null,
       thoughtLevel: null,
       currentMode: null,
@@ -3711,6 +3982,13 @@ export const useStore = create<StoreState>((set, get) => ({
     sendToJava({ op: 'getSessionDebug', sessionId: sid })
   },
 
+  loadSessionUsage: () => {
+    const sid = get().currentSessionId
+    if (!sid) return
+    set({ sessionUsageLoading: true })
+    sendToJava({ op: 'getSessionUsage', sessionId: sid })
+  },
+
   loadQuota: () => {
     quotaRequestedAt = Date.now()
     set({ quotaLoading: true })
@@ -3974,6 +4252,12 @@ export const useStore = create<StoreState>((set, get) => ({
     sendToJava({ op: 'toggleSkill', path, enabled, workspacePath: get().skillsWorkspace || get().projectPath })
   },
 
+  loadPluginMeta: (force = false) => {
+    if (!force && get().pluginMeta) return
+    if (force) set({ pluginMeta: null })
+    sendToJava({ op: 'pluginMeta', workspacePath: get().currentWorkspacePath || get().projectPath })
+  },
+
   loadMcpServers: (mode = 'status', path) => {
     // 浏览目录：显式传参=切换（工具直连缓存按服务器名存，目录切换后同名服务器
     // 配置可能不同，缓存随切换失效）；无参=延续当前作用域（同 loadSkills）
@@ -4023,6 +4307,20 @@ export const useStore = create<StoreState>((set, get) => ({
   },
 
   clearMcpTrustError: () => set({ mcpTrustError: null }),
+
+  setMcpServerEnabled: (name, scope, enabled) => {
+    if (get().mcpTogglingName) return
+    set({ mcpTogglingName: name, mcpToggleError: null })
+    sendToJava({
+      op: 'mcpSetServerEnabled',
+      name,
+      scope,
+      enabled,
+      workspacePath: get().mcpWorkspace || get().projectPath,
+    })
+  },
+
+  clearMcpToggleError: () => set({ mcpToggleError: null }),
 
   loadTrajectory: (sessionId) => {
     set({ trajectoryLoading: true, trajectoryError: null, trajectory: null })
@@ -4109,6 +4407,16 @@ export const useStore = create<StoreState>((set, get) => ({
     sendToJava({ op: 'modelUpdateProvider', providerId, draft })
   },
 
+  fetchProviderModels: (baseURL, kind, apiKey) => {
+    if (get().providerModelsFetching) return
+    set({ providerModelsFetching: true, providerModelsFetchResult: null })
+    sendToJava({ op: 'modelFetchModels', baseURL, kind, apiKey })
+  },
+
+  clearProviderModelsFetch: () => {
+    set({ providerModelsFetching: false, providerModelsFetchResult: null })
+  },
+
   removeModelProvider: (providerId) => {
     if (get().providerSaving) return
     set({ providerSaving: true, providerSaveError: null })
@@ -4150,6 +4458,7 @@ export const useStore = create<StoreState>((set, get) => ({
   setAppUsageRange: (range) => {
     set({ appUsageRange: range })
     get().loadAppUsage()
+    get().loadUsageByWorkspace()
   },
 
   loadAppUsage: () => {
@@ -4157,11 +4466,17 @@ export const useStore = create<StoreState>((set, get) => ({
     sendToJava({ op: 'getAppUsage', range: get().appUsageRange })
   },
 
+  loadUsageByWorkspace: () => {
+    set({ usageByWorkspaceLoading: true, usageByWorkspaceError: null })
+    sendToJava({ op: 'getUsageByWorkspace', range: get().appUsageRange })
+  },
+
   clearError: () => set({ lastError: null }),
 
   clearResidentPoolNotice: () => set({ residentPoolNotice: null }),
 
   clearNotice: () => set({ lastNotice: null }),
+  clearColdBootNotice: () => set({ coldBootNotice: null }),
 
   setPendingSettingsSection: (section) => set({ pendingSettingsSection: section }),
 
@@ -5050,6 +5365,8 @@ export function handleResponse(
           backgroundTasks: {},
       contextUsage: null, // 清空旧会话数据，等 getUsage 回来更新
       sessionDebug: null,
+      sessionUsage: null,
+      sessionUsageLoading: false,
       contextBreakdown: null,
       // 保留待命态的级别集（与当前模型同源缓存）与预选模式，避免选择器/按钮闪回默认；
           // 服务端权威值由下方 loadSettings → settings 响应校准
@@ -5158,6 +5475,7 @@ export function handleResponse(
         }
         // 拉取上下文用量（圆环显示）
         get().loadUsage()
+        get().loadSessionUsage()
         // 拉取运行时设置（新会话默认模式 + 级别集）
         get().loadSettings()
         // 懒创建收尾：发出暂存的首条消息。须在 set 之后——set 复位了 streaming，
@@ -5198,6 +5516,8 @@ export function handleResponse(
               backgroundTasks: {},
               contextUsage: null,
               sessionDebug: null,
+              sessionUsage: null,
+              sessionUsageLoading: false,
               contextBreakdown: null,
               thoughtLevel: null,
               currentMode: null,
@@ -5475,6 +5795,16 @@ export function handleResponse(
       break
     }
 
+    case 'contextCompact': {
+      // 受理成功由压缩回合的 turn.started/turn.completed 驱动，这里只处理失败：恢复
+      // 回合结束后的常态（队列照常发出）。压缩回合已在跑的迟到失败不动状态
+      if (msg.accepted || !msg.error) break
+      if (autoCompactTurn?.sid !== msg.sessionId || autoCompactTurn.turnId !== null) break
+      diagWarn(`auto compact rejected: ${msg.error}`)
+      abortAutoCompact(msg.sessionId, i18n.t('chat.compaction.autoFailed', { reason: msg.error }))
+      break
+    }
+
     case 'steerMessage': {
       // 仅失败需要处理（成功由 turn.steerDrained 事件驱动）：清乐观 chip + 横幅
       // 提示 + 队列条目回滚（乐观移除发生在受理之前，失败必须物归原主——按
@@ -5680,6 +6010,9 @@ export function handleResponse(
         // 打开会话的首拉标志（selectSession 置位、下方快照落地复位）：P2 补发依据
         const firstFetch = get().loadingMessages
         applyMessagesSnapshot(msg, set, get)
+        // 冷启动载入提示（issue#57）：历史快照落地即收起——除就绪回执外，切走切回
+        // 重拉成功等正路径也要收，否则会一直挂着"载入中"
+        if (get().coldBootNotice) set({ coldBootNotice: null })
         // 编辑重放的正路径（仅 legacy 通道）：rewind turn 结束触发的重拉已落地
         // （applyRewindCuts 已截断），此刻 streaming=false，重发编辑文本开启新生成轮。
         // v4 通道的重发由服务端完成（editReplay 已在 turnEnded 清理），不能重发
@@ -5693,6 +6026,7 @@ export function handleResponse(
         if (firstFetch) {
           get().loadSubagents()
           get().loadUsage()
+          get().loadSessionUsage()
           // 逐轮更改条重扫（B2）不在此发：messages 与 subscribe 两 op 在 Java 线程池
           // 并发执行，此刻 subscribedSessions.add 可能未落位——重扫事件会被
           // pushStreamEvent 的多标签闸门静默丢弃（历史会话不显示的根因，2026-10-01
@@ -5892,6 +6226,14 @@ export function handleResponse(
       break
 
     case 'error': {
+      // 发送请求超时（issue#58）：未知态不是失败——保留落位哨兵与乐观气泡，
+      // 推迟探测窗口，确认未落位再退回队列（见 noteSendTimeoutUnknown）。
+      // 不走下方错误全量收尾（清 streaming/弹红条/撤气泡/退回队列）
+      if (msg.sourceOp === 'send' && msg.reason === 'sendTimeout') {
+        console.warn('[store] 发送确认超时（未知态，等落位确认）:', msg.message)
+        noteSendTimeoutUnknown(msg.sessionId ?? get().currentSessionId ?? '')
+        break
+      }
       // 发送落位快路（缺陷FF）：sourceOp=send 的显式失败（10s 请求超时/管道断/
       // 恢复重试仍败）——对应凭据秒级收尾退回队列，不让乐观气泡悬死；sessionId
       // 由 Kotlin 携带（缺省回退当前会话最新一条在途凭据）
@@ -5920,7 +6262,9 @@ export function handleResponse(
       // 走到这里说明自愈后仍失败，多半是启动恢复竞态残留而非槽位满——引导重开会话后重切
       // 冷启动载入窗口（reason=coldBoot，2026-11-13 PyCharm 案例）：刚重启后的 -32004/
       // 超时是服务端冷启动载入重会话（新进程槽位必然是空的，账本水位由 Java 侧判定），
-      // "重启 IDE 释放槽位"指引完全失效。结构化判据优先于一切 message 文本正则
+      // "重启 IDE 释放槽位"指引完全失效。结构化判据优先于一切 message 文本正则。
+      // 它不是错误：走黄色信息条 coldBootNotice（2026-12-01 真机后用户反馈红色太重），
+      // 不进红色错误条，也不顶掉已有的错误条
       const coldBoot = msg.reason === 'coldBoot'
       const modelSwitchInactive =
         /^Model switch failed:/.test(msg.message) && /-32004|Session is not active|Session not found/i.test(msg.message)
@@ -5943,7 +6287,7 @@ export function handleResponse(
         // 人话指引放句首、协议原文挪进括号（缺陷BA）：错误条空间有限，指引垫在
         // 句尾会被截断——用户先看到"怎么办"，原文只作存证
         lastError: coldBoot
-          ? `${i18n.t('app.coldBootHint')}（${msg.message}）`
+          ? get().lastError
           : modelSwitchInactive
           ? `${i18n.t('app.modelSwitchInactiveHint')}（${msg.message}）`
           : sessionLost
@@ -5955,6 +6299,10 @@ export function handleResponse(
                 : resumeBusy
                   ? `${i18n.t('app.resumeBusyHint')}（${msg.message}）`
                   : msg.message,
+        // 信息条不带协议原文（2026-12-01 真机后用户定稿）：它不是错误，括号里的"读取…失败 /
+        // -32004 / 请求超时"与"会自动恢复"自相矛盾，还多占一行；原文留在前面的控制台日志
+        // 与 Java 侧 idea.log 里
+        coldBootNotice: coldBoot ? i18n.t('app.coldBootHint') : get().coldBootNotice,
         // 环境前置检查失败（EnvCheckException/envSave 验证失败）：附带 envStatus 刷新提醒条
         ...(msg.envStatus ? { envStatus: msg.envStatus } : {}),
         envSaving: false,
@@ -6011,8 +6359,10 @@ export function handleResponse(
     case 'busyRetryRecovered': {
       // Java 忙窗口重试成功（缺陷AB）：顶栏还挂着忙窗口提示时清除（只清本类提示，
       // 其他错误不受影响；提示串里含 i18n key 的完整文案，按其子串识别）
+      // 冷启动载入自愈（issue#57）共用本回执：就绪补推 settings+messages 后收起信息条
       const hint = i18n.t('app.resumeBusyHint')
       if (get().lastError?.includes(hint)) set({ lastError: null })
+      if (get().coldBootNotice) set({ coldBootNotice: null })
       break
     }
 
@@ -6522,6 +6872,9 @@ export function handleResponse(
     case 'usage': {
       // 流式轮询期间切会话：旧会话的迟到响应直接丢弃，避免污染新会话圆环
       if (msg.sessionId && msg.sessionId !== get().currentSessionId) break
+      // 上下文阈值自动压缩跟踪（起跑超时恢复 / 压后用量回检）
+      const autoUsageSid = msg.sessionId ?? get().currentSessionId
+      if (autoUsageSid) trackAutoCompactUsage(autoUsageSid, msg)
       // 压缩态权威同步（session/read → runtime.activeTurnKind，5s 轮询通道）：
       // 覆盖 autocompact（send 未识别）与异常残留
       if (msg.activeTurnKind === undefined) {
@@ -6591,6 +6944,26 @@ export function handleResponse(
       break
     }
 
+    case 'sessionUsage': {
+      // 切会话后旧应答丢弃（同 usage/sessionDebug）
+      if (msg.sessionId !== get().currentSessionId) break
+      if (msg.error) {
+        console.warn('[store] session usage query failed:', msg.error)
+        set({ sessionUsageLoading: false })
+        break
+      }
+      set({ sessionUsage: msg.data ?? null, sessionUsageLoading: false })
+      break
+    }
+
+    case 'sessionUsageError': {
+      // 静默降级：会话未 active / 旧 CLI 无该 RPC 时保留旧值
+      if (msg.sessionId !== get().currentSessionId) break
+      console.warn('[store] session usage query failed:', msg.message)
+      set({ sessionUsageLoading: false })
+      break
+    }
+
     case 'quota':
       if (msg.error) {
         // 失败也记录刷新时间：否则 quotaFetchedAt 永远为 0，悬浮框/设置页的「上次刷新」永不显示，
@@ -6625,6 +6998,26 @@ export function handleResponse(
         set({ appUsage: msg.data ?? null, appUsageError: null })
       }
       break
+
+    case 'usageByWorkspace': {
+      // 切范围后的迟到应答丢弃（按应答里的范围与当前选择比对）
+      if (msg.data && msg.data.range !== get().appUsageRange) break
+      if (msg.error) {
+        // schemaMismatch=用量库与当前 CLI 结构不符：协议层只给英文诊断，文案按语言渲染
+        const text = msg.reason === 'schemaMismatch'
+          ? i18n.t('usage.app.workspace.schemaMismatch')
+          : msg.error
+        set({ usageByWorkspace: null, usageByWorkspaceError: text, usageByWorkspaceLoading: false })
+      } else if (msg.data) {
+        set({ usageByWorkspace: msg.data, usageByWorkspaceError: null, usageByWorkspaceLoading: false })
+      } else {
+        // 缺 data 且缺 error 的畸形应答不再静默清空（2026-11-25 真机反馈：Kotlin 侧形状
+        // 不符时区块无声变空，排查绕远）——报错露出让问题可见
+        diagWarn('usageByWorkspace malformed response (no data/error)')
+        set({ usageByWorkspace: null, usageByWorkspaceError: i18n.t('usage.app.workspace.badResponse'), usageByWorkspaceLoading: false })
+      }
+      break
+    }
 
     case 'memoryFiles': {
       // 乱序丢弃守卫（同 listSessions）：切目录后晚到的旧目录清单不覆盖当前浏览
@@ -6790,6 +7183,12 @@ export function handleResponse(
       break
     }
 
+    case 'pluginMeta':
+      // 成功才落数组；失败落 null 让下次挂载（loadPluginMeta 的 !pluginMeta 判定）重试。
+      // 不能落 []：空数组是 truthy，一次失败会让 MCP/技能页整个进程生命周期都不再拉取。
+      set({ pluginMeta: msg.error ? null : (msg.meta ?? []) })
+      break
+
     case 'mcpServers':
       set({
         mcpServers: msg.servers,
@@ -6952,6 +7351,21 @@ export function handleResponse(
       break
     }
 
+    case 'providerModelsFetched': {
+      set({
+        providerModelsFetching: false,
+        providerModelsFetchResult: {
+          ok: msg.ok,
+          models: msg.models ?? [],
+          meta: msg.meta,
+          errorKind: msg.errorKind,
+          errorStatus: msg.errorStatus,
+          errorDetail: msg.errorDetail,
+        },
+      })
+      break
+    }
+
     case 'modelProvidersReordered':
       // 排序写回成功（providerOrder 落盘）：本地按新序重排 + 重拉刷新（带 loadModels 联动）
       set({ modelProvidersReordering: false })
@@ -6992,6 +7406,16 @@ export function handleResponse(
         get().loadMcpServers('status')
       } else {
         set({ mcpDeletingName: null, mcpDeleteError: msg.error ?? '删除失败' })
+      }
+      break
+
+    case 'mcpServerEnabled':
+      // 启停回包：成功重拉清单（enabled/状态会变）；失败红条展示
+      if (msg.ok) {
+        set({ mcpTogglingName: null, mcpToggleError: null })
+        get().loadMcpServers('status')
+      } else {
+        set({ mcpTogglingName: null, mcpToggleError: msg.error ?? '启停失败' })
       }
       break
 
@@ -7585,6 +8009,7 @@ function handleStreamBatchDirect(
   // lastCompletedTurn 之前捕获，否则恒不相等
   const prevCompletedTurn = lastCompletedTurn
   let endedTurnId: string | null = null
+  let endedTurnType: string | null = null
   let modeEvent: 'enter_plan' | 'exit_plan' | undefined
   let turnError: TurnErrorInfo | undefined
   let bgTasks: BackgroundTaskMap | null = null
@@ -7689,6 +8114,7 @@ function handleStreamBatchDirect(
       turnStarted = true
       turnHasModelOutput = false
       armSwitchStallHint(sessionId, set, get)
+      trackAutoCompactTurnEvent(sessionId, event.type, event.turnId)
       // 编辑重放编排终点提前（回合运行期放开再编辑，见函数注释）
       retireEditReplayOnTurnStarted(event.payload, set, get)
     }
@@ -7801,6 +8227,7 @@ function handleStreamBatchDirect(
       streamingMessageId = result.streamingMessageId
       if (result.turnEnded) {
         turnEnded = true
+        endedTurnType = event.type
         if (event.turnId) {
           lastCompletedTurn = { sid: sessionId, turnId: event.turnId }
           endedTurnId = event.turnId
@@ -7887,6 +8314,7 @@ function handleStreamBatchDirect(
   if (modeEvent) applyModeEventToPatch(modeEvent, patch, get)
   // set 前捕获（patch 已把 compacting 清 false）：压缩回合结束的判定依据
   const wasCompacting = get().compacting
+  if (turnEnded && endedTurnType) trackAutoCompactTurnEvent(sessionId, endedTurnType, endedTurnId)
   set(patch)
   // exit_plan 不立即回读 settings：批准瞬间服务端 state 层仍是 plan，回读会把上面的
   // 推断值覆盖回去。推断值保持显示到回合结束，由下方 turnEnded 路径
@@ -7908,8 +8336,14 @@ function handleStreamBatchDirect(
         // 编辑重放等快照落地后由 case 'messages' 消费重发（同压缩延迟 flush 思路）
       } else if (wasCompacting && get().queuedMessages.length > 0) {
         scheduleDeferredCompactFlush(sessionId)
-      } else {
+      } else if (wasCompacting) {
+        // 压缩回合（手动或自动）刚结束：不连着再触发自动压缩（压后仍达阈值由用量回检处理）
         get().flushQueue()
+      } else if (!maybeAutoCompact(sessionId)) {
+        get().flushQueue()
+        // turn 结束瞬间的 contextUsage 可能是旧读数（本回合最终 tokens 300ms 后才回），
+        // 1.5s 后用量刷新落地再判一次，避免「已超阈值但永远差一拍」
+        scheduleAutoCompactRetry(sessionId)
       }
     }
     setTimeout(() => {
@@ -7922,6 +8356,7 @@ function handleStreamBatchDirect(
       get().loadSubagents()
       // 刷新上下文用量（圆环更新）
       get().loadUsage()
+      get().loadSessionUsage()
       // 兜底重拉设置（ZCode 自动进出计划模式若伴随 turn 结束也能对齐）
       get().loadSettings()
       // 标题生成兜底重拉（2026-09-19）：服务端 AI 标题在回合结束后异步生成（3.14.0
@@ -8167,6 +8602,7 @@ function handleStreamEvent(
   // 零 delta（实测 63s+ 事件真空），建了就是空气泡；压缩态由 CompactingIndicator
   // 表达，回合结束重拉落地摘要卡/分隔卡
   if (event.type === 'turn.started' && get().compacting) {
+    trackAutoCompactTurnEvent(sessionId, event.type, event.turnId)
     set({ streaming: true, waitingSince: null })
     return
   }
@@ -8232,6 +8668,7 @@ function handleStreamEvent(
   if (turnEnded && !duplicateTurnEnd) {
     cancelSwitchStallHint()
     const wasCompacting = get().compacting
+    trackAutoCompactTurnEvent(sessionId, event.type, event.turnId)
     // 编辑重放的 rewind turn 结束收尾（收口见 finalizeEditReplayOnTurnEnd，同批量路径）：
     // stopping 转第二段发编辑；v4 编辑后新回合结束即终点；legacy rewound 未确认或
     // 回合失败 → 放弃重发并提示（模型上下文未变，原消息原样保留，用户可重试编辑）
@@ -8273,7 +8710,10 @@ function handleStreamEvent(
       // 立即 flush 会让排队消息抢先开新 turn，重拉快照被 streaming 守卫丢弃）
     } else if (wasCompacting && get().queuedMessages.length > 0) {
       scheduleDeferredCompactFlush(sessionId)
-    } else {
+    } else if (wasCompacting) {
+      // 压缩回合（手动或自动）刚结束：不连着再触发自动压缩（同批量路径）
+      get().flushQueue()
+    } else if (!maybeAutoCompact(sessionId)) {
       get().flushQueue()
     }
     setTimeout(() => {
@@ -8292,6 +8732,7 @@ function handleStreamEvent(
       get().loadSettings()
       // 刷新上下文用量（圆环更新，对齐批量路径）
       get().loadUsage()
+      get().loadSessionUsage()
     }, 300)
   }
 }

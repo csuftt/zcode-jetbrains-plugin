@@ -5,6 +5,8 @@
     "project": "プロジェクト",
     "plugin": "プラグイン"
   },
+  "installedSection": "インストール済み",
+  "noUserSkills": "手動で追加したスキルはまだありません",
   "card": {
     "disableHint": "クリックで無効化（config の skill ノードに書き込み）",
     "enableHint": "クリックで有効化",
@@ -14,6 +16,7 @@
     "whenLabel": "使用タイミング",
     "sourceLabel": "ソース",
     "pluginSuffix": "プラグイン {{name}}",
+    "pathLabel": "パス",
     "openInEditor": "エディターで開く",
     "openTitle": "SKILL.md を IDEA エディターで開く（表示または編集）"
   },

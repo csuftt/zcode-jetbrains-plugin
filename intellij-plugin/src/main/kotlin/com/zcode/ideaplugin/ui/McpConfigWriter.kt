@@ -2,6 +2,7 @@ package com.zcode.ideaplugin.ui
 
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.put
@@ -69,6 +70,24 @@ object McpConfigWriter {
             updateFile(file) { servers ->
                 if (name !in servers) throw IllegalStateException("配置中未找到该服务器: $name")
                 JsonObject(LinkedHashMap(servers).apply { remove(name) })
+            }
+        }
+
+    /**
+     * 启用/停用服务器：只改条目内的 enabled 字段（CLI 配置 schema 的契约字段），
+     * 其余键原样保留。条目不存在拒绝。
+     * @return err null = 成功
+     */
+    fun setEnabled(file: File, name: String, enabled: Boolean): String? =
+        synchronized(WRITE_LOCK) {
+            updateFile(file) { servers ->
+                val entry = servers[name]
+                    ?: throw IllegalStateException("配置中未找到该服务器: $name")
+                JsonObject(LinkedHashMap(servers).apply {
+                    put(name, JsonObject(LinkedHashMap(entry.jsonObject).apply {
+                        put("enabled", JsonPrimitive(enabled))
+                    }))
+                })
             }
         }
 

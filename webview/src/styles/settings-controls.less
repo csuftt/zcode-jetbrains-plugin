@@ -1,0 +1,86 @@
+/**
+ * 设置页通用控件：搜索框 + 刷新按钮（跨页面统一）
+ *
+ * 规则：输入框自适配撑满整行剩余宽度，按钮自然靠右；
+ * 搜索框与「图标 + 刷新」按钮尺寸/配色统一（以插件页为基准）。
+ */
+
+.settings-search {
+  flex: 1 1 auto;
+  min-width: 160px;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  height: 30px;
+  padding: 0 8px;
+  border: 1px solid var(--border-primary);
+  border-radius: 8px;
+
+  .codicon {
+    font-size: 13px;
+    color: var(--text-muted);
+  }
+
+  input {
+    flex: 1;
+    min-width: 0;
+    background: transparent;
+    border: none;
+    outline: none;
+    color: var(--text-primary);
+    font-size: var(--fs-body);
+
+    &::placeholder {
+      color: var(--text-tertiary);
+    }
+  }
+}
+
+.settings-search__clear {
+  background: transparent;
+  border: none;
+  padding: 0;
+  cursor: pointer;
+  color: var(--text-muted);
+  display: inline-flex;
+
+  .codicon {
+    font-size: 13px;
+  }
+
+  &:hover {
+    color: var(--text-primary);
+  }
+}
+
+/* 工具条描边按钮（刷新等文字按钮统一形态）*/
+.settings-btn {
+  flex-shrink: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  height: 30px;
+  padding: 0 10px;
+  border: 1px solid var(--border-primary);
+  border-radius: 6px;
+  background: transparent;
+  color: var(--text-secondary);
+  font-size: var(--fs-hint);
+  cursor: pointer;
+  white-space: nowrap;
+
+  &:hover:not(:disabled) {
+    color: var(--text-primary);
+    border-color: var(--border-secondary);
+  }
+
+  &:disabled {
+    opacity: 0.5;
+    cursor: default;
+  }
+}
+
+.settings-refresh {
+  .settings-btn;
+}

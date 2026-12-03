@@ -58,3 +58,6 @@ gui-test-screenshots/
 intellij-plugin/src/main/resources/webview/
 intellij-plugin/src/main/resources/webview-single/
 zcode.z.ai.har
+
+# ===== 图片生成插件工作目录（临时产物）=====
+generated-images/

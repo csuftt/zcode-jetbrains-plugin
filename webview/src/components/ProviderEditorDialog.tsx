@@ -9,9 +9,10 @@
  * context 必填（autocompact 阈值依赖 limit.context，虚报会误触发压缩）。
  */
 
-import { useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { openExternalUrl } from '@/ipc/bridge'
+import { useStore } from '@/store/useStore'
 import type { ProviderModelDraft, ProviderSaveDraft } from '@/types/messages'
 import '../styles/model-list-view.less'
 
@@ -76,6 +77,110 @@ export function ProviderEditorDialog({ mode, initial, keyUrl, saving, error, onC
   const [localError, setLocalError] = useState<string | null>(null)
   const isEdit = mode === 'edit'
 
+  // 模型自动拉取（store 内存态，不落盘）：结果到达后打开选择面板，默认勾选所有未添加的新模型
+  const providerModelsFetching = useStore((s) => s.providerModelsFetching)
+  const providerModelsFetchResult = useStore((s) => s.providerModelsFetchResult)
+  const fetchProviderModels = useStore((s) => s.fetchProviderModels)
+  const clearProviderModelsFetch = useStore((s) => s.clearProviderModelsFetch)
+  const [pickOpen, setPickOpen] = useState(false)
+  const [pickQuery, setPickQuery] = useState('')
+  const [selectedModels, setSelectedModels] = useState<Set<string>>(new Set())
+  const rowsRef = useRef(rows)
+  rowsRef.current = rows
+  const existingIds = useMemo(() => new Set(rows.map((r) => r.modelId.trim()).filter(Boolean)), [rows])
+  const fetchedModels = providerModelsFetchResult?.models ?? []
+  const filteredFetchedModels = useMemo(() => {
+    const q = pickQuery.trim().toLowerCase()
+    return q ? fetchedModels.filter((m) => m.toLowerCase().includes(q)) : fetchedModels
+  }, [fetchedModels, pickQuery])
+  const newModelCount = fetchedModels.filter((m) => !existingIds.has(m)).length
+  const selectedNewCount = [...selectedModels].filter((m) => !existingIds.has(m)).length
+
+  // 结构化失败原因 → 多语言文案（Kotlin 侧只下发 errorKind/status/detail，不写用户文案）
+  const fetchErrorText = useMemo(() => {
+    const r = providerModelsFetchResult
+    if (!r || r.ok) return ''
+    switch (r.errorKind) {
+      case 'invalidUrl':
+        return t('models.editor.fetchErrInvalidUrl')
+      case 'missingKey':
+        return t('models.editor.fetchErrMissingKey')
+      case 'badUrl':
+        return t('models.editor.fetchErrBadUrl', { detail: r.errorDetail ?? '' })
+      case 'emptyList':
+        return t('models.editor.fetchErrEmptyList')
+      case 'auth':
+        return t('models.editor.fetchErrAuth', { status: r.errorStatus ?? '' })
+      case 'notSupported':
+        return t('models.editor.fetchErrNotSupported')
+      case 'http':
+        return t('models.editor.fetchErrHttp', { status: r.errorStatus ?? '' })
+      case 'network':
+        return t('models.editor.fetchErrNetwork', { detail: r.errorDetail ?? '' })
+      case 'noEndpoint':
+        return t('models.editor.fetchErrNoEndpoint')
+      default:
+        return t('models.editor.fetchErrUnknown') + (r.errorDetail ? `：${r.errorDetail}` : '')
+    }
+  }, [providerModelsFetchResult, t])
+
+  useEffect(() => {
+    if (!providerModelsFetchResult) return
+    setPickOpen(true)
+    setPickQuery('')
+    const existing = new Set(rowsRef.current.map((r) => r.modelId.trim()))
+    setSelectedModels(new Set(providerModelsFetchResult.models.filter((m) => !existing.has(m))))
+  }, [providerModelsFetchResult])
+
+  const onFetchModels = () => {
+    const url = baseURL.trim()
+    if (!/^https?:\/\//.test(url)) return setLocalError(t('models.editor.errUrl'))
+    if (!apiKey.trim()) return setLocalError(t('models.editor.errKey'))
+    setLocalError(null)
+    setPickOpen(false)
+    fetchProviderModels(url, kind, apiKey.trim())
+  }
+
+  const addSelectedModels = () => {
+    const toAdd = [...selectedModels].filter((m) => !existingIds.has(m))
+    if (toAdd.length === 0) return
+    // 接口给了上下文/最大输出就按真实值预填（如千帆 /v2/models）；没给则与手动
+    // 新增行同款默认：上下文 1,000,000、输出留空（模型自身默认），避免虚填小值
+    // 导致提前误压缩
+    const meta = providerModelsFetchResult?.meta ?? {}
+    const defaults = emptyModelRow()
+    setRows((rs) => [
+      ...rs,
+      ...toAdd.map((id) => {
+        const m = meta[id]
+        return {
+          ...defaults,
+          modelId: id,
+          context: m?.context ? withCommas(String(m.context)) : defaults.context,
+          output: m?.output ? withCommas(String(m.output)) : defaults.output,
+        }
+      }),
+    ])
+    setPickOpen(false)
+    setSelectedModels(new Set())
+    clearProviderModelsFetch()
+  }
+
+  const closePick = () => {
+    setPickOpen(false)
+    setSelectedModels(new Set())
+    clearProviderModelsFetch()
+  }
+
+  const togglePick = (id: string, checked: boolean) => {
+    setSelectedModels((prev) => {
+      const next = new Set(prev)
+      if (checked) next.add(id)
+      else next.delete(id)
+      return next
+    })
+  }
+
   const setRow = (i: number, raw: Partial<EditorModelRow>) => {
     // 数字字段输入即格式化千分位（用户只管敲数字，逗号自动补）
     const patch = { ...raw }
@@ -120,6 +225,7 @@ export function ProviderEditorDialog({ mode, initial, keyUrl, saving, error, onC
       apiKey: key,
       models,
     })
+    clearProviderModelsFetch()
   }
 
   const shownError = localError ?? error
@@ -192,14 +298,26 @@ export function ProviderEditorDialog({ mode, initial, keyUrl, saving, error, onC
 
           <div className="provider-editor__models-head">
             <span className="provider-editor__label">{t('models.editor.modelsTitle')}</span>
-            <button
-              type="button"
-              className="provider-editor__add-row"
-              onClick={() => setRows((rs) => [...rs, emptyModelRow()])}
-            >
-              <span className="codicon codicon-add" />
-              {t('models.editor.addModelRow')}
-            </button>
+            <div className="provider-editor__models-actions">
+              <button
+                type="button"
+                className="provider-editor__fetch-row"
+                onClick={onFetchModels}
+                disabled={providerModelsFetching}
+                title={t('models.editor.fetchModelsHint')}
+              >
+                <span className={cx('codicon', providerModelsFetching ? 'codicon-loading spin' : 'codicon-cloud-download')} />
+                {providerModelsFetching ? t('models.editor.fetchingModels') : t('models.editor.fetchModels')}
+              </button>
+              <button
+                type="button"
+                className="provider-editor__add-row"
+                onClick={() => setRows((rs) => [...rs, emptyModelRow()])}
+              >
+                <span className="codicon codicon-add" />
+                {t('models.editor.addModelRow')}
+              </button>
+            </div>
           </div>
           <div className="provider-editor__models">
             {rows.map((r, i) => (
@@ -252,6 +370,71 @@ export function ProviderEditorDialog({ mode, initial, keyUrl, saving, error, onC
               </div>
             ))}
           </div>
+          {/* 模型自动拉取结果：勾选后批量加入上方模型行（已添加项灰显不可选）*/}
+          {pickOpen && providerModelsFetchResult && (
+            <div className="provider-editor__fetch-picker">
+              <div className="provider-editor__fetch-head">
+                <span className="provider-editor__label">{t('models.editor.fetchPickTitle')}</span>
+                <button type="button" className="provider-editor__icon-btn" onClick={closePick} title={t('models.editor.fetchPickClose')}>
+                  <span className="codicon codicon-close" />
+                </button>
+              </div>
+              {fetchErrorText ? (
+                <div className="provider-editor__fetch-error">
+                  {t('models.editor.fetchModelsError', { error: fetchErrorText })}
+                </div>
+              ) : newModelCount === 0 ? (
+                <div className="provider-editor__fetch-empty">{t('models.editor.fetchPickNone')}</div>
+              ) : (
+                <>
+                  <div className="provider-editor__fetch-toolbar">
+                    <input
+                      value={pickQuery}
+                      onChange={(e) => setPickQuery(e.target.value)}
+                      placeholder={t('models.editor.fetchPickSearch')}
+                      spellCheck={false}
+                    />
+                    <button
+                      type="button"
+                      className="provider-editor__fetch-link"
+                      onClick={() => setSelectedModels(new Set(fetchedModels.filter((m) => !existingIds.has(m))))}
+                    >
+                      {t('models.editor.fetchPickAll')}
+                    </button>
+                    <button type="button" className="provider-editor__fetch-link" onClick={() => setSelectedModels(new Set())}>
+                      {t('models.editor.fetchPickClear')}
+                    </button>
+                  </div>
+                  <div className="provider-editor__fetch-list">
+                    {filteredFetchedModels.map((id) => {
+                      const added = existingIds.has(id)
+                      const checked = !added && selectedModels.has(id)
+                      return (
+                        <label className={cx('provider-editor__fetch-item', added && 'is-added')} key={id}>
+                          <input type="checkbox" checked={checked} disabled={added} onChange={(e) => togglePick(id, e.target.checked)} />
+                          <span className="provider-editor__fetch-id" title={id}>{id}</span>
+                          {added && <span className="provider-editor__fetch-badge">{t('models.editor.fetchPickAdded')}</span>}
+                        </label>
+                      )
+                    })}
+                  </div>
+                  <div className="provider-editor__fetch-actions">
+                    <span className="provider-editor__fetch-count">
+                      {t('models.editor.fetchPickCount', { count: selectedNewCount })}
+                    </span>
+                    <button
+                      type="button"
+                      className="provider-editor__fetch-add"
+                      disabled={selectedNewCount === 0}
+                      onClick={addSelectedModels}
+                    >
+                      {t('models.editor.fetchPickAdd', { count: selectedNewCount })}
+                    </button>
+                  </div>
+                </>
+              )}
+            </div>
+          )}
           {/* 输出类型（对齐客户端语义）：文本恒选锁定，暂无其他输出形态可配 */}
           <div className="provider-editor__out-row">
             <span className="provider-editor__label">{t('models.editor.outTypes')}</span>
@@ -271,7 +454,7 @@ export function ProviderEditorDialog({ mode, initial, keyUrl, saving, error, onC
           )}
         </div>
         <div className="modal-actions">
-          <button className="modal-btn modal-btn-cancel" onClick={onCancel}>
+          <button className="modal-btn modal-btn-cancel" onClick={() => { clearProviderModelsFetch(); onCancel() }}>
             {t('models.dialog.dismiss')}
           </button>
           <button className="modal-btn modal-btn-primary" onClick={submit} disabled={saving}>

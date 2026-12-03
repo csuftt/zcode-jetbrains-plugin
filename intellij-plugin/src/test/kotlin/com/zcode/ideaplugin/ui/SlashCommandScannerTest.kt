@@ -213,4 +213,60 @@ class SlashCommandScannerTest {
         val items = SlashCommandScanner.scan(tmp.absolutePath, tmp.absolutePath)
         assertNotNull(items.firstOrNull { it.name == "builtin:keep" }, "enabledPlugins 未登记的官方内置插件应默认启用")
     }
+
+    @Test
+    fun `frontmatter 折叠块标量描述还原为文本`() {
+        val fm = SlashCommandScanner.parseFrontmatter(
+            """
+            ---
+            name: pdf
+            description: >
+              第一段
+              续行
+
+              第二段
+            ---
+            正文
+            """.trimIndent()
+        )
+        assertEquals("第一段 续行\n第二段", fm["description"])
+    }
+
+    @Test
+    fun `frontmatter 字面块标量保留换行`() {
+        val fm = SlashCommandScanner.parseFrontmatter(
+            """
+            ---
+            name: x
+            description: |
+              line1
+              line2
+            ---
+            """.trimIndent()
+        )
+        assertEquals("line1\nline2", fm["description"])
+    }
+
+    @Test
+    fun `市场清单未收录且未安装的陈旧插件目录被跳过`() {
+        val base = File(tmp, ".zcode/cli/plugins")
+        // 陈旧插件（如拆分前的 document-skills）：data/cache 残留但不在清单、也无安装记录
+        File(base, "cache/mp1/stale/1.0.0").apply { mkdirs() }
+        File(base, "data/stale@mp1").mkdirs()
+        // 清单里的插件
+        File(base, "cache/mp1/known/1.0.0").apply { mkdirs() }
+        File(base, "data/known@mp1").mkdirs()
+        File(base, "marketplaces/mp1/marketplace.json").apply { parentFile.mkdirs() }
+            .writeText("""{"name":"mp1","plugins":[{"name":"known"}]}""")
+        File(base, "installed_plugins.json").writeText("""{"version":1,"plugins":[]}""")
+        // 已安装但市场已删除的 orphan：靠 installed_plugins 记录保留
+        File(base, "cache/mp1/orphan/1.0.0").apply { mkdirs() }
+        File(base, "data/orphan@mp1").mkdirs()
+        File(base, "installed_plugins.json").writeText(
+            """{"version":1,"plugins":[{"id":"orphan@mp1","name":"orphan","marketplace":"mp1"}]}"""
+        )
+
+        val dirs = SlashCommandScanner.enabledPluginVersionDirs(base)
+        assertEquals(listOf("known", "orphan"), dirs.map { it.first }.sorted(), "只保留清单内与已安装记录的插件")
+    }
 }
