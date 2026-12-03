@@ -32,6 +32,10 @@ Using CLI-based AI tools inside an IDE is awkward for everyone, no matter whose 
 
 This project has exactly one goal: **use ZCode's core capabilities where you write code**. Open the tool window, run one task per tab, watch streaming conversations render in real time, and see what subagents are doing, how the task list is progressing, and which files were changed — at a glance.
 
+**Watch the full workflow** (chat → multi-workspace → settings → Worktree → knowledge base, ~42s, 3–4× speed)
+
+![Full workflow overview: chat, multi-workspace, settings, Worktree, knowledge base](docs/screenshots/demo-overview.gif)
+
 ## Features
 
 **Chat** — streaming output (thinking / content / tool calls rendered live), Markdown / Mermaid / code highlighting, thinking-time stats, message queuing (Enter while generating queues the message; queued cards can be sent or removed instantly, or steered into the running turn — the AI receives the instruction mid-turn and adjusts course without interruption, steered messages carry a ⚡ badge, and queued messages can be reordered up/down), edit-and-resend for the latest user message (auto rewinds that turn and regenerates), one-click resend of AI replies (with a clear reason when not allowed), per-session input drafts that survive session switches and IDE restarts, in-session scheduled sends (preset time + prompt fired automatically, with target model / new-session options and a cross-session task list; the AI can create scheduled tasks too), Ctrl+F in-session search (case / whole-word / regex), message anchor navigation (user-message dots + hover preview)
