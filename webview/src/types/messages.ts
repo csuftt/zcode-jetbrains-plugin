@@ -545,6 +545,8 @@ export type JavaRequest =  | { op: 'askUserPendingState' }
   | { op: '__jsLog'; level: string; text: string }
   /** 弹窗置顶切换（⑧ 会话弹窗 Header 置顶按钮）：Java 侧 AWT setAlwaysOnTop 权威 */
   | { op: 'toggleDetachPin' }
+  /** 整页视图切换后强制 JCEF 整帧重画（平台 OSR 脏区漏报兜底，Java handleForceRepaint） */
+  | { op: 'forceRepaint' }
   | { op: 'listSessions'; workspacePath?: string }
   | { op: 'createSession'; workspacePath?: string; thoughtLevel?: string; worktree?: { enabled: boolean; startRef?: string } }
   /** worktree 待命条（0.4.6）：能力态拉取 / 起点候选懒加载 / chip 单击新窗口打开副本 */

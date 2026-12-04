@@ -356,6 +356,15 @@ export default function App() {
     return () => clearTimeout(timer)
   }, [sessionTitleRegenError, clearSessionTitleRegenError])
 
+  // JCEF OSR 脏区漏报兜底（平台缺陷，PyCharm 2026.2 / JCEF 144 真机双向复现）：整页
+  // 视图切换时 Chromium 只上报新内容的脏区，被 display:none 移除的合成层（欢迎页
+  // filter/backdrop-filter、输入框 will-change）所在区域不上报，Java 侧只按脏区拷贝
+  // 共享内存帧 → 下半屏保留上一帧。切完视图让 Java 调一次 cefBrowser.invalidate()
+  // 强制整帧重画（与平台 resize pusher 同款原语），内容不变故不闪。
+  useEffect(() => {
+    sendToJava({ op: 'forceRepaint' })
+  }, [currentView])
+
   // 会话标题推给 Java 作标签 tooltip（标签本身保持「会话N」编号）。
   // workspacePath 同推驱动标签色块（统一配色 2026-11-02）：有会话=会话归属目录；
   // 待命=落位目录（**空标题推送**，Java 只挂图标不动 tooltip——新标签即有块）。

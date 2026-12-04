@@ -1523,6 +1523,7 @@ if (!window.__ZCODE_LOG_HOOK__) {
                         "openExternal" -> handleOpenExternal(msg)
                         "toggleBrowserPane" -> handleToggleBrowserPane()
                         "toggleDetachPin" -> handleToggleDetachPin()
+                        "forceRepaint" -> handleForceRepaint()
                         "setTabTitle" -> handleSetTabTitle(msg)
                         "clearTabSession" -> handleClearTabSession()
                         "appearanceSave" -> handleAppearanceSave(msg)
@@ -9277,6 +9278,33 @@ if (!window.__ZCODE_LOG_HOOK__) {
             put("detached", true)
             put("pinned", window.isPinned())
         }
+    }
+
+    /**
+     * op=forceRepaint — 整页视图切换后强制 JCEF 整帧重画。
+     *
+     * 平台侧缺陷（PyCharm 2026.2.3 / JBR 25 / JCEF 144 真机，双向复现）：JBCefNativeOsrHandler
+     * 只按 Chromium 上报的 dirty rects 把共享内存帧拷进缓存，聊天↔历史整块 display:none
+     * 切换时被移除的合成层（欢迎页 filter/backdrop-filter、输入框 will-change）所在区域
+     * 不上报脏区，下半屏保留上一帧。平台自己的 resize pusher（JBCefOsrHandler$1）就是
+     * 反复调 CefBrowser.invalidate() 强制出整帧；2023.3 编译面 invalidate 仍是 protected，
+     * 故走同族的 wasResized(同尺寸)——JBCefOsrComponent.reshape 同款通知，整帧重画且
+     * 内容/布局不变，无闪动。
+     */
+    private fun handleForceRepaint(): JsonObject {
+        if (!::jbCefBrowser.isInitialized) return buildJsonObject {}
+        SwingUtilities.invokeLater {
+            try {
+                val comp = jbCefBrowser.component
+                val w = comp.width
+                val h = comp.height
+                // 未布局（懒加载/刚建标签）时尺寸可能为 0，零尺寸 resize 会打乱 CEF 视图
+                if (w > 0 && h > 0) jbCefBrowser.cefBrowser.wasResized(w, h)
+            } catch (e: Exception) {
+                log.debug("[forceRepaint] wasResized failed: ${e.message}")
+            }
+        }
+        return buildJsonObject {}
     }
 
     /** 处理前端的 askUserResponse（用户选择后回传，转发 Service 层协调器）*/
