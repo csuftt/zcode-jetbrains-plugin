@@ -17,7 +17,7 @@ interface Props {
   confirmText?: string
   /** 取消按钮文案（缺省取 common.confirm.cancel）*/
   cancelText?: string
-  /** 第三选项按钮文案（如「新标签页打开」）：渲染在取消与确认之间，中性样式 */
+  /** 第三选项按钮文案（中性次选，渲染在取消与确认之间，如历史会话的「覆盖当前标签页」）*/
   extraText?: string
   /** 危险操作（确认按钮红色）*/
   danger?: boolean

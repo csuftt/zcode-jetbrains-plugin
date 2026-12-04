@@ -492,6 +492,8 @@ export default function App() {
             archivedSessions={archivedSessions}
             archivedLoading={archivedLoading}
             currentSessionId={currentSessionId}
+            // 打开会话弹窗主按钮随本标签运行态切换：回合运行中（含压缩中）默认新标签打开
+            currentSessionRunning={streaming || compacting}
             onLocate={locateSessionTab}
             onLoadOpenTabs={listOpenTabs}
             onOpenNewTab={openSessionNewTab}

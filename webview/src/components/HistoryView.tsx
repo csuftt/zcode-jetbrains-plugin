@@ -37,6 +37,12 @@ interface Props {
   archivedLoading: boolean
   currentSessionId: string | null
   /**
+   * 当前标签会话是否正在运行（回合进行中）。决定「打开会话」弹窗的默认主按钮：
+   * 运行中 → 新标签页打开置右（不打断正在跑的回合）；空闲 → 覆盖当前标签页置右
+   * （日常操作惯性，少按一次）
+   */
+  currentSessionRunning?: boolean
+  /**
    * 打开会话前的定位查询：resolve true = 该会话已有宿主标签且 Java 已激活跳转
    * （本标签只需切回聊天视图）；false = 没有任何标签打开过它
    */
@@ -115,6 +121,7 @@ export function HistoryView({
   archivedSessions,
   archivedLoading,
   currentSessionId,
+  currentSessionRunning = false,
   onLocate,
   onLoadOpenTabs,
   onOpenNewTab,
@@ -368,6 +375,23 @@ export function HistoryView({
     }
     // 当前标签已有会话 → 让用户选：覆盖当前标签页 / 新标签页打开
     setSwitchTarget(session)
+  }
+
+  // 弹窗两个出口（主/次位置随运行态互换，行为不变）：
+  // 新标签走 Java gotoSession 统一路径，目标会话的自身目录随之传递（多目录会话）。
+  const openSwitchTargetNewTab = () => {
+    const target = switchTarget
+    if (!target) return
+    setSwitchTarget(null)
+    onOpenNewTab(target.sessionId, target.workspacePath)
+    onBack()
+  }
+  const openSwitchTargetHere = () => {
+    const target = switchTarget
+    if (!target) return
+    setSwitchTarget(null)
+    onSelect(target)
+    onBack()
   }
 
   const handleItemClick = async (session: SessionInfo) => {
@@ -760,26 +784,17 @@ export function HistoryView({
         />
       )}
 
-      {/* 打开方式选择 modal（当前标签已有会话：覆盖当前标签页 / 新标签页打开）*/}
+      {/* 打开方式选择 modal（当前标签已有会话：覆盖当前标签页 / 新标签页打开）。
+          2026-12-04 用户指定：主按钮随当前标签运行态切换——回合运行中「新标签页打开」居右
+          （不打断正在跑的会话），闲置时「覆盖当前标签页」居右（日常惯性，少按一次）*/}
       {switchTarget && (
         <ConfirmDialog
           title={t('history.openChoiceTitle')}
           message={t('history.openChoiceMessage', { title: switchTarget.title.slice(0, 30) })}
-          confirmText={t('history.openHere')}
-          extraText={t('history.openNewTab')}
-          onConfirm={() => {
-            const target = switchTarget
-            setSwitchTarget(null)
-            onSelect(target)
-            onBack()
-          }}
-          onExtra={() => {
-            const target = switchTarget
-            setSwitchTarget(null)
-            // 会话自身目录随标签传递（多目录会话）：新标签 boot 首拉按它过滤才能恢复
-            onOpenNewTab(target.sessionId, target.workspacePath)
-            onBack()
-          }}
+          confirmText={currentSessionRunning ? t('history.openNewTab') : t('history.openHere')}
+          extraText={currentSessionRunning ? t('history.openHere') : t('history.openNewTab')}
+          onConfirm={currentSessionRunning ? openSwitchTargetNewTab : openSwitchTargetHere}
+          onExtra={currentSessionRunning ? openSwitchTargetHere : openSwitchTargetNewTab}
           onCancel={() => setSwitchTarget(null)}
         />
       )}

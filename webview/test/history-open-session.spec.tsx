@@ -6,7 +6,8 @@
  *      本标签切回聊天视图）
  *   2. 定位未命中 + 当前标签无真实会话（新标签待命态）→ 直接 onSelect 覆盖打开，无弹窗
  *   3. 定位未命中 + 当前标签已有会话 → 弹「覆盖当前标签页 / 新标签页打开」选择弹窗：
- *      覆盖 → onSelect；新开 → onOpenNewTab（Java gotoSession 统一路径）；都不丢 onBack
+ *      覆盖 → onSelect；新开 → onOpenNewTab（Java gotoSession 统一路径）；都不丢 onBack。
+ *      主按钮（居右）随本标签运行态切换：回合运行中默认新标签打开，闲置默认覆盖（2026-12-04）
  *   4. 会话已在其他标签打开（openTabs 快照命中）→ 行内显示标签名，点击先弹「切换标签」
  *      确认：确认后才走定位跳转，取消则什么都不发生（防标题相似误点，2026-10-14）
  */
@@ -42,12 +43,14 @@ function setup(
   currentSessionId: string | null,
   onLocate: (sid: string) => Promise<boolean>,
   openTabs: OpenTabInfo[] = [],
+  currentSessionRunning = false,
 ) {
   const props = {
     sessions: [session('sess_cur', '当前会话'), TARGET],
     archivedSessions: [],
     archivedLoading: false,
     currentSessionId,
+    currentSessionRunning,
     onLocate,
     onLoadOpenTabs: vi.fn().mockResolvedValue(openTabs),
     onOpenNewTab: vi.fn(),
@@ -114,6 +117,21 @@ describe('历史会话打开方式编排', () => {
     expect(props.onSelect).not.toHaveBeenCalled()
     // 本标签切回聊天视图（保留自己的会话），目标会话在新标签恢复
     expect(props.onBack).toHaveBeenCalledTimes(1)
+  })
+
+  it('当前标签回合运行中：弹窗主按钮为「新标签页打开」（居右），覆盖降为次选', async () => {
+    setup('sess_cur', vi.fn().mockResolvedValue(false), [], true)
+    clickTarget()
+    await screen.findByText('打开会话')
+    // ConfirmDialog 渲染顺序=取消→extra→confirm，confirm 恒为最右；主按钮即默认动作
+    expect(document.querySelector('.modal-btn-primary')?.textContent).toBe('新标签页打开')
+  })
+
+  it('当前标签闲置：弹窗主按钮为「覆盖当前标签页」（居右），新标签为次选', async () => {
+    setup('sess_cur', vi.fn().mockResolvedValue(false))
+    clickTarget()
+    await screen.findByText('打开会话')
+    expect(document.querySelector('.modal-btn-primary')?.textContent).toBe('覆盖当前标签页')
   })
 })
 
