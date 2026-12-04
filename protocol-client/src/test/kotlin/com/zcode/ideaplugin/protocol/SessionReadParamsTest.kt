@@ -8,6 +8,7 @@ import kotlin.io.path.writeText
 import kotlin.io.path.readText
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
+import kotlin.test.assertNull
 
 /**
  * session/read 出参回归锁 —— 假 app-server 驱动。
@@ -31,8 +32,14 @@ class SessionReadParamsTest {
     @TempDir
     lateinit var tempDir: Path
 
-    /** [supportsContentProfile]=false 模拟旧版 cjs（脚本里没有枚举标记）；[rejectOnce] 模拟探测漏网 */
-    private fun newFakeServerJs(echoFile: String, supportsContentProfile: Boolean, rejectOnce: Boolean): String {
+    /** [supportsContentProfile]=false 模拟旧版 cjs（脚本里没有枚举标记）；[rejectOnce] 模拟探测漏网；
+     *  [modelRefJs] = 应答 settings.model.current 的 JS 字面量（默认 null = 会话未选模型/旧 CLI 无该字段） */
+    private fun newFakeServerJs(
+        echoFile: String,
+        supportsContentProfile: Boolean,
+        rejectOnce: Boolean,
+        modelRefJs: String = "null",
+    ): String {
         val marker = if (supportsContentProfile) "enum([\"full\",\"index\"])" else "no-content-profile-key"
         return """
             import readline from 'node:readline';
@@ -57,7 +64,7 @@ class SessionReadParamsTest {
                         return;
                     }
                     process.stdout.write(JSON.stringify({ id: m.id, result: {
-                        settings: { mode: { current: 'build' }, thoughtLevel: { current: 'high' } },
+                        settings: { mode: { current: 'build' }, thoughtLevel: { current: 'high' }, model: { current: $modelRefJs } },
                         runtime: { contextUsage: { used: 123456 } },
                         session: { target: { objective: 'goal-x' } },
                         goalStats: { toolCallCount: 7 },
@@ -69,10 +76,15 @@ class SessionReadParamsTest {
         """.trimIndent()
     }
 
-    private fun writeScript(name: String, echoFile: Path, supportsContentProfile: Boolean, rejectOnce: Boolean = false): Path =
-        tempDir.resolve(name).also {
-            it.writeText(newFakeServerJs(echoFile.toString().replace('\\', '/'), supportsContentProfile, rejectOnce))
-        }
+    private fun writeScript(
+        name: String,
+        echoFile: Path,
+        supportsContentProfile: Boolean,
+        rejectOnce: Boolean = false,
+        modelRefJs: String = "null",
+    ): Path = tempDir.resolve(name).also {
+        it.writeText(newFakeServerJs(echoFile.toString().replace('\\', '/'), supportsContentProfile, rejectOnce, modelRefJs))
+    }
 
     private fun start(script: Path): ZCodeProtocolClient = ZCodeProtocolClient.start(
         zcodePath = script,
@@ -126,6 +138,33 @@ class SessionReadParamsTest {
         assertEquals("sess_fake", params["sessionId"]?.jsonPrimitive?.content)
         assertEquals("index", params["contentProfile"]?.jsonPrimitive?.content)
         assertEquals(64, params["messageLimit"]?.jsonPrimitive?.int, "轻读只留尾部窗口，别重建整条转录")
+    }
+
+    @Test
+    fun `contextUsageWithModel 取 settings model current 作会话模型，轻读同样带出`() {
+        val echoFile = tempDir.resolve("echo-usage-model.jsonl")
+        val script = writeScript(
+            "fake-usage-model.mjs", echoFile, supportsContentProfile = true,
+            modelRefJs = "{ providerId: 'acct-1', modelId: 'GLM-5.4', options: { reasoningLevel: 'max' } }",
+        )
+        start(script).use { client ->
+            val light = client.contextUsageWithModel("sess_fake", light = true)
+            assertEquals(123456, light.runtime["contextUsage"]?.jsonObject?.get("used")?.jsonPrimitive?.int)
+            assertEquals("acct-1" to "GLM-5.4", light.sessionModel, "分母解析依据必须是本会话实际模型")
+            val full = client.contextUsageWithModel("sess_fake")
+            assertEquals("acct-1" to "GLM-5.4", full.sessionModel)
+            // 老入口行为不变：只回 runtime
+            assertEquals(123456, client.contextUsage("sess_fake")["contextUsage"]?.jsonObject?.get("used")?.jsonPrimitive?.int)
+        }
+    }
+
+    @Test
+    fun `settings 无 model current 时会话模型为 null`() {
+        val echoFile = tempDir.resolve("echo-usage-nomodel.jsonl")
+        val script = writeScript("fake-usage-nomodel.mjs", echoFile, supportsContentProfile = true)
+        start(script).use { client ->
+            assertNull(client.contextUsageWithModel("sess_fake").sessionModel, "会话未选模型/旧 CLI 无该字段 → 交调用方回落")
+        }
     }
 
     @Test

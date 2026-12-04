@@ -4375,7 +4375,28 @@ class ZCodeProtocolClient private constructor(
      * 带 messageLimit 只留尾部窗口，used/size/breakdown/activeTurnKind 与非轻读一致，
      * 仅 cache 聚合退化为尾窗值——调用方在 light 模式必须保留上次全量读的 hitRate。
      */
-    fun contextUsage(sessionId: String, timeoutMs: Long = 10000, light: Boolean = false): JsonObject {
+    fun contextUsage(sessionId: String, timeoutMs: Long = 10000, light: Boolean = false): JsonObject =
+        contextUsageWithModel(sessionId, timeoutMs, light).runtime
+
+    /**
+     * [contextUsage] 的完整读数：runtime 之外一并带出服务端权威的会话当前模型。
+     *
+     * [sessionModel] 取自同一应答的 settings.model.current（2026-12-03 实测形态：
+     * `{providerId, modelId, options}`，轻读带 messageLimit 时同样完整返回）。上下文分母
+     * 按它解析才与「本会话实际在跑的模型」一致——webview 的 zcode.currentModel 是全局
+     * 单值（最后一次手动选模），多会话并行时拿它算别的会话会把分母套成另一个模型的窗口。
+     * 会话未选模型 / 旧 CLI 无 settings.model 时为 null，调用方自行回落。
+     */
+    data class ContextUsageRead(
+        val runtime: JsonObject,
+        val sessionModel: Pair<String, String>?,
+    )
+
+    fun contextUsageWithModel(
+        sessionId: String,
+        timeoutMs: Long = 10000,
+        light: Boolean = false,
+    ): ContextUsageRead {
         val r = if (light) {
             // 轻读单次不重试：忙窗口里重试只会加重排队，下一轮轮询很快会来
             requestSessionRead(sessionId, timeoutMs, messageLimit = USAGE_LIGHT_MESSAGE_LIMIT, maxAttempts = 1)
@@ -4384,9 +4405,18 @@ class ZCodeProtocolClient private constructor(
             requestSessionRead(sessionId, timeoutMs)
         }
         requireOk(r)
-        val runtime = r["result"]?.jsonObject?.get("runtime")?.jsonObject
-            ?: return JsonObject(emptyMap())
-        return runtime
+        val result = r["result"]?.jsonObject ?: return ContextUsageRead(JsonObject(emptyMap()), null)
+        val runtime = result["runtime"] as? JsonObject ?: JsonObject(emptyMap())
+        return ContextUsageRead(runtime, sessionModelOf(result["settings"]))
+    }
+
+    /** settings.model.current → (providerId, modelId)；字段缺失/为 null/空白一律 null */
+    private fun sessionModelOf(settings: JsonElement?): Pair<String, String>? {
+        val cur = (settings as? JsonObject)?.get("model") as? JsonObject ?: return null
+        val ref = cur["current"] as? JsonObject ?: return null
+        val pid = ref["providerId"]?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() } ?: return null
+        val mid = ref["modelId"]?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() } ?: return null
+        return pid to mid
     }
 
     /**

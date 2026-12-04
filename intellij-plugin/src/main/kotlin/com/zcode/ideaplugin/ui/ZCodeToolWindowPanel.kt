@@ -7572,9 +7572,10 @@ if (!window.__ZCODE_LOG_HOOK__) {
 
 
     /**
-     * 当前会话实际模型引用 (providerId, modelId)：v2 上下文总量覆盖的取值依据。
-     * 来源：webview kv（zcode.currentModel，用户在输入框显式切换时写入，跨重启持久）。
-     * 无记录（新装/没切过）返回 null，保持服务端原值。
+     * 上下文总量覆盖的回落模型引用 (providerId, modelId)：webview kv（zcode.currentModel，
+     * 用户在输入框显式切换时写入，跨重启持久）。**它是全局单值**（最后一次手动选模），
+     * 不是当前会话的模型——仅在 session/read 应答拿不到 settings.model.current（会话未选
+     * 模型 / 旧 CLI）时兜底；无记录返回 null，保持服务端原值。
      */
     private fun currentSessionModelRef(): Pair<String, String>? = LightTaskModels.currentModelRef()
 
@@ -7590,12 +7591,13 @@ if (!window.__ZCODE_LOG_HOOK__) {
         val light = msg["light"]?.jsonPrimitive?.booleanOrNull == true
         val client = project.zCodeService().getClient()
         return try {
-            val runtime = client.contextUsage(
+            val read = client.contextUsageWithModel(
                 sessionId,
                 timeoutMs = if (light) 6_000 else 10_000,
                 light = light,
             )
-            val ctx = runtime["contextUsage"]?.jsonObject ?: JsonObject(emptyMap())
+            val runtime = read.runtime
+            val ctx = runtime["contextUsage"] as? JsonObject ?: JsonObject(emptyMap())
             buildJsonObject {
                 put("op", "usage")
                 // 响应回带会话 id：流式轮询期间切会话，前端靠它丢弃旧会话的迟到响应
@@ -7612,9 +7614,14 @@ if (!window.__ZCODE_LOG_HOOK__) {
                 // 合成：个人精确规则（provider_config.json 的 providerModelRules /
                 // manualProviderModelRules——用户在设置里改的 256k 落此，缺这层是
                 // 「自定义 256k 仍显 20 万」根因）逐叶子覆盖内置目录正则规则
-                // （GLM-5.3→1M、`.*` 兜底 200K）；两层都无声明时保持服务端原值
+                // （GLM-5.3→1M、`.*` 兜底 200K）；两层都无声明时保持服务端原值。
+                //
+                // 模型取本会话实际在跑的（settings.model.current，服务端权威）。此前取
+                // 全局 kv 的最后选模：多会话并行时拿别的会话的模型算本会话分母——官方
+                // 目录 r50 把 GLM-5.4 标成 500K 后，全局 kv 停在 1M 的 deepseek 上，GLM
+                // 会话的圆环在轮询（1M）与回合事件（500K）之间来回跳（2026-12-03 真机）
                 if (cliGeneration == com.zcode.ideaplugin.protocol.ProtocolGeneration.NEW) {
-                    currentSessionModelRef()?.let { (pid, mid) ->
+                    (read.sessionModel ?: currentSessionModelRef())?.let { (pid, mid) ->
                         val resolved = newCliModelRules()[pid to mid]?.contextWindow
                             ?: com.zcode.ideaplugin.protocol.BuiltinModelCatalog.modelCaps(
                                 mid, com.zcode.ideaplugin.env.ZCodeEnvChecker.resolveCliPathForOps(),
