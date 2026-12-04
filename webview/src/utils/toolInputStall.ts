@@ -9,7 +9,8 @@
  */
 import type { ZCodeMessage } from '@/types/messages'
 
-export const TOOL_INPUT_STALL_MS = 60_000
+/** 阈值取 120 秒：正常参数流整次最长也到过 120 秒（含推理），写大文件时参数流也会很长，给足余量。 */
+export const TOOL_INPUT_STALL_MS = 120_000
 
 export interface StreamingToolInput {
   callID: string

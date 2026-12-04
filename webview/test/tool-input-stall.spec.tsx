@@ -5,7 +5,7 @@
  * 覆盖：
  *   1. 判定（utils/toolInputStall）：inputRaw 还在累积的工具 part 才算「参数在流」；
  *      tool_call 到达后不再算；没有起点时间 / 没有流式消息 → null
- *   2. 不满 60 秒不渲染；满 60 秒渲染（文案含工具名与秒数），秒数随 tick 跳动
+ *   2. 不满阈值不渲染；满阈值渲染（文案含工具名与秒数），秒数随 tick 跳动
  *   3. 停止本轮 → store.stopStreaming（sendToJava op=stop）
  *   4. 参数流结束（tool_call 到达）/ 回合不再流式 → 提示条消失
  */
@@ -90,7 +90,7 @@ beforeEach(() => {
   useStore.getState().init()
   useStore.setState({ connectionStatus: 'mock', currentWorkspacePath: 'G:\\mock', currentView: 'chat' })
   vi.useFakeTimers()
-  // 参数流从 T0 开始；挂载时离 60 秒还差 1 秒
+  // 参数流从 T0 开始；挂载时离阈值还差 1 秒
   vi.setSystemTime(new Date(T0 + TOOL_INPUT_STALL_MS - 1000))
 })
 
@@ -141,13 +141,13 @@ describe('参数在流的判定', () => {
 })
 
 describe('提示条', () => {
-  it('不满 60 秒不渲染', () => {
+  it(`不满 ${TOOL_INPUT_STALL_MS / 1000} 秒不渲染`, () => {
     setStateWith(streamingMessages())
     const { container } = renderBanner()
     expect(banner(container)).toBeNull()
   })
 
-  it('满 60 秒渲染：文案含工具名与秒数，秒数随 tick 跳动', () => {
+  it(`满 ${TOOL_INPUT_STALL_MS / 1000} 秒渲染：文案含工具名与秒数，秒数随 tick 跳动`, () => {
     setStateWith(streamingMessages())
     const { container } = renderBanner()
     act(() => {
@@ -156,12 +156,12 @@ describe('提示条', () => {
     expect(banner(container)).not.toBeNull()
     expect(screen.getByRole('note').textContent).toContain(TOOL_LABEL)
     expect(screen.getByRole('note').textContent).not.toContain(TOOL)
-    expect(screen.getByRole('note').textContent).toContain('60 秒')
+    expect(screen.getByRole('note').textContent).toContain(`${TOOL_INPUT_STALL_MS / 1000} 秒`)
 
     act(() => {
       vi.advanceTimersByTime(2000)
     })
-    expect(screen.getByRole('note').textContent).toContain('62 秒')
+    expect(screen.getByRole('note').textContent).toContain(`${TOOL_INPUT_STALL_MS / 1000 + 2} 秒`)
   })
 
   it('停止本轮 → store.stopStreaming（发 stop）', () => {
@@ -225,7 +225,7 @@ describe('提示条', () => {
     expect(banner(container)).toBeNull()
   })
 
-  it('真实事件通道：turn.started + 参数流经 onStreamBatch 进 store → 满 60 秒出现，tool_call 到达后消失', () => {
+  it(`真实事件通道：turn.started + 参数流经 onStreamBatch 进 store → 满 ${TOOL_INPUT_STALL_MS / 1000} 秒出现，tool_call 到达后消失`, () => {
     act(() => {
       useStore.setState({ currentSessionId: SID })
     })
