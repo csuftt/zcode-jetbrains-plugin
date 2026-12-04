@@ -10,6 +10,20 @@
  * 5 层叠塔、昼夜摆件、sprite 适配器），仅替换宿主 / 配置 / 存储缝：
  * 文件头 setupMascotEngine 注入 MascotCtx，原 statusbar 的 state/zuPetClient/
  * instances/L/stale 等全局在此收口。其余代码尽量逐行保留，便于上游对照。
+ *
+ * 函数体内的移植缝（对照上游 diff 时只有这几处，均带「移植缝」注释）：
+ * - zuMascotHostOf / zuMascotPetWatchStart / onContextMenu：宿主与菜单回调走 ctx
+ * - zuMascotStageKey：指纹纳入原生阵容（有图集宠物时 mode 恒为 custom，否则改阵容不重建）
+ * - zuMascotPopulatePreview / zuMascotRenderPreview：预览用同一指纹；摆件跟设置页选的款式
+ * - zuMascotSyncSpriteBox / zuMascotThinkingWalkFits / zuMascotSpritePatrol：图集宠物命中盒收敛到
+ *   不透明包围盒，漫步间距与巡逻按收敛后的盒子让着伙伴
+ * - zuMascotDockLift（zuMascotAdjustStage 内调用）：底部停靠的审批弹窗按上游排队卡口径抬起舞台
+ * - zuPetSpriteGeometry / zuMascotAttachSprite / zuMascotSyncSpriteBox / zuMascotRenderSpriteActor：
+ *   声明了 pixelSize 的内置图集按设备像素对齐渲染（一粒 = 整数个物理像素，画布按 DPR 出图）
+ * - zuMascotNativeGeometry / zuMascotCreateActor / zuMascotDraw / zuMascotSyncNativeBox：原生物种跟随
+ *   「大小」滑块（上游只有图集宠物吃 scalePercent），同一档位下尽量按物理像素对齐出图
+ * - zuMascotCreateHabitatEl：昼夜摆件右键走 ctx.openMenu（target.kind = "habitat"）
+ * - zuMascotApplyOcclusion（zuMascotRenderStage 内调用）：大弹窗当遮挡区，矩形相交的宠物 / 摆件不画、不吃指针
  */
 
 export interface MascotCtx {
@@ -34,7 +48,7 @@ export interface MascotCtx {
   persist: () => void
   L: (zh: string, en: string) => string
   notice: (msg: string) => void
-  openMenu?: (ev: MouseEvent, rec: unknown) => void
+  openMenu?: (ev: MouseEvent, rec: unknown, actor?: { kind: string; name: string }) => void
   openSettings?: (rec: unknown) => void
   petLibraryEnabled: boolean
 }
@@ -110,6 +124,27 @@ export function mascotDispose() {
 
 export function mascotSetAllHidden(hidden: boolean) {
   zuMascotSetAllHidden(hidden)
+}
+
+/**
+ * 设置页「全状态实时预览」：在容器里挂引擎自带的预览舞台（原生阵容 + 已启用图集宠物 +
+ * 昼夜摆件），与正式舞台同一套绘制，可轻戳/拖拽叠塔。同一容器重复调用只换姿态。
+ * 容器须 position:relative + 定高；卸载时调 mascotStopPreview。
+ */
+export function mascotMountPreview(stageEl: Element | null, pose?: string) {
+  zuMascotMountPreview(stageEl, pose)
+}
+
+export function mascotStopPreview() {
+  zuMascotStopPreview()
+}
+
+/**
+ * 预览容器宽度变化后重排：指纹没变引擎不会重建 actor（初始落位按当时的 stage 宽度算），
+ * 这里清掉预览指纹，下一次 Sync/渲染按新宽度重建。
+ */
+export function mascotPreviewRelayout() {
+  if (zuMascotPreviewRec) zuMascotPreviewRec.modeKey = ""
 }
 
 /** 设置页缩略图：按上游同款栅格画一帧（画布建议 72×56，CSS 可缩放）*/
@@ -550,7 +585,7 @@ export function drawMascotPreview(canvas: HTMLCanvasElement, kind: string, pose?
 
   // 几何：k = clamp(round(scalePercent*6/100), 3, 9)；drawScale = k/16；画布 12k x 13k；
   // 脚底锚点源坐标 (100,182) 四舍五入到显示像素；地面碰撞用不透明包围盒换算，绝不用整格。
-  function zuPetSpriteGeometry(version, scalePercent, opaqueBounds) {
+  function zuPetSpriteGeometry(version, scalePercent, opaqueBounds, align) {
     var pct = Number(scalePercent);
     if (!isFinite(pct) || pct <= 0) pct = 100;
     var k = Math.round((pct * 6) / 100);
@@ -567,12 +602,34 @@ export function drawMascotPreview(canvas: HTMLCanvasElement, kind: string, pose?
         ? opaqueBounds
         : ZU_PET_STATIC_BOUNDS;
     var scale = k / 16;
+    var dev = null;
+    // 移植缝：align = { artPx, ratio }（内置图集声明的像素粒度 + 当前设备像素比）。把一粒对齐到
+    // 整数个物理像素，画布按物理像素出图（dev），CSS 尺寸按 ratio 折算——系统缩放不是整数倍时
+    // 也不会出宽窄不一的碎像素。第三方包不传 align，保持上游原口径。
+    if (
+      align &&
+      align.artPx === Math.floor(align.artPx) &&
+      align.artPx > 0 &&
+      isFinite(align.ratio) &&
+      align.ratio > 0 &&
+      ZU_PET_CELL_W % align.artPx === 0 &&
+      ZU_PET_CELL_H % align.artPx === 0
+    ) {
+      var n = Math.round(align.artPx * scale * align.ratio);
+      if (n < 1) n = 1;
+      scale = n / (align.artPx * align.ratio);
+      dev = {
+        w: (ZU_PET_CELL_W / align.artPx) * n,
+        h: (ZU_PET_CELL_H / align.artPx) * n,
+      };
+    }
     return {
       version: version === 1 ? 1 : 2,
       k: k,
       drawScale: scale,
-      w: 12 * k,
-      h: 13 * k,
+      w: dev ? ZU_PET_CELL_W * scale : 12 * k,
+      h: dev ? ZU_PET_CELL_H * scale : 13 * k,
+      dev: dev,
       feetAnchorX: Math.round(ZU_PET_ANCHOR_X * scale),
       feetAnchorY: Math.round(ZU_PET_ANCHOR_Y * scale),
       bounds: { x0: b.x0, y0: b.y0, x1: b.x1, y1: b.y1 },
@@ -775,6 +832,7 @@ export function drawMascotPreview(canvas: HTMLCanvasElement, kind: string, pose?
     var pixelated = opts.pixelated !== false;
     var scalePercent = Number(opts.scalePercent);
     if (!isFinite(scalePercent) || scalePercent <= 0) scalePercent = 100;
+    var align = opts.align || null;
     var animator = new zuPetAnimator({
       version: version,
       reduced: !!opts.reducedMotion,
@@ -860,7 +918,7 @@ export function drawMascotPreview(canvas: HTMLCanvasElement, kind: string, pose?
           sx = 0;
           sy = 0;
         }
-        var g = zuPetSpriteGeometry(version, scalePercent, slot.bounds);
+        var g = zuPetSpriteGeometry(version, scalePercent, slot.bounds, align);
         try {
           ctx.imageSmoothingEnabled = !pixelated;
           ctx.drawImage(
@@ -871,8 +929,8 @@ export function drawMascotPreview(canvas: HTMLCanvasElement, kind: string, pose?
             ZU_PET_CELL_H,
             x,
             y,
-            g.w,
-            g.h,
+            g.dev ? g.dev.w : g.w,
+            g.dev ? g.dev.h : g.h,
           );
         } catch (e) {
           return false;
@@ -923,7 +981,7 @@ export function drawMascotPreview(canvas: HTMLCanvasElement, kind: string, pose?
         animator.setReduced(!!v, typeof now === "number" ? now : zuPetNow());
       },
       geo: function () {
-        return zuPetSpriteGeometry(version, scalePercent, slot && slot.bounds);
+        return zuPetSpriteGeometry(version, scalePercent, slot && slot.bounds, align);
       },
       dispose: function () {
         if (self.disposed) return;
@@ -1266,7 +1324,9 @@ export function drawMascotPreview(canvas: HTMLCanvasElement, kind: string, pose?
     "." +
     ZU_MASCOT_STAGE_CLS +
     "{position:absolute;left:14px;right:14px;bottom:100%;height:56px;" +
-    "pointer-events:none;overflow:visible;z-index:15;-webkit-app-region:no-drag;user-select:none;transition:opacity 120ms ease}" +
+    // bottom 的过渡给停靠弹窗让位用：舞台抬到弹窗上沿 / 落回输入卡上沿是平滑升降而不是瞬移（移植新增）
+    "pointer-events:none;overflow:visible;z-index:15;-webkit-app-region:no-drag;user-select:none;" +
+    "transition:opacity 120ms ease,bottom 260ms cubic-bezier(.2,.7,.3,1)}" +
     "." +
     ZU_MASCOT_STAGE_CLS +
     '[data-polite="hide"]{opacity:0;pointer-events:none}' +
@@ -1275,6 +1335,8 @@ export function drawMascotPreview(canvas: HTMLCanvasElement, kind: string, pose?
     '[data-polite="hide"] .zu-mascot-actor,.' +
     ZU_MASCOT_STAGE_CLS +
     '[data-polite="hide"] .zu-mascot-hab-wrap{pointer-events:none}' +
+    // 移植缝：落进大弹窗矩形的宠物 / 摆件不画、不吃指针（见 zuMascotApplyOcclusion）
+    ".zu-mascot-actor.is-occluded,.zu-mascot-hab-wrap.is-occluded{visibility:hidden}" +
     ".zu-mascot-actor{position:absolute;left:0;bottom:-1px;width:72px;height:56px;pointer-events:auto;" +
     "cursor:grab;touch-action:none;-webkit-app-region:no-drag;user-select:none}" +
     ".zu-mascot-actor:active{cursor:grabbing}" +
@@ -1288,7 +1350,8 @@ export function drawMascotPreview(canvas: HTMLCanvasElement, kind: string, pose?
     ".zu-mascot-habitat{position:relative;display:block;width:28px;height:28px;image-rendering:pixelated;pointer-events:none}" +
     ".zu-mascot-fx{position:absolute;left:0;bottom:0;width:100%;height:72px;pointer-events:none;image-rendering:pixelated;z-index:10}" +
     "@keyframes zu-hab-glow{0%,100%{opacity:0.18;transform:translate(-50%,-50%) scale(0.95)}50%{opacity:0.36;transform:translate(-50%,-50%) scale(1.08)}}" +
-    "@media (prefers-reduced-motion:reduce){.zu-mascot-hab-wrap[data-hab-light]::before{animation:none}}" +
+    "@media (prefers-reduced-motion:reduce){.zu-mascot-hab-wrap[data-hab-light]::before{animation:none}" +
+    ".zu-mascot-stage{transition:opacity 120ms ease}}" +
     // 自由停放窗口级舞台（specs/pet-library.md §9.5）：覆盖同名单类的基础定位，全窗 fixed、不拦截指针；
     // 层级低于 dropdown/popover/modal（--zu-ui-z-sticky=20），菜单/问答卡避让沿用 data-polite 机制
     ".zu-mascot-free{position:fixed;left:0;top:0;right:0;bottom:auto;width:auto;height:auto;overflow:visible;z-index:var(--zu-ui-z-sticky,20)}";
@@ -2082,7 +2145,8 @@ export function drawMascotPreview(canvas: HTMLCanvasElement, kind: string, pose?
     var isMini = zuMascotIsMiniKind(kind);
     var ox = isMini ? 2 : 4,
       oy = isMini ? 6 : 7,
-      px = isMini ? ZU_MASCOT_MINI_PX : ZU_MASCOT_PX,
+      // 移植缝：舞台上的原生 actor 按「大小」档位出图，一格的像素数由调用方给（见 zuMascotNativeGeometry）
+      px = opts && opts.px ? opts.px : isMini ? ZU_MASCOT_MINI_PX : ZU_MASCOT_PX,
       lf = "";
     var isChroma =
       kind === "cat" && (pose === "chroma" || (opts && opts.chroma));
@@ -2324,6 +2388,10 @@ export function drawMascotPreview(canvas: HTMLCanvasElement, kind: string, pose?
     return (
       zuMascotMode() +
       "|" +
+      // 移植缝：有图集宠物在场时 zuMascotMode() 恒为 custom，原生阵容必须单独进指纹，
+      //否则改阵容不触发重建（既有舞台停留在旧阵容）
+      zuMascotNativeList().join(",") +
+      "|" +
       zuMascotEnabledCustom().join(",") +
       "|" +
       zuMascotPlacement() +
@@ -2436,8 +2504,8 @@ export function drawMascotPreview(canvas: HTMLCanvasElement, kind: string, pose?
       (isEn ? ZU_MASCOT_HAB_NAMES_EN : ZU_MASCOT_HAB_NAMES_ZH)[habMode] ||
       habMode;
     return isEn
-      ? "Habitat prop: " + name + " (click to cycle)"
-      : "昼夜摆件：" + name + "（点击切换）";
+      ? "Habitat prop: " + name + " (click to cycle, right-click to hide)"
+      : "昼夜摆件：" + name + "（点击切换，右键隐藏）";
   }
 
   function zuMascotStepH(base, rider) {
@@ -2517,6 +2585,10 @@ export function drawMascotPreview(canvas: HTMLCanvasElement, kind: string, pose?
     return true;
   }
 
+  function zuMascotHitSlack(actor) {
+    return actor.hitSlack == null ? ZU_MASCOT_HIT_SLACK : actor.hitSlack;
+  }
+
   function zuMascotThinkingWalkFits(rec, actor, dx, stageW) {
     var target = actor.x + dx;
     var maxX = stageW - actor.w - 36;
@@ -2538,7 +2610,9 @@ export function drawMascotPreview(canvas: HTMLCanvasElement, kind: string, pose?
         return true;
       var peerX = peer.x + (peer.w - actor.w) / 2;
       var peerWalk = peer.thinkingMove ? peer.thinkingMove.dx : 0;
-      var gap = (peer.w + actor.w) / 2 - 24;
+      // 移植缝：间距扣除各自身上的透明边距（图集宠物命中盒已收敛，没有 72 盒那 12px 边距）
+      var gap =
+        (peer.w + actor.w) / 2 - zuMascotHitSlack(peer) - zuMascotHitSlack(actor);
       return (
         Math.max(actor.x, target) + gap <= peerX + Math.min(0, peerWalk) ||
         Math.min(actor.x, target) - gap >= peerX + Math.max(0, peerWalk)
@@ -2727,6 +2801,51 @@ export function drawMascotPreview(canvas: HTMLCanvasElement, kind: string, pose?
     }
   }
 
+  var ZU_MASCOT_DOCK_DIALOG_SEL =
+    ".ask-user-overlay--dock>.ask-user-dialog,.ask-user-overlay--dock>.perm-dialog," +
+    ".plan-approval-overlay--dock>.plan-approval-dialog";
+
+  // 移植缝：底部停靠的审批弹窗（询问/计划/权限）占的正是舞台落脚的输入卡上沿。按上游排队卡
+  // 同一口径量抬升：舞台落到弹窗上沿再留 4px；上沿离窗口顶不足一个舞台高（56px）时没有落脚处，
+  // 交给 liftHidden 隐藏。展开态只量布局位置——弹窗入场带 16px 滑入位移，按渲染位置量会先低一截再跳上去
+  function zuMascotDockLift(hr) {
+    if (!hr || typeof document === "undefined" || !document.querySelectorAll)
+      return null;
+    var list;
+    try {
+      list = document.querySelectorAll(ZU_MASCOT_DOCK_DIALOG_SEL);
+    } catch (e) {
+      return null;
+    }
+    var top = Infinity;
+    for (var i = 0; i < list.length; i++) {
+      var el = list[i];
+      if (!el.getClientRects || !el.getClientRects().length) continue;
+      var r = el.getBoundingClientRect();
+      if (
+        r.width <= 0 ||
+        r.height <= 0 ||
+        r.right <= hr.left ||
+        r.left >= hr.right
+      )
+        continue;
+      // 未脱离文档流的弹窗取布局位置；收起态横条是 fixed 且带位移（Chromium 里它的 offsetParent
+      // 并不为 null，offsetTop 量到的是位移前的下沿），只能按渲染位置量
+      var fixedPos = false;
+      try {
+        fixedPos = getComputedStyle(el).position === "fixed";
+      } catch (eP) {}
+      var op = fixedPos ? null : el.offsetParent;
+      var t = op ? op.getBoundingClientRect().top + el.offsetTop : r.top;
+      if (t < top) top = t;
+    }
+    if (!(top < hr.top)) return null;
+    return {
+      lift: Math.ceil(hr.top - top + 4),
+      hidden: top - 4 < 56,
+    };
+  }
+
   function zuMascotAdjustStage(rec, now) {
     if (rec && rec.isFree) {
       rec.liftHidden = false;
@@ -2775,6 +2894,13 @@ export function drawMascotPreview(canvas: HTMLCanvasElement, kind: string, pose?
         lift = queueLift;
         hidden = qr.top - 4 < 56;
       }
+    }
+    // 移植缝：底部停靠的审批弹窗按上游排队卡同口径抬起舞台，弹窗消失 lift 归零落回输入卡上沿
+    var dock = zuMascotDockLift(hr);
+    if (dock) {
+      queueLift = dock.lift;
+      lift = queueLift;
+      hidden = dock.hidden;
     }
     if (
       row &&
@@ -2902,6 +3028,163 @@ export function drawMascotPreview(canvas: HTMLCanvasElement, kind: string, pose?
     } catch (e) {}
     if (mode) stage.setAttribute("data-polite", mode);
     else stage.removeAttribute("data-polite");
+  }
+
+  // 移植缝：盖在宠物上面的大弹窗（遮挡区）。#root 为了做字号缩放带 transform，是独立层叠上下文——页面内
+  // 渲染的弹窗 z-index 再高也只在 #root 内比较，压不过挂在 body 的宠物层。这里反过来做：与弹窗矩形相交的
+  // 宠物 / 摆件不画、不吃指针，看起来就是弹窗盖住了宠物，范围外的照常（用户 12-04：模型下拉、计划全文预览、
+  // 子代理详情，以及输入框里的引用 / 斜杠 / 定时 / 用量小浮层都要盖住宠物）。停靠在输入框上沿的询问 /
+  // 权限审批 / 计划审批不在其列——它们占的正是舞台落脚处，走 zuMascotDockLift 抬舞台。
+  var ZU_MASCOT_OCCLUDER_SEL = [
+    ".subagent-detail-overlay", // 子代理详情 / 报告、计划全文预览、粘贴文本预览、压缩摘要
+    ".modal-overlay", // 文件变更、调用轨迹、确认框、润色、Mermaid 放大等
+    ".image-preview-overlay", // 大图
+    ".pairing-overlay", // 手机配对
+    ".changelog-dialog__overlay", // 版本更新
+    ".ask-user-overlay:not(.ask-user-overlay--dock)", // 询问回顾（停靠态见上）
+    ".plan-approval-overlay:not(.plan-approval-overlay--dock)",
+    ".selector-dropdown", // 模型 / 智能体 / 权限模式 / 思考深度下拉
+    ".input-box__mention", // @文件 / #会话 / 技能引用列表
+    ".input-box__slash", // / 斜杠命令列表
+    ".schedule-popover", // 定时任务面板
+    ".ctx-popover", // 上下文用量气泡
+  ].join(",");
+  // 交错两向都不到这个像素数只算擦边，不隐藏（贴着弹窗边缘来回走时不闪）
+  var ZU_MASCOT_OCC_GRAZE = 6;
+
+  function zuMascotCollectOccluders(root) {
+    var out = [];
+    if (!root || typeof root.querySelectorAll !== "function") return out;
+    var list;
+    try {
+      list = root.querySelectorAll(ZU_MASCOT_OCCLUDER_SEL);
+    } catch (e) {
+      return out;
+    }
+    for (var i = 0; i < list.length; i++) {
+      var el = list[i];
+      var r = null;
+      try {
+        r = el.getBoundingClientRect();
+      } catch (e2) {}
+      if (!r || r.width <= 0 || r.height <= 0) continue; // 没布局：关着没卸载的
+      var cs = null;
+      try {
+        cs = (
+          (el.ownerDocument && el.ownerDocument.defaultView) ||
+          window
+        ).getComputedStyle(el);
+      } catch (e3) {}
+      if (
+        cs &&
+        (cs.display === "none" ||
+          cs.visibility === "hidden" ||
+          cs.opacity === "0")
+      )
+        continue; // 挂着但看不见（淡出收尾 / 祖先隐藏）
+      out.push({
+        left: r.left,
+        top: r.top,
+        right: r.right,
+        bottom: r.bottom,
+      });
+    }
+    return out;
+  }
+
+  var zuMascotOccTick = -1,
+    zuMascotOccRects = [];
+
+  // 同一拍内各舞台共用一份（查询 + 量矩形每拍只做一次）
+  function zuMascotOccluders() {
+    if (zuMascotOccTick === zuMascotTickIdx) return zuMascotOccRects;
+    zuMascotOccTick = zuMascotTickIdx;
+    zuMascotOccRects = zuMascotCollectOccluders(
+      typeof document !== "undefined" ? document : null,
+    );
+    return zuMascotOccRects;
+  }
+
+  function zuMascotRectHits(box, rects) {
+    if (!box || !rects) return false;
+    for (var i = 0; i < rects.length; i++) {
+      var o = rects[i];
+      if (
+        Math.min(box.right, o.right) - Math.max(box.left, o.left) >=
+          ZU_MASCOT_OCC_GRAZE &&
+        Math.min(box.bottom, o.bottom) - Math.max(box.top, o.top) >=
+          ZU_MASCOT_OCC_GRAZE
+      )
+        return true;
+    }
+    return false;
+  }
+
+  function zuMascotSetOccluded(node, hit) {
+    if (!node || !node.classList) return;
+    if (hit) node.classList.add("is-occluded");
+    else node.classList.remove("is-occluded");
+  }
+
+  function zuMascotApplyOcclusion(rec) {
+    if (!rec || rec.isPreview || !rec.stage) return;
+    var occ = zuMascotOccluders();
+    var hab = rec.habWrap;
+    var i, a;
+    if (!occ.length) {
+      if (!rec.occAny) return; // 没遮挡区也没残留标记：零写入
+      for (i = 0; i < rec.actors.length; i++) {
+        a = rec.actors[i];
+        a.occluded = false;
+        zuMascotSetOccluded(a.el, false);
+      }
+      zuMascotSetOccluded(hab, false);
+      rec.occAny = false;
+      return;
+    }
+    // 先把所有矩形读完再写 class，免得读写交错逼着浏览器反复排版
+    var boxes = [];
+    for (i = 0; i < rec.actors.length; i++) {
+      a = rec.actors[i];
+      var r = null;
+      if (a.el && a.el.isConnected !== false) {
+        try {
+          r = a.el.getBoundingClientRect();
+        } catch (e) {}
+      }
+      boxes.push(
+        r && r.width > 0 && r.height > 0
+          ? { left: r.left, top: r.top, right: r.right, bottom: r.bottom }
+          : null,
+      );
+    }
+    var habBox = null;
+    if (hab && hab.isConnected !== false) {
+      try {
+        var hrr = hab.getBoundingClientRect();
+        if (hrr.width > 0 && hrr.height > 0)
+          habBox = {
+            left: hrr.left,
+            top: hrr.top,
+            right: hrr.right,
+            bottom: hrr.bottom,
+          };
+      } catch (e2) {}
+    }
+    var any = false;
+    for (i = 0; i < rec.actors.length; i++) {
+      a = rec.actors[i];
+      var hit = zuMascotRectHits(boxes[i], occ);
+      any = any || hit;
+      if (hit === !!a.occluded) continue;
+      a.occluded = hit;
+      zuMascotSetOccluded(a.el, hit);
+    }
+    var habHit = zuMascotRectHits(habBox, occ);
+    any = any || habHit;
+    if (hab && hab.classList && habHit !== hab.classList.contains("is-occluded"))
+      zuMascotSetOccluded(hab, habHit);
+    rec.occAny = any;
   }
 
   // ---------- 拖拽统一出口（specs/pet-library.md §9.4）：pointerup / pointercancel /
@@ -3225,6 +3508,96 @@ export function drawMascotPreview(canvas: HTMLCanvasElement, kind: string, pose?
     }
   }
 
+  // 移植缝：内置图集包可声明 pixelSize（源图一粒像素的边长）。有声明的按当前设备像素比对齐渲染
+  //（见 zuPetSpriteGeometry 的 align）；第三方包不声明，不受影响。
+  function zuMascotSpriteDpr() {
+    try {
+      var d = typeof window !== "undefined" ? window.devicePixelRatio : 0;
+      return isFinite(d) && d > 0 ? d : 1;
+    } catch (e) {
+      return 1;
+    }
+  }
+
+  function zuMascotSpriteAlign(entry) {
+    var px = entry && entry.pkg ? Number(entry.pkg.pixelSize) : 0;
+    return px > 0 ? { artPx: px, ratio: zuMascotSpriteDpr() } : null;
+  }
+
+  // 移植缝：原生伙伴 100% 档 = 上游基准（ZU_MASCOT_PX / ZU_MASCOT_MINI_PX）的 0.8（用户口径
+  //「基础尺寸调小点」）。只缩显示比例，不改上游的绘制常数——设置页缩略图等 1x 画法仍是上游原样。
+  var ZU_MASCOT_BASE = 0.8;
+
+  // 一格取整到整数个物理像素：偏差在 25% 以内才取整（n），否则不对齐（n = 0）
+  function zuMascotCellSnap(base, k, dpr) {
+    var exact = (base * k * dpr * ZU_MASCOT_BASE) / 6; // 一格精确占的物理像素
+    var n = Math.round(exact);
+    if (n < 1) n = 1;
+    var dev = Math.abs(n / exact - 1);
+    return { n: dev <= 0.25 ? n : 0, dev: dev };
+  }
+
+  function zuMascotNativeGeometry(isMini, scalePercent, ratio) {
+    // 移植缝：原生物种跟随「大小」滑块。档位与图集几何同口径 k = clamp(round(pct*6/100), 3, 9)，
+    // 相对 100% 缩放 k/6（上游原生恒为 ZU_MASCOT_PX / ZU_MASCOT_MINI_PX 一格、不吃 scalePercent）。
+    // 一格取整到整数个物理像素时画布按 DPR 出图（同 zuPetSpriteGeometry 的 align），非整数缩放下
+    // 不出宽窄不一的碎边。相邻两档取整后撞成同一个大小时（125% 缩放下的 75% 与 100%）偏差大的
+    // 那档不取整——每档都得看得出变化，滑块不能有「拖了没反应」的死区；取整偏差超过 25%
+    //（如 125% 下的 50% 档 1.5）同样不取整：保持原始画法（1x 画布交给 CSS 最近邻缩放），尺寸按档位精确走。
+    var pct = Number(scalePercent);
+    if (!isFinite(pct) || pct <= 0) pct = 100;
+    var k = Math.round((pct * 6) / 100);
+    if (k < 3) k = 3;
+    if (k > 9) k = 9;
+    var base = isMini ? ZU_MASCOT_MINI_PX : ZU_MASCOT_PX;
+    var bw = isMini ? 40 : 72,
+      bh = isMini ? 36 : 56;
+    var dpr = isFinite(ratio) && ratio > 0 ? ratio : 1;
+    var me = zuMascotCellSnap(base, k, dpr);
+    var snap = me.n > 0;
+    if (snap) {
+      var lo = k > 3 ? zuMascotCellSnap(base, k - 1, dpr) : null;
+      var hi = k < 9 ? zuMascotCellSnap(base, k + 1, dpr) : null;
+      if ((lo && lo.n === me.n && lo.dev <= me.dev) || (hi && hi.n === me.n && hi.dev < me.dev)) snap = false;
+    }
+    var px = snap ? me.n : base; // 画布上一格的像素数
+    var bwv = Math.round((bw * px) / base),
+      bhv = Math.round((bh * px) / base);
+    return {
+      n: px,
+      // 对齐时 CSS 尺寸 = 画布像素 / DPR，画布才能 1:1 落到物理像素上（56/3 不是整数，
+      // 按 56*n/3/DPR 算会差出零点几个物理像素，浏览器会轻微重采样把上下两截错开 1 像素）；
+      // 否则按档位精确缩放
+      w: snap ? bwv / dpr : (bw * k * ZU_MASCOT_BASE) / 6,
+      h: snap ? bhv / dpr : (bh * k * ZU_MASCOT_BASE) / 6,
+      bw: bwv,
+      bh: bhv,
+      ratio: snap ? dpr : 0, // 0 = 未对齐，不用跟 DPR
+    };
+  }
+
+  function zuMascotSyncNativeBox(rec, actor) {
+    // 移植缝：设备像素比变了（换屏 / 改缩放）就按新比例重设画布，位置不动
+    if (!actor || !actor.ctx) return;
+    var g = zuMascotNativeGeometry(
+      zuMascotIsMiniKind(actor.kind),
+      (zuMascotPetConfig() || {}).scalePercent,
+      zuMascotSpriteDpr(),
+    );
+    actor.cv.width = g.bw;
+    actor.cv.height = g.bh;
+    actor.el.style.width = g.w + "px";
+    actor.el.style.height = g.h + "px";
+    actor.cv.style.width = g.w + "px";
+    actor.cv.style.height = g.h + "px";
+    actor.w = g.w;
+    actor.boxH = g.h;
+    actor.natPx = g.n;
+    actor.natRatio = g.ratio;
+    var sw = actor.stage ? actor.stage.clientWidth : 0;
+    if (sw > 0 && actor.x > sw - actor.w) actor.x = Math.max(0, sw - actor.w);
+  }
+
   function zuMascotAttachSprite(rec, actor) {
     // 素材链：zuPetClient.loadAsset(key, sha256, done) → Blob → zuPetCreateSpriteAdapter
     //（解码缓存 key=petKey:sha256 共享、引用计数；done 收 05-pet-client 的结果对象 {ok, blob} / {ok:false, error}）。
@@ -3240,6 +3613,7 @@ export function drawMascotPreview(canvas: HTMLCanvasElement, kind: string, pose?
       zuMascotSpriteFail(rec, actor);
       return;
     }
+    var align = zuMascotSpriteAlign(actor.entry);
     try {
       zuPetClient.loadAsset(actor.entry.key, sha, function (a, b) {
         if (actor.torndown || stale()) return;
@@ -3273,12 +3647,14 @@ export function drawMascotPreview(canvas: HTMLCanvasElement, kind: string, pose?
           radius: cfg.radius,
           reducedMotion: zuMascotReducedMotion(),
           pixelated: true,
+          align: align,
           el: actor.el,
           onError: function () {
             if (!actor.torndown && !stale()) zuMascotSpriteFail(rec, actor);
           },
         });
         actor.adapter = adapter;
+        actor.alignRatio = align ? align.ratio : 0;
         if (
           cfg.lookEnabled !== false &&
           actor.entry.format !== 1 &&
@@ -3310,28 +3686,79 @@ export function drawMascotPreview(canvas: HTMLCanvasElement, kind: string, pose?
     }
   }
 
+  // 移植缝：图集宠物的命中盒收敛到 idle 首帧的不透明包围盒（横向各留 HIT_PAD 便于点中）。
+  // 上游用整格宽（72×脚底锚点），缩放后的小宠物会在离身体很远的地方响应悬停/拖拽，
+  // 命中盒还会盖住相邻伙伴；包围盒扫描失败时 geo 回退静态值，盒子自然回到接近整格。
+  var ZU_MASCOT_SPRITE_HIT_PAD = 4;
+  var ZU_MASCOT_SPRITE_HIT_PAD_TOP = 6;
+  var ZU_MASCOT_HIT_SLACK = Math.round(12 * ZU_MASCOT_BASE); // 原生盒两侧的透明边距（上游思考漫步间距常数 24 的一半），随基准一起缩
+
+  function zuMascotSpriteHitBox(g) {
+    var feet = g.feetAnchorY || g.h;
+    var ox = isFinite(g.collisionOffsetX) ? g.collisionOffsetX : 0;
+    var oy = isFinite(g.collisionOffsetY) ? g.collisionOffsetY : 0;
+    var cw = isFinite(g.collisionW) ? g.collisionW : g.w;
+    var ch = isFinite(g.collisionH) ? g.collisionH : feet;
+    var l = Math.max(0, ox - ZU_MASCOT_SPRITE_HIT_PAD);
+    var r = Math.min(g.w, ox + cw + ZU_MASCOT_SPRITE_HIT_PAD);
+    var t = Math.max(0, oy - ZU_MASCOT_SPRITE_HIT_PAD_TOP);
+    if (r - l < 16) {
+      l = Math.max(0, Math.floor((g.w - 16) / 2));
+      r = l + 16;
+    }
+    return {
+      l: l,
+      t: t,
+      w: Math.round(r - l),
+      h: Math.max(12, feet - t),
+      slack: Math.max(0, ox - l),
+    };
+  }
+
   function zuMascotSyncSpriteBox(rec, actor) {
     // 画布尺寸 = geo 宽高；脚底锚点对地面线：el 高度只到锚点，画布向下溢出 (g.h - feetY)
     //（溢出区为图集脚底以下透明格，el 命中盒不遮挡输入卡）。
     if (!actor || !actor.adapter) return;
     var g = actor.adapter.geo();
     var cv = actor.cv;
-    if (cv.width !== g.w || cv.height !== g.h) {
-      cv.width = g.w;
-      cv.height = g.h;
+    // 移植缝：像素对齐的内置图集按物理像素出图（g.dev），CSS 尺寸仍是 g.w / g.h
+    var bw = g.dev ? g.dev.w : g.w;
+    var bh = g.dev ? g.dev.h : g.h;
+    if (cv.width !== bw || cv.height !== bh) {
+      cv.width = bw;
+      cv.height = bh;
       actor.spriteDirty = true;
     }
     var feet = g.feetAnchorY || g.h;
-    if (actor.spriteFeet !== feet || actor.spriteW !== g.w) {
+    var box = zuMascotSpriteHitBox(g);
+    var boxKey =
+      feet + "|" + g.w + "|" + box.l + "|" + box.t + "|" + box.w + "|" + box.h;
+    if (
+      actor.spriteFeet !== feet ||
+      actor.spriteW !== g.w ||
+      actor.spriteBoxKey !== boxKey
+    ) {
+      // 命中盒左缘从画布左缘内收到 box.l：坐标原点随盒子走（x/homeX 平移，用 margin-left 让位，
+      // 不碰各处写的 transform），画布反向偏移，画面上的宠物位置不变。
+      var shift = box.l - (actor.spriteBoxL || 0);
+      if (shift) {
+        actor.x += shift;
+        actor.homeX = (actor.homeX || 0) + shift;
+        actor.el.style.marginLeft = box.l + "px";
+      }
       actor.spriteFeet = feet;
       actor.spriteW = g.w;
-      actor.boxH = feet;
-      actor.el.style.width = g.w + "px";
-      actor.el.style.height = feet + "px";
+      actor.spriteBoxKey = boxKey;
+      actor.spriteBoxL = box.l;
+      actor.boxH = box.h;
+      actor.w = box.w;
+      actor.hitSlack = box.slack;
+      actor.el.style.width = box.w + "px";
+      actor.el.style.height = box.h + "px";
       actor.cv.style.width = g.w + "px";
       actor.cv.style.height = g.h + "px";
+      actor.cv.style.left = -box.l + "px";
       actor.cv.style.bottom = feet - g.h + "px";
-      actor.w = g.w;
       actor.spriteH = g.collisionH;
       actor.spriteDirty = true;
       if (rec && rec.isFree) zuMascotFreeApplyPos(rec, actor);
@@ -3390,13 +3817,27 @@ export function drawMascotPreview(canvas: HTMLCanvasElement, kind: string, pose?
         } catch (eP1) {}
         return;
       }
-      var pw = Math.max(60, (rec.stage ? rec.stage.clientWidth : 320) - 36);
-      if (an.name === "idle") {
+      var stageW = rec.stage ? rec.stage.clientWidth : 320;
+      var pw = Math.max(60, stageW - 36);
+      // 移植缝：巡逻让着同地面的伙伴（上游图集宠物直接穿过原生物种）；两头都走不动就原地等到本轮结束
+      var stepX = pd.dir * 0.8;
+      if (!zuMascotThinkingWalkFits(rec, actor, stepX, stageW)) {
+        if (zuMascotThinkingWalkFits(rec, actor, -stepX, stageW)) {
+          pd.dir = -pd.dir;
+          stepX = -stepX;
+          try {
+            an.enter(pd.dir > 0 ? "running-right" : "running-left", now);
+          } catch (eP2a) {}
+        } else {
+          stepX = 0;
+        }
+      }
+      if (an.name === "idle" && stepX) {
         try {
           an.enter(pd.dir > 0 ? "running-right" : "running-left", now);
         } catch (eP2) {}
       }
-      actor.x += pd.dir * 0.8;
+      if (stepX) actor.x += stepX;
       if (actor.x < 0) {
         actor.x = 0;
         pd.dir = 1;
@@ -3430,6 +3871,17 @@ export function drawMascotPreview(canvas: HTMLCanvasElement, kind: string, pose?
 
   function zuMascotRenderSpriteActor(rec, actor, now, reduced, polite) {
     if (!actor.adapter) return; // 素材在途：等待 loadAsset 回执，不绘制
+    // 移植缝：设备像素比变了（换屏 / 改缩放）就按新比例重建 adapter，重新对齐物理像素
+    if (actor.alignRatio && actor.alignRatio !== zuMascotSpriteDpr()) {
+      var old = actor.adapter;
+      actor.adapter = null;
+      actor.lastDrawKey = "";
+      try {
+        old.dispose();
+      } catch (eR) {}
+      zuMascotAttachSprite(rec, actor);
+      return;
+    }
     var hidden = polite === "hide" || !!rec.liftHidden;
     try {
       actor.adapter.setHidden(hidden, now);
@@ -3829,7 +4281,15 @@ export function drawMascotPreview(canvas: HTMLCanvasElement, kind: string, pose?
     var entry = isSprite ? kind : null;
     var kindId = isSprite ? String(kind.key) : kind;
     var isMini = !isSprite && zuMascotIsMiniKind(kindId);
-    var actorW = isMini ? 40 : 72;
+    // 移植缝：原生物种按「大小」档位 + DPR 定画布与盒子（见 zuMascotNativeGeometry）
+    var nat = isSprite
+      ? null
+      : zuMascotNativeGeometry(
+          isMini,
+          (zuMascotPetConfig() || {}).scalePercent,
+          zuMascotSpriteDpr(),
+        );
+    var actorW = isSprite ? 72 : nat.w;
     var el = document.createElement("div");
     el.className = "zu-mascot-actor" + (isMini ? " is-mini" : "");
     el.setAttribute("data-species", kindId);
@@ -3845,12 +4305,18 @@ export function drawMascotPreview(canvas: HTMLCanvasElement, kind: string, pose?
     }
     var cv = document.createElement("canvas");
     cv.className = "zu-mascot-canvas";
-    cv.width = actorW;
-    cv.height = isMini ? 36 : 56;
     if (isSprite) {
       cv.width = 72;
       cv.height = 78;
     } // 首帧占位；解码后由 SyncSpriteBox 按 geo 精确设尺寸
+    else {
+      cv.width = nat.bw;
+      cv.height = nat.bh;
+      el.style.width = nat.w + "px";
+      el.style.height = nat.h + "px";
+      cv.style.width = nat.w + "px";
+      cv.style.height = nat.h + "px";
+    }
     el.appendChild(cv);
     var sw = Math.max(180, (stage.clientWidth || 420) - 36);
     var rightAnchor = Math.max(actorW, sw - actorW);
@@ -3928,7 +4394,9 @@ export function drawMascotPreview(canvas: HTMLCanvasElement, kind: string, pose?
       spriteFeet: 0,
       spriteW: 0,
       spriteH: 0,
-      boxH: isMini ? 36 : 56,
+      boxH: isSprite ? 56 : nat.h,
+      natPx: nat ? nat.n : 0, // 原生 actor 一格的像素数（zuMascotDraw 的 opts.px）
+      natRatio: nat ? nat.ratio : 0, // > 0 表示已对齐物理像素，DPR 变了要重设画布
       captureId: null,
       dragLastCX: null,
       dragLastCY: null,
@@ -4056,11 +4524,15 @@ export function drawMascotPreview(canvas: HTMLCanvasElement, kind: string, pose?
         ev.stopPropagation();
         return;
       }
-      // 移植缝：右键菜单交给 PetStage 的 React 菜单（导入/设置/全员休息）
+      // 移植缝：右键菜单交给 PetStage 的 React 菜单（宠物设置/隐藏这一只/全员休息），
+      // 带上被右键的 actor（kind = 物种 id 或图集包 key，name = 悬停提示里的显示名）
       if (ctx && ctx.openMenu) {
         ev.preventDefault();
         ev.stopPropagation();
-        ctx.openMenu(ev, rec);
+        ctx.openMenu(ev, rec, {
+          kind: String(actor.kind),
+          name: el.getAttribute("title") || String(actor.kind),
+        });
         return;
       }
       if (ctx && ctx.openSettings) {
@@ -4168,7 +4640,25 @@ export function drawMascotPreview(canvas: HTMLCanvasElement, kind: string, pose?
         zuMascotTickIdx,
       );
     };
+    // 移植缝：摆件右键菜单交给 PetStage 的 React 菜单（隐藏摆件），与宠物 actor 的菜单同一入口；
+    // 设置页预览里同宠物一样不出菜单
+    var onContextMenu = function (ev) {
+      if (rec.isPreview) {
+        ev.preventDefault();
+        ev.stopPropagation();
+        return;
+      }
+      if (ctx && ctx.openMenu) {
+        ev.preventDefault();
+        ev.stopPropagation();
+        ctx.openMenu(ev, rec, {
+          kind: "habitat",
+          name: wrap.getAttribute("title") || "",
+        });
+      }
+    };
     wrap.addEventListener("click", onClick);
+    wrap.addEventListener("contextmenu", onContextMenu);
     wrap.appendChild(hab);
     stage.appendChild(wrap);
     rec.habWrap = wrap;
@@ -4177,6 +4667,9 @@ export function drawMascotPreview(canvas: HTMLCanvasElement, kind: string, pose?
     rec.habitatCleanup = function () {
       try {
         wrap.removeEventListener("click", onClick);
+      } catch (e) {}
+      try {
+        wrap.removeEventListener("contextmenu", onContextMenu);
       } catch (e) {}
     };
   }
@@ -4530,6 +5023,9 @@ export function drawMascotPreview(canvas: HTMLCanvasElement, kind: string, pose?
       zuMascotRenderSpriteActor(rec, actor, now, reduced, polite);
       return;
     }
+    // 移植缝：设备像素比变了（换屏 / 改缩放）就按新比例重设原生画布，位置不动
+    if (actor.natRatio && actor.natRatio !== zuMascotSpriteDpr())
+      zuMascotSyncNativeBox(rec, actor);
     if (
       actor.thinkingMove &&
       (reduced ||
@@ -4766,6 +5262,7 @@ export function drawMascotPreview(canvas: HTMLCanvasElement, kind: string, pose?
     }
 
     actor.ctx.clearRect(0, 0, actor.cv.width, actor.cv.height);
+    if (actor.natPx) opts.px = actor.natPx; // 移植缝：按「大小」档位出图
     zuMascotDraw(
       actor.ctx,
       actor.kind,
@@ -4786,6 +5283,8 @@ export function drawMascotPreview(canvas: HTMLCanvasElement, kind: string, pose?
       var a = actors[i];
       if (
         a &&
+        // 移植缝：被大弹窗盖住的猫不冒火花（火花画在舞台级画布上，不跟着 actor 隐藏）
+        !a.occluded &&
         a.kind === "cat" &&
         (a.dragging ||
           a.flying ||
@@ -4796,8 +5295,9 @@ export function drawMascotPreview(canvas: HTMLCanvasElement, kind: string, pose?
         if (now < a.chromaUntil || zuMascotStackDepth(a) >= 3) {
           if (rec.sparks.length < 36) {
             rec.sparks.push({
-              x: a.x + 28 + Math.round((Math.random() - 0.5) * 26),
-              y: 44 + a.y + Math.round((Math.random() - 0.5) * 14),
+              // 移植缝：火花从猫身上起跳，落点跟盒子尺寸走（原生随「大小」档位缩放后不再是 72×56）
+              x: a.x + Math.round(a.w * 0.39) + Math.round((Math.random() - 0.5) * 26),
+              y: a.y + Math.round(a.boxH * 0.786) + Math.round((Math.random() - 0.5) * 14),
               vy: -0.6 - Math.random() * 0.8,
               hue:
                 (zuMascotTickIdx * 24 +
@@ -4866,6 +5366,8 @@ export function drawMascotPreview(canvas: HTMLCanvasElement, kind: string, pose?
       for (var f2 = 0; f2 < rec.actors.length; f2++) {
         zuMascotRenderActor(rec, rec.actors[f2], freePose2, now, 1, reduced);
       }
+      // 移植缝：位置写完再判遮挡（读矩形不夹在写中间）
+      zuMascotApplyOcclusion(rec);
       return;
     }
     if (typeof requestAnimationFrame !== "function")
@@ -4879,6 +5381,8 @@ export function drawMascotPreview(canvas: HTMLCanvasElement, kind: string, pose?
     for (var i = 0; i < rec.actors.length; i++) {
       zuMascotRenderActor(rec, rec.actors[i], workPose, now, maxDepth, reduced);
     }
+    // 移植缝：位置写完再判遮挡（读矩形不夹在写中间）
+    zuMascotApplyOcclusion(rec);
     zuMascotStepChromaFx(rec, rec.actors, sw, now, reduced);
     if (rec.habitatCtx && rec.habitat && rec.habWrap) {
       var curHi =
@@ -5046,7 +5550,7 @@ export function drawMascotPreview(canvas: HTMLCanvasElement, kind: string, pose?
     p.habitatCtx = null;
     p.actors = [];
     p.stage.innerHTML = "";
-    p.modeKey = zuMascotMode() + "|" + zuMascotEnabledCustom().join(","); // 启用集变化也触发预览重建（v557）
+    p.modeKey = zuMascotStageKey(); // 与正式舞台同一指纹（v557 起含启用集；移植缝：也含原生阵容与尺寸）
     // v557 起预览舞台 = 原生阵容 + 已启用第三方宠物（sprite 条目，specs/pixel-mascot.md「预览舞台」）：
     // 素材接线与逐帧渲染复用正式舞台的 AttachSprite / RenderSpriteActor；会话任务姿态不属于预览。
     var list = zuMascotNativeList();
@@ -5093,8 +5597,7 @@ export function drawMascotPreview(canvas: HTMLCanvasElement, kind: string, pose?
   function zuMascotRenderPreview() {
     var p = zuMascotPreviewRec;
     if (!p || !p.stage) return;
-    if (p.modeKey !== zuMascotMode() + "|" + zuMascotEnabledCustom().join(","))
-      zuMascotPopulatePreview(p);
+    if (p.modeKey !== zuMascotStageKey()) zuMascotPopulatePreview(p);
     zuMascotSyncHabitatEl(p);
     var now = Date.now(),
       basePose = p.pose || "idle",
@@ -5117,12 +5620,58 @@ export function drawMascotPreview(canvas: HTMLCanvasElement, kind: string, pose?
         opts = {};
       if (a.entry) {
         // v557：第三方在预览里按姿态按钮映射会话状态（其余姿态呈现待机）
+        // 移植缝：图集里有对应动作行的姿态按钮也映射过去（成功庆祝 / 轻戳挥手 / 挠痒庆祝 /
+        // 悬停挥手 / 走动 / 拖拽），设置页里能逐个核对内置宠物的动作；没有对应行的仍呈现待机
         var ph = PPOSE[pose] || "idle";
-        if (a.lastPreviewPhase !== ph) {
+        var an = a.adapter && a.adapter.animator;
+        var poseChanged = a.lastPreviewPose !== pose;
+        if (poseChanged) {
+          a.lastPreviewPose = pose;
+          a.lastPreviewPhase = null;
+          if (an && a.previewDrag) {
+            a.previewDrag = false;
+            an.dragEnd(now, { cancel: true });
+          }
+        }
+        // 成功庆祝只在点下按钮那一下触发（按 turn 去重），其余相位每帧对齐
+        if (pose !== "happy" && a.lastPreviewPhase !== ph) {
           a.lastPreviewPhase = ph;
           try {
             a.adapter.setStatus(ph, null, now);
+            // 图集动作可能停在上一姿态的循环里（挥手 / 走动），换姿态时强制回到该相位的基底
+            if (an) an.enter(an.base, now);
           } catch (eSP) {}
+        }
+        if (an && poseChanged) {
+          if (pose === "happy") a.adapter.setStatus("success", "preview:" + now, now);
+          else if (pose === "idle-wave" || pose === "poke-left" || pose === "poke-right")
+            an.enter("waving", now, pose !== "idle-wave");
+          else if (pose === "tickle") {
+            if (an.base === "idle") an.enter("review", now, true);
+          } else if (pose === "drag") {
+            a.previewDrag = true;
+            an.dragStart(now);
+            an.dragMove(60, 0, now);
+          }
+        }
+        var walking = pose === "walk" && an && !reduced && !a.dragging && !a.flying && !a.stackedOn;
+        if (walking) {
+          var maxX = Math.max(40, sw - a.w - 36);
+          a.x += a.dir === "right" ? 2 : -2;
+          if (a.x >= maxX) {
+            a.x = maxX;
+            a.dir = "left";
+          } else if (a.x <= 0) {
+            a.x = 0;
+            a.dir = "right";
+          }
+          var run = a.dir === "right" ? "running-right" : "running-left";
+          if (an.name !== run) an.enter(run, now);
+          a.el.style.transform = "translate3d(" + a.x + "px,0,0)";
+          a.previewWalking = true;
+        } else if (an && a.previewWalking) {
+          a.previewWalking = false;
+          if (an.base === "idle") an.enter("idle", now);
         }
         zuMascotRenderSpriteActor(p, a, now, reduced, "show");
         continue;
@@ -5166,13 +5715,32 @@ export function drawMascotPreview(canvas: HTMLCanvasElement, kind: string, pose?
         a.el.style.transform = "translate3d(" + a.x + "px,0,0)";
       }
       if (a.ctx) {
+        // 移植缝：预览里的原生 actor 同样按「大小」档位出图，DPR 变了先重设画布
+        if (a.natRatio && a.natRatio !== zuMascotSpriteDpr())
+          zuMascotSyncNativeBox(p, a);
+        if (a.natPx) opts.px = a.natPx;
         a.ctx.clearRect(0, 0, a.cv.width, a.cv.height);
         zuMascotDraw(a.ctx, a.kind, pose, zuMascotTickIdx + i, opts);
       }
     }
     if (p.habitatCtx && p.habitat) {
-      var hm = zuMascotResolveHabitatMode(zuMascotHabitatIdx);
-      zuMascotDrawHabitat(p.habitatCtx, hm, zuMascotTickIdx);
+      // 移植缝：预览摆件跟随设置页选的款式（state.mascotHabIdx，-1 随昼夜），与正式舞台、
+      //摆件单击换款（CreateHabitatEl）同一取值；属性同步同正式舞台
+      var pHi =
+        typeof state === "object" &&
+        state &&
+        typeof state.mascotHabIdx === "number"
+          ? state.mascotHabIdx
+          : zuMascotHabitatIdx;
+      var phm = zuMascotResolveHabitatMode(pHi);
+      if (p.habitat.getAttribute("data-habitat") !== phm) {
+        var plk = ZU_MASCOT_HAB_LIGHTS[phm] || "";
+        if (plk) p.habWrap.setAttribute("data-hab-light", plk);
+        else p.habWrap.removeAttribute("data-hab-light");
+        p.habitat.setAttribute("data-habitat", phm);
+        p.habWrap.setAttribute("title", zuMascotHabitatTitle(phm));
+      }
+      zuMascotDrawHabitat(p.habitatCtx, phm, zuMascotTickIdx);
     }
   }
 
@@ -5728,6 +6296,30 @@ export function mascotHabitatName(mode: string, lang?: string): string {
 /** 当前摆件档位对应的 mode（-1 时跟随上游默认解析）*/
 export function mascotHabitatMode(idx: number): string {
   return zuMascotResolveHabitatMode(idx)
+}
+
+/** 原生 actor 在某个「大小」档位 + 设备像素比下的画布几何（纯函数，供单测）：
+ * n = 画布上一格的像素数，w/h = CSS 尺寸，bw/bh = 画布像素，ratio > 0 表示已对齐物理像素 */
+export function mascotNativeGeometry(isMini: boolean, scalePercent: number, ratio: number) {
+  return zuMascotNativeGeometry(isMini, scalePercent, ratio)
+}
+
+export interface MascotRect {
+  left: number
+  top: number
+  right: number
+  bottom: number
+}
+
+/** 盖在宠物上面的大弹窗的矩形（遮挡区，视口坐标，纯函数供单测）：没布局的、挂着但看不见的不算，
+ * 停靠在输入框上沿的询问 / 权限审批 / 计划审批不在其列 */
+export function mascotOccluderRects(root: Document | Element): MascotRect[] {
+  return zuMascotCollectOccluders(root)
+}
+
+/** 一个矩形是否落进任一遮挡区（两向交错都够深才算，擦边不算） */
+export function mascotRectHits(box: MascotRect | null, rects: MascotRect[]): boolean {
+  return zuMascotRectHits(box, rects)
 }
 
 /** 多只同台预览：在同一画布上按 x 偏移画一帧（clear=true 时先清屏）*/

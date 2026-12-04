@@ -167,9 +167,10 @@
     "tip": "클릭하여 컴퓨터 제어 스킬(zcgui-computer-use)을 삽입하고 AI가 이 데스크톱을 조작하도록 합니다"
   },
   "pet": {
-    "menuImport": "펫 가져오기",
     "menuSettings": "펫 설정",
     "menuRest": "모두 휴식",
+    "menuHideOne": "{{name}} 숨기기",
+    "menuHideHabitat": "소품 숨기기",
     "importOk": "\"{{name}}\"을(를) 가져와 무대에 배치했습니다",
     "importReplaced": "\"{{name}}\"을(를) 새 에셋으로 교체했습니다",
     "errors": {

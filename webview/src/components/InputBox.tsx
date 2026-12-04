@@ -22,7 +22,7 @@
  * 发送时拼回 /技能名 前缀（由 ZCode CLI 解析）。
  */
 
-import { Fragment, useEffect, useLayoutEffect, useRef, useState, useCallback, useMemo } from 'react'
+import { Fragment, useEffect, useLayoutEffect, useRef, useState, useCallback, useMemo, type CSSProperties } from 'react'
 import { createPortal } from 'react-dom'
 import { useTranslation } from 'react-i18next'
 import { useKeyboard } from '@/hooks/useKeyboard'
@@ -59,6 +59,7 @@ import { ImagePreview } from './ImagePreview'
 import { appendSelectionBlock } from '@/utils/conversationSelections'
 import { SelectionRefChip } from './SelectionRefChip'
 import { PetStage } from '@/pet/PetStage'
+import { usePetDockClearance } from '@/pet/dock'
 import '../styles/input-box.less'
 import '../styles/agent-select.less'
 import '../styles/cua-entry.less'
@@ -322,6 +323,8 @@ export function InputBox({ onSend, isStreaming = false, onStop, disabled = false
   // 底部状态栏折叠开关（工具条右侧按钮，收起/展开 StatusPanel 本体）
   const statusPanelCollapsed = useStore((s) => s.statusPanelCollapsed)
   const toggleStatusPanel = useStore((s) => s.toggleStatusPanel)
+  // 像素宠物停靠在输入卡上沿时，状态卡与输入卡之间给宠物让出的站位（没停靠为 0）
+  const petDockClearance = usePetDockClearance()
   // 手机远程 relay 状态——入口图标颜色联动（绿=手机已连接，黄=运行中等待扫描）
   const remoteState = useStore((s) => s.remoteState)
   useEffect(() => {
@@ -1931,7 +1934,10 @@ export function InputBox({ onSend, isStreaming = false, onStop, disabled = false
       images.length > 0)
 
   return (
-    <div className="input-area">
+    <div
+      className="input-area"
+      style={petDockClearance ? ({ '--pet-dock-clearance': `${petDockClearance}px` } as CSSProperties) : undefined}
+    >
       {/* worktree 待命条（0.4.6）：待命+CLI 支持时显示；发送首条消息时 Java 拦截编排 */}
       {worktreeVisible && (
         <div className="worktree-standby-bar" role="group" aria-label={t('common.worktree.toggle')}>

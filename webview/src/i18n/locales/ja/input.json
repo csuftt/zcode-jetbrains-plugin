@@ -167,9 +167,10 @@
     "tip": "クリックでコンピュータ制御スキル（zcgui-computer-use）を挿入し、AI にこのデスクトップを操作させます"
   },
   "pet": {
-    "menuImport": "ペットをインポート",
     "menuSettings": "ペット設定",
     "menuRest": "全員休憩",
+    "menuHideOne": "{{name}} を隠す",
+    "menuHideHabitat": "小物を隠す",
     "importOk": "「{{name}}」をインポートしてステージに配置しました",
     "importReplaced": "「{{name}}」を新しい素材で置き換えました",
     "errors": {

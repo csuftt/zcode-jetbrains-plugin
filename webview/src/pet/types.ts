@@ -36,6 +36,8 @@ export interface PetPackMeta {
 export interface PetPack extends PetPackMeta {
   url?: string
   blob?: Blob
+  /** 图集里一粒像素的边长（源像素）：有声明的内置包由引擎按设备像素对齐渲染 */
+  pixelSize?: number
 }
 
 /** 宠物姿态基底（由会话状态映射） */

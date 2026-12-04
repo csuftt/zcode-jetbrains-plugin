@@ -31,12 +31,15 @@
   }
 }
 
+// 滑块吃掉标签和读数之外的整行宽度：面板多宽它就多宽（原先写死 180px，宽面板右侧留一大截空白）
 .pet-range {
-  width: 180px;
+  flex: 1 1 0%;
+  min-width: 0;
   accent-color: var(--accent-primary);
 }
 
 .pet-scale-value {
+  flex: none;
   min-width: 38px;
   color: var(--text-secondary);
   font-size: 12px;
@@ -287,6 +290,24 @@
   text-overflow: ellipsis;
 }
 
+/* 上场状态胶囊（上游同款：上场中 / 休息中） */
+.pet-species-card__pill {
+  margin-top: 3px;
+  padding: 1px 10px;
+  border: 1px solid var(--border-secondary);
+  border-radius: 999px;
+  color: var(--text-tertiary);
+  font-size: 10px;
+  line-height: 15px;
+  white-space: nowrap;
+}
+
+.pet-species-card.on .pet-species-card__pill {
+  border-color: color-mix(in srgb, var(--accent-primary) 55%, var(--border-secondary));
+  color: var(--text-primary);
+  background: var(--bg-elevated);
+}
+
 .pet-presets {
   display: flex;
   flex-wrap: wrap;
@@ -297,28 +318,32 @@
   max-width: 220px;
 }
 
-/* 全状态实时预览：画布 + 动作按钮组 */
-.pet-preview {
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
+/* 全状态实时预览：引擎预览舞台的容器，宠物贴底站位（高度同上游 96px） */
+.pet-preview-stage {
+  position: relative;
+  height: 96px;
   margin-top: 8px;
-}
-
-.pet-preview__canvas {
-  display: block;
-  width: 100%;
-  height: 64px;
+  overflow: hidden;
   border: 1px solid var(--border-secondary);
   border-radius: 8px;
   background: var(--bg-secondary);
-  image-rendering: pixelated;
+}
+
+.pet-preview-stage__inner {
+  position: absolute;
+  left: 0;
+  top: 0;
+  bottom: 0;
+  width: 100%;
+  /* 阵容排不开时整舞台等比缩小（缩放锚点在左下，宠物仍贴底） */
+  transform-origin: left bottom;
 }
 
 .pet-preview__actions {
   display: flex;
   flex-wrap: wrap;
   gap: 6px;
+  margin-top: 8px;
 }
 
 .pet-btn.on {

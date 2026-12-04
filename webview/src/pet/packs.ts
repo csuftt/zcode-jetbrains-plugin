@@ -5,8 +5,8 @@
  * 配置只存 key。内置包走 Vite 资源 URL（单文件降级模式下由构建内联为 data URL）。
  */
 import zbotUrl from '@/assets/pets/zbot-v2.webp'
-import momoUrl from '@/assets/pets/momo-v2.webp'
-import { imageMatchesSheetSize, parsePetManifest, sheetExtensionMatches, sniffPetImage } from './atlas'
+import gooeyUrl from '@/assets/pets/gooey-v2.webp'
+import { PET_CELL_H, PET_CELL_W, imageMatchesSheetSize, parsePetManifest, sheetExtensionMatches, sniffPetImage } from './atlas'
 import { PET_PACKS_EVENT } from './petConfig'
 import type { PetAtlasVersion, PetPack, PetPackMeta } from './types'
 import { PetZipError, readPetZip, toArrayBuffer } from './zip'
@@ -16,23 +16,25 @@ const BUILTIN_PACKS: PetPack[] = [
     key: 'builtin-zbot',
     id: 'zbot',
     displayName: 'ZBot',
-    description: 'A teal terminal robot that lives on your input box.',
+    description: 'A pixel robot with a Z on its chest screen and a status lamp on the antenna.',
     source: 'builtin',
     version: 2,
     atlasName: 'zbot-v2.webp',
     addedAt: 0,
     url: zbotUrl,
+    pixelSize: 4,
   },
   {
-    key: 'builtin-momo',
-    id: 'momo',
-    displayName: 'Momo',
-    description: 'A cream cat who naps after 60 seconds of silence.',
+    key: 'builtin-gooey',
+    id: 'gooey',
+    displayName: 'Gooey',
+    description: 'A pixel app window that walked out of the ZC-GUI icon.',
     source: 'builtin',
     version: 2,
-    atlasName: 'momo-v2.webp',
+    atlasName: 'gooey-v2.webp',
     addedAt: 0,
-    url: momoUrl,
+    url: gooeyUrl,
+    pixelSize: 4,
   },
 ]
 
@@ -277,15 +279,68 @@ export function dropPackBitmap(key: string): void {
   if (t) t.then((bmp) => bmp.close()).catch(() => {})
 }
 
-/** 设置页缩略图：只解码 idle 首帧并缩到 44×48，避免整库解码占内存 */
+/** idle 首帧的不透明包围盒（图集里宠物四周留白多少不一，缩略图按它裁切）；环境缺失或读像素失败返回 null */
+function idleOpaqueBounds(bmp: ImageBitmap): { x: number; y: number; w: number; h: number } | null {
+  const cv = document.createElement('canvas')
+  cv.width = PET_CELL_W
+  cv.height = PET_CELL_H
+  const ctx = cv.getContext('2d')
+  if (!ctx) return null
+  try {
+    ctx.imageSmoothingEnabled = false
+    ctx.clearRect(0, 0, PET_CELL_W, PET_CELL_H)
+    ctx.drawImage(bmp, 0, 0, PET_CELL_W, PET_CELL_H, 0, 0, PET_CELL_W, PET_CELL_H)
+    const data = ctx.getImageData(0, 0, PET_CELL_W, PET_CELL_H).data
+    let x0 = PET_CELL_W
+    let y0 = PET_CELL_H
+    let x1 = -1
+    let y1 = -1
+    for (let y = 0; y < PET_CELL_H; y++) {
+      for (let x = 0; x < PET_CELL_W; x++) {
+        if (data[(y * PET_CELL_W + x) * 4 + 3] > 8) {
+          if (x < x0) x0 = x
+          if (x > x1) x1 = x
+          if (y < y0) y0 = y
+          if (y > y1) y1 = y
+        }
+      }
+    }
+    return x1 < x0 ? null : { x: x0, y: y0, w: x1 - x0 + 1, h: y1 - y0 + 1 }
+  } catch {
+    return null
+  }
+}
+
+const THUMB_MAX_W = 44
+const THUMB_MAX_H = 48
+
+/**
+ * 设置页缩略图：只取 idle 首帧，按不透明包围盒裁切后等比缩到 44×48 以内（像素风不插值）。
+ * 扫描用的 idle 格用完即释放、不保留整图解码（整库缩略图不占内存）；裁切失败退回整格。
+ */
 export function loadPackThumb(pack: PetPack): Promise<ImageBitmap> {
   const cached = thumbCache.get(pack.key)
   if (cached) return cached
   const p = (async () => {
     const blob = await loadPackBlob(pack)
-    return await createImageBitmap(blob, 0, 0, 192, 208, {
-      resizeWidth: 44,
-      resizeHeight: 48,
+    const cell = await createImageBitmap(blob, 0, 0, PET_CELL_W, PET_CELL_H)
+    let b: { x: number; y: number; w: number; h: number } | null = null
+    try {
+      b = idleOpaqueBounds(cell)
+    } finally {
+      cell.close()
+    }
+    if (!b) {
+      return await createImageBitmap(blob, 0, 0, PET_CELL_W, PET_CELL_H, {
+        resizeWidth: THUMB_MAX_W,
+        resizeHeight: THUMB_MAX_H,
+        resizeQuality: 'pixelated',
+      })
+    }
+    const ratio = Math.min(THUMB_MAX_W / b.w, THUMB_MAX_H / b.h)
+    return await createImageBitmap(blob, b.x, b.y, b.w, b.h, {
+      resizeWidth: Math.max(1, Math.round(b.w * ratio)),
+      resizeHeight: Math.max(1, Math.round(b.h * ratio)),
       resizeQuality: 'pixelated',
     })
   })()

@@ -2,16 +2,20 @@
  * 设置 → 宠物（移植版）。
  *
  * 阵容/摆件/行为配置写入 persist kv；导入的 Codex 宠物包走 IndexedDB。
- * 原生六种像素伙伴由引擎程序化绘制，卡片预览直接调引擎的 drawMascotPreview。
+ * 原生六种像素伙伴由引擎程序化绘制：卡片缩略图直接调引擎的 drawMascotPreview，
+ * 「全状态实时预览」挂引擎自带的预览舞台（与正式舞台同一套绘制）。
  */
 import { useEffect, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import {
   MASCOT_HABITATS,
-  drawMascotAt,
-  mascotHabitatName,
-  mascotSpeciesName,
   drawMascotPreview,
+  mascotHabitatName,
+  mascotMountPreview,
+  mascotPreviewRelayout,
+  mascotSpeciesName,
+  mascotStopPreview,
+  mascotSync,
 } from './mascot/engine'
 import {
   PET_MAX_VISIBLE,
@@ -63,66 +67,160 @@ function SpeciesPreview({ kind }: { kind: string }) {
   return <canvas ref={ref} className="pet-species-card__canvas" aria-hidden="true" />
 }
 
-const PREVIEW_POSES: { key: string; pose: string }[] = [
-  { key: 'idle', pose: 'idle' },
-  { key: 'look', pose: 'idle-look' },
-  { key: 'wave', pose: 'idle-wave' },
-  { key: 'laptop', pose: 'idle-laptop' },
-  { key: 'walk', pose: 'walk' },
-  { key: 'think', pose: 'thinking' },
-  { key: 'typing', pose: 'typing' },
-  { key: 'building', pose: 'building' },
-  { key: 'music', pose: 'music' },
-  { key: 'success', pose: 'success' },
+/** 上游同款的 30 个预览姿态（引擎 data-pose 原值） */
+const PREVIEW_POSES = [
+  'idle',
+  'idle-look',
+  'idle-wave',
+  'idle-laptop',
+  'walk',
+  'thinking',
+  'typing',
+  'building',
+  'compacting',
+  'music',
+  'conducting',
+  'happy',
+  'glmCode',
+  'chroma',
+  'dragonFlame',
+  'chaseDot',
+  'angry',
+  'slashPlan',
+  'slashLearnBulb',
+  'slashTeam',
+  'peek',
+  'notification',
+  'error',
+  'sleeping',
+  'waking',
+  'poke-left',
+  'poke-right',
+  'tickle',
+  'drag',
+  'squash',
 ]
 
-/** 当前阵容的全状态预览：按 x 偏移画多只，点按钮切换姿态 */
-function RosterPreview({ roster }: { roster: PetRoster }) {
-  const { t } = useTranslation()
-  const ref = useRef<HTMLCanvasElement>(null)
-  const [pose, setPose] = useState('idle')
-  useEffect(() => {
-    const canvas = ref.current
-    if (!canvas) return
-    canvas.width = 360
-    canvas.height = 64
-    const kinds: string[] = []
-    if (roster.glm) kinds.push('glm')
-    if (roster.clawd) kinds.push('clawd')
-    if (roster.cat) kinds.push('cat')
-    if (roster.dragon) kinds.push('dragon')
-    if (roster.whale) kinds.push('whale')
-    if (roster.mini) kinds.push('cowboy')
-    const list = kinds.slice(0, 5)
-    let tick = 0
-    const draw = () => {
-      const ctx = canvas.getContext('2d')
-      if (!ctx) return
-      ctx.clearRect(0, 0, canvas.width, canvas.height)
-      list.forEach((kind, i) => {
-        drawMascotAt(canvas, kind, pose, tick + i, 10 + i * 70, 4, false)
-      })
-      tick++
-    }
-    draw()
-    const timer = window.setInterval(draw, 120)
-    return () => window.clearInterval(timer)
-  }, [roster, pose])
+/** 姿态 → 文案键（沿用首批键名，未列出的同名） */
+const POSE_LABEL_KEY: Record<string, string> = {
+  'idle-look': 'look',
+  'idle-wave': 'wave',
+  'idle-laptop': 'laptop',
+  thinking: 'think',
+  happy: 'success',
+  'poke-left': 'pokeLeft',
+  'poke-right': 'pokeRight',
+}
+
+/** 引擎初始落位参数（与 zuMascotCreateActor 同口径）：主位从右往左按 58px 一档，迷你小蟹角占左侧一簇 */
+const PREVIEW_SLOT_GAP = 58
+const PREVIEW_ACTOR_W = 72
+const PREVIEW_STAGE_PAD = 36
+const PREVIEW_MINI_ZONE = 172
+/** 非迷你原生伙伴在主排的档位（引擎固定顺序，与是否启用无关） */
+const NATIVE_SLOTS: [keyof PetRoster, number][] = [
+  ['cat', 0],
+  ['clawd', 1],
+  ['dragon', 2],
+  ['whale', 3],
+  ['glm', 4],
+]
+
+/** 当前阵容在预览里排一排所需的舞台宽度；超出容器时整舞台等比缩小，保证全部可见 */
+function previewStageWidth(config: PetConfig): number {
+  const r = config.roster
+  let nextIdx = 0
+  let maxSlot = -1
+  for (const [key, slot] of NATIVE_SLOTS) {
+    if (!r[key]) continue
+    nextIdx++
+    maxSlot = Math.max(maxSlot, slot)
+  }
+  let mini = r.mini
+  if (mini) nextIdx += 3
+  if (maxSlot < 0 && !mini) {
+    // 没有原生伙伴时引擎展示样例阵容 quad_crabs（四宠 + 三蟹），图集宠物排在其后
+    maxSlot = 3
+    mini = true
+    nextIdx = 7
+  }
+  for (let j = 0; j < config.enabledPacks.length; j++) maxSlot = Math.max(maxSlot, nextIdx++)
   return (
-    <div className="pet-preview">
-      <canvas ref={ref} className="pet-preview__canvas" aria-hidden="true" />
-      <div className="pet-preview__actions">
-        {PREVIEW_POSES.map((p) => (
-          <button
-            key={p.key}
-            type="button"
-            className={`pet-btn${pose === p.pose ? ' on' : ''}`}
-            onClick={() => setPose(p.pose)}
-          >
-            {t(`settings.behavior.petPreview.${p.key}`)}
-          </button>
-        ))}
-      </div>
+    PREVIEW_STAGE_PAD +
+    PREVIEW_ACTOR_W +
+    PREVIEW_SLOT_GAP * Math.max(0, maxSlot) +
+    (mini ? PREVIEW_MINI_ZONE : 0)
+  )
+}
+
+/**
+ * 全状态实时预览：挂引擎自带的预览舞台（原生阵容 + 已启用图集宠物 + 昼夜摆件），
+ * 可轻戳/拖拽叠塔；阵容、摆件、尺寸变化由引擎按指纹自动重建。
+ */
+function StagePreview({ pose, config }: { pose: string; config: PetConfig }) {
+  const boxRef = useRef<HTMLDivElement>(null)
+  const stageRef = useRef<HTMLDivElement>(null)
+  const [boxW, setBoxW] = useState(0)
+
+  useEffect(() => {
+    const box = boxRef.current
+    if (!box) return
+    const update = () => setBoxW(Math.round(box.clientWidth))
+    update()
+    const ro = typeof ResizeObserver !== 'undefined' ? new ResizeObserver(update) : null
+    ro?.observe(box)
+    return () => ro?.disconnect()
+  }, [])
+
+  // 首次挂载与换姿态都走 MountPreview（同一容器只换姿态并复位戳/痒等临时状态）
+  useEffect(() => {
+    const el = stageRef.current
+    if (!el) return
+    try {
+      mascotMountPreview(el, pose)
+    } catch (e) {
+      console.error('[pet] preview mount failed', e)
+    }
+  }, [pose])
+
+  // 配置变化兜底同步（正式舞台常驻时它的订阅先到并已更新引擎 state）
+  useEffect(
+    () =>
+      onPetConfigChange(() => {
+        try {
+          mascotSync()
+        } catch {
+          /* 引擎未就绪 */
+        }
+      }),
+    [],
+  )
+
+  // 舞台宽度随阵容/容器变化：提交后按新宽度重排
+  const need = previewStageWidth(config)
+  const laidOutRef = useRef<{ need: number; boxW: number } | null>(null)
+  useEffect(() => {
+    const prev = laidOutRef.current
+    laidOutRef.current = { need, boxW }
+    if (!prev || (prev.need === need && prev.boxW === boxW)) return
+    try {
+      mascotPreviewRelayout()
+      mascotSync()
+    } catch {
+      /* 引擎未就绪 */
+    }
+  }, [need, boxW])
+
+  useEffect(() => () => mascotStopPreview(), [])
+
+  const scale = boxW > 0 && need > boxW ? boxW / need : 1
+  return (
+    <div ref={boxRef} className="pet-preview-stage">
+      <div
+        ref={stageRef}
+        className="pet-preview-stage__inner"
+        style={scale < 1 ? { width: need, transform: `scale(${scale})` } : undefined}
+      />
     </div>
   )
 }
@@ -147,7 +245,8 @@ function PetThumb({ pack }: { pack: PetPack }) {
   useEffect(() => {
     const canvas = ref.current
     if (!canvas || !bitmap) return
-    sizePetCanvas(canvas, 44, 48, window.devicePixelRatio || 1)
+    // 缩略图已按不透明区域裁切并等比缩放，画布尺寸跟随位图（不拉伸）
+    sizePetCanvas(canvas, bitmap.width, bitmap.height, window.devicePixelRatio || 1)
     paintWholeBitmap(canvas, bitmap)
   }, [bitmap, pack.key])
   return <canvas ref={ref} className="pet-thumb" aria-hidden="true" />
@@ -162,6 +261,7 @@ export function PetSettings() {
   const [error, setError] = useState<string | null>(null)
   const [notice, setNotice] = useState<string | null>(null)
   const [confirmRemove, setConfirmRemove] = useState<string | null>(null)
+  const [pose, setPose] = useState('idle')
   const fileRef = useRef<HTMLInputElement>(null)
 
   useEffect(() => onPetConfigChange(() => setConfig(readPetConfig())), [])
@@ -392,6 +492,9 @@ export function PetSettings() {
                 >
                   <SpeciesPreview kind={s.kind} />
                   <span className="pet-species-card__name">{mascotSpeciesName(s.kind, lang)}</span>
+                  <span className="pet-species-card__pill">
+                    {on ? t('settings.behavior.petSpecies.on') : t('settings.behavior.petSpecies.off')}
+                  </span>
                 </button>
               )
             })}
@@ -408,7 +511,24 @@ export function PetSettings() {
           <div className="basic-settings__field-header">
             <span className="basic-settings__field-label">{t('settings.behavior.petPreview.title')}</span>
           </div>
-          <RosterPreview roster={config.roster} />
+          <StagePreview pose={pose} config={config} />
+          <div className="pet-preview__actions">
+            {PREVIEW_POSES.map((p) => (
+              <button
+                key={p}
+                type="button"
+                aria-pressed={pose === p}
+                className={`pet-btn${pose === p ? ' on' : ''}`}
+                onClick={() => setPose(p)}
+              >
+                {t(`settings.behavior.petPreview.${POSE_LABEL_KEY[p] ?? p}`)}
+              </button>
+            ))}
+          </div>
+          <small className="basic-settings__hint">
+            <span className="codicon codicon-info" />
+            <span>{t('settings.behavior.petPreview.hint')}</span>
+          </small>
         </section>
       )}
 

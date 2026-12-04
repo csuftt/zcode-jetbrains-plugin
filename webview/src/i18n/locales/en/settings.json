@@ -392,7 +392,9 @@
     },
     "petSpecies": {
       "title": "Pixel pet lineup",
-      "hint": "Click a card to put it on stage; Mini Crab includes cowboy/shades/wizard variants."
+      "hint": "Click a card to put it on stage; Mini Crab includes cowboy/shades/wizard variants.",
+      "on": "Active",
+      "off": "Resting"
     },
     "petPresets": {
       "duo": "Duo classic",
@@ -405,7 +407,7 @@
       "title": "Day-night pixel props",
       "auto": "Auto (follows day/night)",
       "style": "Style",
-      "hint": "Shown at the far right of the input card's top edge; click a prop to switch."
+      "hint": "Shown at the far right of the input card's top edge; click a prop to switch, right-click to hide."
     },
     "petPreview": {
       "title": "Live state preview",
@@ -418,7 +420,28 @@
       "typing": "Fast typing",
       "building": "Build",
       "music": "Listen to music",
-      "success": "Celebrate"
+      "success": "Celebrate",
+      "hint": "Click a button to preview each state of the current lineup. You can also poke left/right, quick-click 4 times to tickle (6 clicks gets angry), or drag to stack a 5-tier tower right in the preview. Buttons marked “only” apply to that pet alone.",
+      "compacting": "Compacting",
+      "conducting": "Conducting",
+      "glmCode": "Code sparkles (GLM Xiaozhi only)",
+      "chroma": "Chroma aura (Gemini Cat only)",
+      "dragonFlame": "Flame (GPT White Dragon only)",
+      "chaseDot": "Chase laser dot",
+      "angry": "Angry",
+      "slashPlan": "Blueprint (/plan)",
+      "slashLearnBulb": "Idea bulb (/learn)",
+      "slashTeam": "Team flag (/team)",
+      "peek": "Peek",
+      "notification": "Notification",
+      "error": "Error",
+      "sleeping": "Sleeping (Zzz)",
+      "waking": "Waking",
+      "pokeLeft": "Poke left",
+      "pokeRight": "Poke right",
+      "tickle": "Tickle",
+      "drag": "Drag dangle",
+      "squash": "Landing squash"
     },
     "petLibrary": {
       "title": "My pets",
@@ -437,8 +460,8 @@
       "maxReached": "At most {{max}} at once; let one rest first"
     },
     "petBuiltin": {
-      "zbot": "A teal terminal robot that lives on your input box.",
-      "momo": "A cream cat who naps after 60 seconds of silence."
+      "zbot": "ZC-GUI's pixel robot, with a Z on its chest screen and a status lamp on the antenna.",
+      "gooey": "A pixel app window from the ZC-GUI icon, with ZCode's Z glowing on its screen."
     }
   }
 }

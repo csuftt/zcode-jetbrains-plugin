@@ -3,7 +3,7 @@
  *
  * 上游引擎通过 zuPetClient 读取第三方宠物清单/素材/配置；这里把我们的
  * IndexedDB 宠物库（packs.ts）与 persist 配置（petConfig.ts）投影成同一形状。
- * 内置 ZBot/Momo 与用户导入包都作为 sprite 条目出现在引擎的「我的宠物」里。
+ * 内置 ZBot/Gooey 与用户导入包都作为 sprite 条目出现在引擎的「我的宠物」里。
  */
 import type { PetConfig, PetPack } from '../types'
 import { PET_CONFIG_EVENT, PET_PACKS_EVENT, readPetConfig, writePetConfig } from '../petConfig'
@@ -14,6 +14,8 @@ export interface MascotPetPackage {
   displayName: string
   format: 1 | 2
   atlas: { sha256: string }
+  /** 内置包声明的像素粒度（源像素）；引擎据此按设备像素对齐渲染 */
+  pixelSize?: number
 }
 
 export interface MascotPetSnapshot {
@@ -53,6 +55,7 @@ function toPackage(pack: PetPack): MascotPetPackage {
     format: pack.version,
     // 引擎用 sha 做解码缓存键；我们的包按 key 唯一，给个稳定伪 sha 即可
     atlas: { sha256: `pack-${pack.key}` },
+    ...(pack.pixelSize ? { pixelSize: pack.pixelSize } : {}),
   }
 }
 

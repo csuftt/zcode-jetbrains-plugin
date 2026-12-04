@@ -16,6 +16,7 @@ import {
 } from '@/pet/atlas'
 import { defaultRoster, emptyRoster, normalizePetConfig } from '@/pet/petConfig'
 import { PetZipError, readPetZip } from '@/pet/zip'
+import { mascotNativeGeometry } from '@/pet/mascot/engine'
 
 const enc = new TextEncoder()
 
@@ -374,5 +375,68 @@ describe('宠物配置归一', () => {
       glm: true,
       mini: true,
     })
+  })
+})
+
+describe('原生物种随「大小」档位缩放', () => {
+  it('100% 档是上游基准的 0.8：125% 缩放下每格正好整数物理像素（原生 3、迷你 2）', () => {
+    expect(mascotNativeGeometry(false, 100, 1.25)).toEqual({ n: 3, w: 57.6, h: 44.8, bw: 72, bh: 56, ratio: 1.25 })
+    expect(mascotNativeGeometry(true, 100, 1.25)).toEqual({ n: 2, w: 32, h: 28.8, bw: 40, bh: 36, ratio: 1.25 })
+  })
+
+  it('其他缩放/档位下按物理像素对齐：每格整数像素，CSS 尺寸 × DPR = 画布像素', () => {
+    for (const [isMini, pct, dpr, n, bw, bh] of [
+      [false, 66, 1.25, 2, 48, 37],
+      [false, 130, 1.25, 4, 96, 75],
+      [false, 150, 1.25, 5, 120, 93],
+      [true, 100, 2, 3, 60, 54],
+      [true, 150, 1.25, 3, 60, 54],
+    ] as const) {
+      const g = mascotNativeGeometry(isMini, pct, dpr)
+      expect(g.n).toBe(n)
+      expect([g.bw, g.bh]).toEqual([bw, bh])
+      expect(g.w * dpr).toBeCloseTo(g.bw, 6)
+      expect(g.h * dpr).toBeCloseTo(g.bh, 6)
+      expect(g.ratio).toBe(dpr)
+    }
+  })
+
+  it('相邻两档取整后撞成同一个大小时，偏差大的那档不取整：125% 缩放下 75% 不再与 100% 同大', () => {
+    // 75%：一格精确 2.5 物理像素，取整到 3 就和 100% 档一样大 → 保持 1x 画布、尺寸精确
+    const g = mascotNativeGeometry(false, 75, 1.25)
+    expect(g).toMatchObject({ n: 3, bw: 72, bh: 56, ratio: 0 })
+    expect(g.w).toBeCloseTo(48, 6)
+    expect(g.h).toBeCloseTo(37.333333, 6)
+    // 赢的那档照常对齐
+    expect(mascotNativeGeometry(false, 100, 1.25).n).toBe(3)
+    // 116% 与 130% 同理；迷你蟹 75% 与 100% 同理；100% 缩放下 100% 档让给正好整数的 75% 档
+    expect(mascotNativeGeometry(false, 116, 1.25)).toMatchObject({ n: 3, ratio: 0 })
+    expect(mascotNativeGeometry(false, 130, 1.25).n).toBe(4)
+    expect(mascotNativeGeometry(true, 75, 1.25)).toMatchObject({ n: 2, ratio: 0 })
+    expect(mascotNativeGeometry(true, 100, 1.25).n).toBe(2)
+    expect(mascotNativeGeometry(false, 100, 1)).toMatchObject({ n: 3, ratio: 0 })
+    expect(mascotNativeGeometry(false, 75, 1).n).toBe(2)
+  })
+
+  it('各档宽度严格递增（滑块没有「拖了没反应」的死区），常见缩放比下都成立', () => {
+    const levels = [50, 67, 75, 100, 116, 130, 150] // 每个档位 k = 3..9 各取一个
+    for (const dpr of [1, 1.1, 1.25, 1.5, 1.75, 2, 2.5, 3]) {
+      for (const isMini of [false, true]) {
+        const widths = levels.map((pct) => mascotNativeGeometry(isMini, pct, dpr).w)
+        for (let i = 1; i < widths.length; i++) expect(widths[i]).toBeGreaterThan(widths[i - 1])
+      }
+    }
+  })
+
+  it('取整偏差超过 25% 就不对齐：保持 1x 画布、尺寸按档位精确走', () => {
+    const g = mascotNativeGeometry(false, 50, 1.25)
+    expect(g).toMatchObject({ n: 3, bw: 72, bh: 56, ratio: 0 })
+    expect(g.w).toBeCloseTo(28.8, 6)
+    expect(g.h).toBeCloseTo(22.4, 6)
+  })
+
+  it('档位夹在 50%~150%', () => {
+    expect(mascotNativeGeometry(false, 10, 1).w).toBe(mascotNativeGeometry(false, 50, 1).w)
+    expect(mascotNativeGeometry(false, 500, 1).w).toBe(mascotNativeGeometry(false, 150, 1).w)
   })
 })

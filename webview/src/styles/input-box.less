@@ -21,10 +21,13 @@
 /* ===== 拖拽调高手柄（顶部细条，向上拖增大输入框高度）===== */
 .input-box__resize-handle {
   height: 6px;
-  margin: 0 8px 2px;
+  // 像素宠物停靠在输入卡上沿时在这里给宠物让出站位（InputBox 按宠物大小写 --pet-dock-clearance）：
+  // 手柄贴着输入卡，上边距把状态卡（进程/任务/文件）顶上去，宠物才不会站到卡片上；没停靠时是 0
+  margin: var(--pet-dock-clearance, 0px) 8px 2px;
   cursor: ns-resize;
   position: relative;
   flex-shrink: 0;
+  transition: margin-top 0.2s ease;
 
   // 中间小横条（hover 高亮）
   &::after {

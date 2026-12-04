@@ -5,7 +5,7 @@
  * - 把宿主元素固定定位到输入卡上（引擎舞台挂在宿主内、落在卡片上沿）
  * - 把 persist 配置投影成引擎的 state/zuPetClient，并在变更后 sync
  * - 把会话状态映射成引擎相位（typing/building/compacting/success/error）
- * - 右键菜单（导入/设置/全员休息）与导入回执
+ * - 右键菜单（宠物：宠物设置/隐藏这一只/全员休息；摆件：宠物设置/隐藏摆件）；导入入口只留在设置页
  */
 import { useEffect, useRef, useState, type RefObject } from 'react'
 import { createPortal } from 'react-dom'
@@ -20,16 +20,24 @@ import {
   type MascotCtx,
 } from './mascot/engine'
 import { createMascotPetClient, type MascotPetClient } from './mascot/petClient'
-import { PET_MAX_VISIBLE, onPetConfigChange, readPetConfig, writePetConfig } from './petConfig'
-import { petImportErrorKey } from './petErrors'
-import { importPetZipFile } from './packs'
-import { pickPetZipViaBridge } from './petZipPicker'
+import { onPetConfigChange, readPetConfig, writePetConfig } from './petConfig'
 import type { PetConfig } from './types'
 import '../styles/pet.less'
 
 interface Props {
   /** 输入卡片元素：宿主覆盖其矩形，引擎舞台落在卡片上沿 */
   cardRef: RefObject<HTMLElement | null>
+}
+
+/** 被右键的对象：kind = 原生物种 id（glm/…/mini）、图集包 key（builtin-… / local-…）或昼夜摆件（habitat） */
+interface MenuTarget {
+  kind: string
+  name: string
+}
+
+/** 菜单项里的宠物名限长（导入包的名字可能很长，菜单保持紧凑） */
+function clipName(name: string): string {
+  return name.length > 12 ? name.slice(0, 12) + '…' : name
 }
 
 interface MascotState {
@@ -65,11 +73,10 @@ export function PetStage({ cardRef }: Props) {
   const { t } = useTranslation()
   const hostRef = useRef<HTMLDivElement | null>(null)
   const clientRef = useRef<MascotPetClient | null>(null)
-  const [menu, setMenu] = useState<{ x: number; y: number } | null>(null)
+  const [menu, setMenu] = useState<{ x: number; y: number; target: MenuTarget | null } | null>(null)
   const [notice, setNotice] = useState<{ text: string; until: number } | null>(null)
   const [fatal, setFatal] = useState<string | null>(null)
   const noticeTimerRef = useRef<number | null>(null)
-  const fileInputRef = useRef<HTMLInputElement | null>(null)
   const terminalUntilRef = useRef(0)
   const handledOutcomeRef = useRef<string | null>(null)
 
@@ -153,7 +160,8 @@ export function PetStage({ cardRef }: Props) {
       },
       L: (zh) => zh,
       notice: (msg) => showNotice(msg),
-      openMenu: (ev) => setMenu({ x: ev.clientX, y: ev.clientY }),
+      openMenu: (ev, _rec, target) =>
+        setMenu({ x: ev.clientX, y: ev.clientY, target: target ?? null }),
       openSettings: () => window.dispatchEvent(new CustomEvent('zcode:open-settings', { detail: 'pet' })),
       petLibraryEnabled: true,
     }
@@ -218,46 +226,7 @@ export function PetStage({ cardRef }: Props) {
 
   /* ---------------- 右键菜单动作 ---------------- */
 
-  const refreshAfterImport = async () => {
-    await clientRef.current?.refresh()
-    mascotSync()
-    mascotNotify(hostRef.current, undefined, undefined)
-  }
-
-  const onZipPicked = async (file: File | undefined) => {
-    if (!file) return
-    const res = await importPetZipFile(file)
-    if (!res.ok) {
-      showNotice(t(petImportErrorKey(res.error)))
-      return
-    }
-    const cfg = readPetConfig()
-    if (!cfg.enabledPacks.includes(res.pack.key) && cfg.enabledPacks.length < PET_MAX_VISIBLE) {
-      writePetConfig({ ...cfg, enabled: true, enabledPacks: [...cfg.enabledPacks, res.pack.key] })
-    }
-    await refreshAfterImport()
-    showNotice(
-      res.replaced
-        ? t('input.pet.importReplaced', { name: res.pack.displayName })
-        : t('input.pet.importOk', { name: res.pack.displayName }),
-    )
-  }
-
-  const pickZip = async () => {
-    setMenu(null)
-    const picked = await pickPetZipViaBridge()
-    if (picked.kind === 'file') {
-      await onZipPicked(picked.file)
-      return
-    }
-    if (picked.kind === 'cancelled') return
-    if (picked.kind === 'unsupported') {
-      fileInputRef.current?.click()
-      return
-    }
-    showNotice(t(petImportErrorKey(picked.error)))
-  }
-
+  // 导入入口只留在 设置 → 宠物（低频操作，不占右键菜单）
   const openPetSettings = () => {
     setMenu(null)
     window.dispatchEvent(new CustomEvent('zcode:open-settings', { detail: 'pet' }))
@@ -267,6 +236,31 @@ export function PetStage({ cardRef }: Props) {
     setMenu(null)
     writePetConfig({ ...readPetConfig(), enabled: false })
   }
+
+  // 只隐藏右键的这一只：原生物种关对应开关，图集宠物从启用列表移除（想再看去设置页点回来）
+  const restOne = () => {
+    const target = menu?.target
+    setMenu(null)
+    if (!target) return
+    const cfg = readPetConfig()
+    if (Object.prototype.hasOwnProperty.call(cfg.roster, target.kind)) {
+      const roster: PetConfig['roster'] = { ...cfg.roster, [target.kind]: false }
+      writePetConfig({ ...cfg, roster })
+    } else {
+      writePetConfig({ ...cfg, enabledPacks: cfg.enabledPacks.filter((k) => k !== target.kind) })
+    }
+  }
+
+  // 摆件右键「隐藏」：关掉设置里的「昼夜像素摆件」开关（想再看去设置页点回来）
+  const hideHabitat = () => {
+    setMenu(null)
+    writePetConfig({ ...readPetConfig(), habitat: false })
+  }
+
+  const menuName = menu?.target ? clipName(menu.target.name) : ''
+  // 中文「隐藏XXX」：名字以拉丁字母 / 数字开头时前面补一个空格（中西文之间留空，读着不挤）
+  const menuHideName = /^[A-Za-z0-9]/.test(menuName) ? ` ${menuName}` : menuName
+  const menuIsHabitat = menu?.target?.kind === 'habitat'
 
   return createPortal(
     <>
@@ -278,39 +272,38 @@ export function PetStage({ cardRef }: Props) {
             className="pet-menu"
             style={{
               left: Math.min(menu.x, Math.max(8, window.innerWidth - 172)),
-              top: Math.min(menu.y, Math.max(8, window.innerHeight - 132)),
+              top: Math.min(menu.y, Math.max(8, window.innerHeight - 96)),
             }}
             role="menu"
           >
-            <button type="button" className="pet-menu__item" onClick={() => void pickZip()}>
-              <span className="codicon codicon-cloud-upload" />
-              {t('input.pet.menuImport')}
-            </button>
             <button type="button" className="pet-menu__item" onClick={openPetSettings}>
               <span className="codicon codicon-settings-gear" />
               {t('input.pet.menuSettings')}
             </button>
             <div className="pet-menu__sep" />
-            <button type="button" className="pet-menu__item" onClick={restAll}>
-              <span className="codicon codicon-moon" />
-              {t('input.pet.menuRest')}
-            </button>
+            {menuIsHabitat && (
+              <button type="button" className="pet-menu__item" onClick={hideHabitat}>
+                <span className="codicon codicon-eye-closed" />
+                {t('input.pet.menuHideHabitat')}
+              </button>
+            )}
+            {menu.target && !menuIsHabitat && (
+              <button type="button" className="pet-menu__item" onClick={restOne}>
+                <span className="codicon codicon-eye-closed" />
+                {t('input.pet.menuHideOne', { name: menuName, hideName: menuHideName })}
+              </button>
+            )}
+            {!menuIsHabitat && (
+              <button type="button" className="pet-menu__item" onClick={restAll}>
+                <span className="codicon codicon-moon" />
+                {t('input.pet.menuRest')}
+              </button>
+            )}
           </div>
         </>
       )}
       {notice && <div className="pet-notice">{notice.text}</div>}
       {fatal && <div className="pet-error pet-fatal">宠物引擎加载失败：{fatal}</div>}
-      <input
-        ref={fileInputRef}
-        type="file"
-        accept=".zip,application/zip"
-        className="pet-file-input"
-        onChange={(e) => {
-          const f = e.target.files?.[0]
-          e.target.value = ''
-          void onZipPicked(f)
-        }}
-      />
     </>,
     document.body,
   )

@@ -171,9 +171,10 @@
     "tip": "Click to insert the computer control skill (zcgui-computer-use) and let AI operate this desktop"
   },
   "pet": {
-    "menuImport": "Import pet",
     "menuSettings": "Pet settings",
     "menuRest": "Rest all",
+    "menuHideOne": "Hide {{name}}",
+    "menuHideHabitat": "Hide prop",
     "importOk": "Imported \"{{name}}\" and put it on stage",
     "importReplaced": "Replaced \"{{name}}\" with the new asset",
     "errors": {

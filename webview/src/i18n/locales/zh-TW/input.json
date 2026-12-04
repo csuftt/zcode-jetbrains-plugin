@@ -167,9 +167,10 @@
     "tip": "點擊插入電腦控制技能（zcgui-computer-use），讓 AI 操作本機桌面"
   },
   "pet": {
-    "menuImport": "匯入寵物",
     "menuSettings": "寵物設定",
     "menuRest": "全員休息",
+    "menuHideOne": "隱藏{{hideName}}",
+    "menuHideHabitat": "隱藏擺件",
     "importOk": "已匯入「{{name}}」並放上舞台",
     "importReplaced": "已用新素材替換「{{name}}」",
     "errors": {

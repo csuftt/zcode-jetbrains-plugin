@@ -392,7 +392,9 @@
     },
     "petSpecies": {
       "title": "像素伙伴阵容",
-      "hint": "点卡片切换上场；迷你小蟹角包含牛仔/墨镜/巫师三个变体。"
+      "hint": "点卡片切换上场；迷你小蟹角包含牛仔/墨镜/巫师三个变体。",
+      "on": "上场中",
+      "off": "休息中"
     },
     "petPresets": {
       "duo": "双宠经典",
@@ -405,7 +407,7 @@
       "title": "昼夜像素摆件",
       "auto": "自动（随昼夜）",
       "style": "款式",
-      "hint": "在输入卡顶缘最右侧展示；单击摆件可切换款式。"
+      "hint": "在输入卡顶缘最右侧展示；单击摆件可切换款式，右键可隐藏。"
     },
     "petPreview": {
       "title": "全状态实时预览",
@@ -418,7 +420,28 @@
       "typing": "飞速打字",
       "building": "搞建设",
       "music": "戴耳机听歌",
-      "success": "撒花庆祝"
+      "success": "撒花庆祝",
+      "hint": "点下方按钮预览当前阵容的全部状态；也可以直接在预览框里轻戳左右、快速 4 连击挠痒痒（6 连击会生气）、拖拽叠成 5 层高塔。带「专属」的按钮只对对应伙伴生效。",
+      "compacting": "打包整理",
+      "conducting": "挥指挥棒",
+      "glmCode": "代码星光（GLM 小智专属）",
+      "chroma": "彩虹极光（Gemini 猫专属）",
+      "dragonFlame": "喷火（GPT 白龙专属）",
+      "chaseDot": "追激光红点",
+      "angry": "连续戳生气",
+      "slashPlan": "蓝图 (/plan)",
+      "slashLearnBulb": "亮灯泡 (/learn)",
+      "slashTeam": "举旗 (/team)",
+      "peek": "探头偷看",
+      "notification": "来新消息",
+      "error": "报错慌张",
+      "sleeping": "60s 空闲打盹",
+      "waking": "睡醒伸懒腰",
+      "pokeLeft": "轻戳左边",
+      "pokeRight": "轻戳右边",
+      "tickle": "疯狂挠痒痒",
+      "drag": "拎起悬空晃",
+      "squash": "落地挤压回弹"
     },
     "petLibrary": {
       "title": "我的宠物",
@@ -437,8 +460,8 @@
       "maxReached": "最多同时 {{max}} 只，先让一只休息"
     },
     "petBuiltin": {
-      "zbot": "青色终端小机器人，住在输入框上沿。",
-      "momo": "奶油色小猫，安静 60 秒就会打盹。"
+      "zbot": "ZC-GUI 的像素小机器人，胸屏亮着 Z，天线灯随状态变色。",
+      "gooey": "ZC-GUI 图标里走出来的像素小窗口，屏幕上亮着 ZCode 的 Z。"
     }
   }
 }
