@@ -2978,6 +2978,8 @@ export const useStore = create<StoreState>((set, get) => ({
       modelSwitchInFlightAt: null,
       pendingThoughtLevel: null,
     })
+    // 绑定丢失态随本次切入重新判定（以新拉的 settings 为准），不带上次停留时的结论
+    unboundThoughtLevelSessions.delete(session.sessionId)
     // 切换会话时订阅事件流（带 workspacePath，Java 端 subscribe 前要先 resume 激活会话）
     sendToJava({ op: 'subscribe', sessionId: session.sessionId, workspacePath })
     sendToJava({ op: 'messages', sessionId: session.sessionId, workspacePath })
@@ -4925,6 +4927,57 @@ function writeThoughtLevelCache(modelId: string | null | undefined, info: Though
   }))
 }
 
+/** 冷启动补绑定尝试计数（会话 → 已发次数）：settings 空级别集时补发同值 setModel 用，
+ *  封顶防「注册表始终拒绝」场景下每次重拉都空转一轮；modelSet 落定后级别集恢复，
+ *  空级别集分支不再进入，计数自然停走。模块级即可——webview 重载 = 新冷启动周期 */
+const THOUGHT_REBIND_MAX_ATTEMPTS = 3
+const thoughtRebindAttempts = new Map<string, number>()
+
+/** 最近一次 settings 级别集为空的会话（绑定丢失态）。当前模型后到时据此补做补绑定：
+ *  冷恢复时 settings 常先于消息快照到达，无会话级模型记忆的会话（如分叉会话）此刻
+ *  currentModel 还空，settings 到达时无从补绑定；模型由快照/清单推断出来后在这里补 */
+const unboundThoughtLevelSessions = new Set<string>()
+
+/** spec 复用：清空补绑定尝试计数（模拟新冷启动周期）*/
+export function resetThoughtRebindAttemptsForTest(): void {
+  thoughtRebindAttempts.clear()
+  unboundThoughtLevelSessions.clear()
+}
+
+/**
+ * 空级别集自愈：显示先用按模型缓存兜底，空闲时补发同值 setModel 重新绑定。
+ * 返回是否已接管（true = 调用方不再走权威级别下发）。当前模型未知时无从补绑定，返回 false。
+ */
+function tryThoughtRebind(sessionId: string): boolean {
+  const st = useStore.getState()
+  const rebindModel = st.currentModel
+  if (!rebindModel) return false
+  const cachedLevels = readThoughtLevelCache(rebindModel.modelId)
+  if (cachedLevels) useStore.setState({ thoughtLevel: cachedLevels }) // current 不水合（缓存无会话态），权威值随补绑定重建
+  const attempts = thoughtRebindAttempts.get(sessionId) ?? 0
+  if (attempts < THOUGHT_REBIND_MAX_ATTEMPTS && !st.streaming && !st.compacting) {
+    thoughtRebindAttempts.set(sessionId, attempts + 1)
+    useStore.setState({ modelSwitchInFlightAt: Date.now() })
+    sendToJava({
+      op: 'setModel',
+      sessionId,
+      modelId: rebindModel.modelId,
+      providerId: rebindModel.providerId,
+      rebind: true,
+    })
+    return true // 缓存 available 可能先于绑定落地，禁走 applyThoughtLevelIfReady（未绑定下发档位 -32603）
+  }
+  return cachedLevels != null // 无补绑定（次数用尽/回合中）时同样不走权威级别下发
+}
+
+/** 当前模型刚推断出来（消息快照 / 模型清单）：该会话若停在绑定丢失态，补做此前发不出的补绑定 */
+function rebindThoughtLevelIfUnbound(sessionId: string | null | undefined): void {
+  if (!sessionId || !unboundThoughtLevelSessions.has(sessionId)) return
+  const st = useStore.getState()
+  if (st.currentSessionId !== sessionId || !st.currentModel) return
+  tryThoughtRebind(sessionId)
+}
+
 // subscribed 后模型恢复错峰（十五轮）：sessionId → 兜底定时器。selectSession 不再
 // 即发 setModel（大会话冷启动时堵队列必超时），改挂本表等 subscribed 回执消费；回执
 // 丢失（订阅失败/事件被吞）由 12s 兜底触发——恢复不依赖单一事件，只延迟不缺席。
@@ -6588,7 +6641,10 @@ export function handleResponse(
       // 失效清除过的选择不再推断（等用户重选）
       if (!get().modelInvalidated && !get().currentModel) {
         const inferred = inferCurrentModel(get().messages, msg.models)
-        if (inferred) set({ currentModel: inferred })
+        if (inferred) {
+          set({ currentModel: inferred })
+          rebindThoughtLevelIfUnbound(get().currentSessionId)
+        }
       }
       // models 就绪后，若当前会话还没下发过 setModel → 真正下发（修复"选 deepseek 实际 GLM5"）。
       // 已挂 subscribed 错峰的会话不在此直发（挂起表消费时统一走，防回执前双发）
@@ -6771,6 +6827,14 @@ export function handleResponse(
         ackNext.delete(msg.sessionId)
         set({ modelAckSessions: ackNext })
       }
+      // 冷启动补绑定失败静默收场：无用户动作参与（currentModel 从未离开目标，回滚与
+      // 报错都无意义），会话记忆仍正确指向目标模型（正是要重绑的对象，走下方修复块会
+      // 被误删——rebind 未登记 prev，prevOwned=false → forgetSessionModel）。清在途
+      // 标记即可，尝试计数保留：下次空级别集 settings（轮末兜底重拉）自然重试直到封顶
+      if (msg.reason === 'thoughtRebind') {
+        set({ modelSwitchInFlightAt: null })
+        break
+      }
       // 会话级记忆修复——在下方显示守卫之前（code-review Spec#1）：延迟补发失败可
       // 晚到数分钟、用户多已切走，守卫 break 会连记忆修复一起跳过 → 失败目标留存
       // zcode.modelMemory，重启恢复照旧重放毒目标。仅当记忆仍指向失败目标才修复
@@ -6836,8 +6900,22 @@ export function handleResponse(
           thoughtLevel: msg.thoughtLevel,
         })
       }
+      const incomingTL = msg.thoughtLevel
+      const levelSetEmpty = !incomingTL?.enabled || (incomingTL.available?.length ?? 0) === 0
+      if (levelSetEmpty) unboundThoughtLevelSessions.add(msg.sessionId)
+      else unboundThoughtLevelSessions.delete(msg.sessionId)
       // 按当前模型缓存级别集（待命态/懒创建首问前的显示与校验用）
       writeThoughtLevelCache(get().currentModel?.modelId, msg.thoughtLevel)
+      // 冷启动补绑定（restore_unbound 竞态）：服务端恢复会话模型选择若撞上「Registry
+      // 已就绪、账号权益未解析」窗口，选择被置空（provider-not-found → 运行时无绑定），
+      // 此后 settings 级别集恒空且不会自愈——send 只绑执行面不回绑注册表，
+      // applyModelIfReady 的同值守卫又拦掉补发（显示模型==记忆模型即视为落定）。
+      // 空级别集 + 当前模型已知 → 补发一次同值 setModel 重新绑定（Java 对 rebind=true
+      // 放行同值短路），走既有 modelSet→500ms→loadSettings 权威重建链。每会话限次、
+      // 只在会话空闲发（回合中会被挂起成「本轮结束后生效」幽灵横幅）；显示先用按模型
+      // 缓存兜住。当前模型此刻未知（无会话级记忆、快照未到）则先记下，模型推断出来后
+      // 由 rebindThoughtLevelIfUnbound 补做
+      if (levelSetEmpty && tryThoughtRebind(msg.sessionId)) break
       // 竞态推迟过的级别：本响应是切换落定后的权威级别集（也顺带治愈切换前被旧响应
       // 污染的按模型缓存），重置 applied 门控重新走权威校验——合法才下发，非法静默
       // 跳过（如 qwen 上选的 enabled 切回 GLM；竞态修复前的污染缓存曾放行非法值致 -32603）
@@ -9333,6 +9411,9 @@ function applyMessagesSnapshot(
     if (keep.length > 0) patch.messages = [...(patch.messages as ZCodeMessage[]), ...keep]
   }
   set(patch)
+  // 绑定丢失态的迟到自愈：冷恢复时 settings 先于本快照到达，无会话级模型记忆的会话
+  // 此刻才由推断得到当前模型——补做 settings 到达时发不出的补绑定
+  if (patch.currentModel) rebindThoughtLevelIfUnbound(sid)
   if (activities !== st.subagentActivities) get().loadSubagents()
   // 权威消息 id 已就位：①flush 挂起的逐轮更改事件（流式轮收尾时乐观 id 匹配不上的那批）
   // ②已有条目键重锚定（流式壳 id→真身 id 漂移自愈，防「结束瞬间出现→被重拉顶掉」）

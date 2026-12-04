@@ -6887,6 +6887,10 @@ if (!window.__ZCODE_LOG_HOOK__) {
             ?: return errorResponse("缺少 modelId")
         val providerId = msg["providerId"]?.jsonPrimitive?.content
             ?: return errorResponse("缺少 providerId")
+        // 冷启动 restore_unbound 补绑定标记（前端 settings 空级别集时随同值 setModel 下发）：
+        // 同值短路必须放行——短路是纯代答不下发服务端，而注册表运行时选择只有真 setModel
+        // 才能恢复（send 只绑执行面），放行失败会让思考深度级别集永久为空
+        val rebind = msg["rebind"]?.jsonPrimitive?.booleanOrNull == true
         // 体验套餐(zcode-plan 网关)渠道需滑块人机验证，插件宿主无法提供 verify param，
         // 切过去回合必失败（2026-08-28 定性，docs/internal/bugs-regressions）。入口直接
         // 拒绝并带 reason=captchaGated（前端映射本地化文案），不进延迟切换/忙重试队列
@@ -6909,11 +6913,21 @@ if (!window.__ZCODE_LOG_HOOK__) {
         // 的反悔路径同语义
         sessionEffectiveModels[sessionId]?.let { cur ->
             if (cur.modelId == modelId && cur.providerId == providerId) {
-                pendingModelSwitches.remove(sessionId)?.let { stale ->
-                    log.info("same-value setModel cancels pending switch: $sessionId (was ${stale.providerId}/${stale.modelId})")
+                // rebind 且已挂着真切换：代答落定但不撤销挂起（rebind 不得顶掉用户点的目标，
+                // 与下方 !rebind 的「同值=回滚撤销」语义相反）
+                if (rebind && pendingModelSwitches.containsKey(sessionId)) {
+                    log.info("rebind setModel short-circuited, pending user switch kept: $sessionId")
+                    return modelSetResponse(sessionId, modelId, providerId)
                 }
-                log.info("Model switch short-circuited (same as effective): $sessionId → $providerId/$modelId")
-                return modelSetResponse(sessionId, modelId, providerId)
+                if (rebind) {
+                    log.info("rebind setModel bypasses same-value short-circuit: $sessionId → $providerId/$modelId")
+                } else {
+                    pendingModelSwitches.remove(sessionId)?.let { stale ->
+                        log.info("same-value setModel cancels pending switch: $sessionId (was ${stale.providerId}/${stale.modelId})")
+                    }
+                    log.info("Model switch short-circuited (same as effective): $sessionId → $providerId/$modelId")
+                    return modelSetResponse(sessionId, modelId, providerId)
+                }
             }
         }
         // 回合进行中：挂起切换，回合结束后异步补发（见 streamingTurns 注释）。
@@ -6963,6 +6977,18 @@ if (!window.__ZCODE_LOG_HOOK__) {
             log.warn("Model switch failed: ${e.message}")
             // 忙窗口超时（缺陷AB）：后台延迟重试，成功后补推 modelSet（前端据此落定切换/清在途标记）
             if (isTimeoutEx(e)) scheduleSetModelBusyRetry(sessionId, modelId, providerId)
+            // 补绑定失败不弹通用错误条（后台自愈动作，无用户操作）；前端按 reason 静默收场，
+            // 尝试计数保留，下次空级别集 settings 重拉自然重试
+            if (rebind) {
+                return buildJsonObject {
+                    put("op", "modelSetFailed")
+                    put("sessionId", sessionId)
+                    put("modelId", modelId)
+                    put("providerId", providerId)
+                    put("reason", "thoughtRebind")
+                    put("message", "Model switch failed: ${e.message}")
+                }
+            }
             return errorResponse("Model switch failed: ${e.message}")
         }
         recordEffectiveModel(sessionId, modelId, providerId)

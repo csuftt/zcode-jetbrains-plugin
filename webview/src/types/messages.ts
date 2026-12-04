@@ -664,7 +664,8 @@ export type JavaRequest =  | { op: 'askUserPendingState' }
   | { op: 'modelFetchModels'; baseURL: string; kind: 'anthropic' | 'openai-compatible'; apiKey: string }
   /** 重新执行内置渠道迁移（v2）：清一次性标记 + 立跑兜底迁移，回包 modelRemigrated */
   | { op: 'modelRemigrateBuiltins' }
-  | { op: 'setModel'; sessionId: string; modelId: string; providerId: string }
+  /** rebind=true：冷启动 restore_unbound 补绑定（同值也须真下发，Java 同值短路放行）*/
+  | { op: 'setModel'; sessionId: string; modelId: string; providerId: string; rebind?: boolean }
   /** 撤销回合中挂起的延迟切换（用户在等待期重新选回生效模型）*/
   | { op: 'cancelModelSwitch'; sessionId: string }
   | { op: 'getSettings'; sessionId: string }
@@ -1795,7 +1796,7 @@ export type JavaResponse =
   | { op: 'modelSetPending'; sessionId: string; modelId: string; providerId: string }
   /** 挂起的切换补发失败（回合结束后重试仍报错）：清除提示并告警；
    *  reason=captchaGated = 体验套餐(zcode-plan 网关)渠道被入口拦截，前端映射本地化文案 */
-  | { op: 'modelSetFailed'; sessionId: string; modelId: string; providerId: string; message: string; reason?: 'captchaGated' }
+  | { op: 'modelSetFailed'; sessionId: string; modelId: string; providerId: string; message: string; reason?: 'captchaGated' | 'thoughtRebind' }
   /** 挂起的延迟切换已撤销（cancelModelSwitch 回执）*/
   | { op: 'modelSwitchCancelled'; sessionId: string }
   /** Java 忙窗口重试成功通知（缺陷AB）：顶栏忙窗口提示据此清除 */
