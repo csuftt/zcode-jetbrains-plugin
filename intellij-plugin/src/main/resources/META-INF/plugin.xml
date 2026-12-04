@@ -148,12 +148,6 @@
                 icon="com.zcode.ideaplugin.ZCodeIcons.ZcGui">
             <add-to-group group-id="Diff.EditorPopupMenu" anchor="last"/>
         </action>
-        <!-- 右键复制选中代码的路径+行号引用到剪贴板（对齐 cc-gui CopySelectionReferenceAction） -->
-        <action id="ZCode.CopySelectionReference"
-                class="com.zcode.ideaplugin.action.CopySelectionReferenceAction"
-                icon="com.zcode.ideaplugin.ZCodeIcons.ZcGui">
-            <add-to-group group-id="EditorPopupMenu" anchor="after" relative-to-action="ZCode.SendFileToInput"/>
-        </action>
         <!-- worktree（0.4.6，spec #52）：ZCGUIWorktrees 节点右键动作组（数据由
              WorktreeTreeStructureProvider.getData 供应，动作只认自己的 key）。
              2026-11-16 反馈：整组置顶（anchor=first，平台「新建」组之前），按
@@ -197,5 +191,14 @@
             <add-to-group group-id="ChangesViewPopupMenu" anchor="after" relative-to-action="ZCode.SendToWorkspaceGroup"/>
             <add-to-group group-id="EditorPopupMenu" anchor="after" relative-to-action="ZCode.SendToWorkspaceGroup"/>
         </group>
+        <!-- 右键复制选中代码的路径+行号引用到剪贴板（对齐 cc-gui CopySelectionReferenceAction）。
+             2026-12-04 用户指定：排在「加入知识库」下面（编辑器右键三项顺序=发送→知识库→复制引用）。
+             声明须在 KnowledgeAddGroup 之后、锚它（relative-to-action 注册期一次性解析，
+             前向引用不可用，同上方 SendSelectionToInput/SendFileToInput 的约束） -->
+        <action id="ZCode.CopySelectionReference"
+                class="com.zcode.ideaplugin.action.CopySelectionReferenceAction"
+                icon="com.zcode.ideaplugin.ZCodeIcons.ZcGui">
+            <add-to-group group-id="EditorPopupMenu" anchor="after" relative-to-action="ZCode.KnowledgeAddGroup"/>
+        </action>
     </actions>
 </idea-plugin>

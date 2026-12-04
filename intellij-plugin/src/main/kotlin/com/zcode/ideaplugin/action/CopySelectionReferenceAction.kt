@@ -14,10 +14,10 @@ import com.zcode.ideaplugin.ZCodeIcons
 import java.awt.datatransfer.StringSelection
 
 /**
- * 右键菜单：复制AI引用 — 把选中代码的「文件路径 + 行号」引用写入系统剪贴板
+ * 右键菜单：复制AI引用（菜单文案「复制文件与行号引用到剪贴板」）— 把选中代码的「文件路径 + 行号」引用写入系统剪贴板
  * （对齐 cc-gui CopySelectionReferenceAction）
  *
- * - 注册位置：编辑器右键（EditorPopupMenu），紧跟「发送选中代码到 ZC GUI 输入框」之后
+ * - 注册位置：编辑器右键（EditorPopupMenu），排在「加入 ZC GUI 知识库」之后（2026-12-04 用户指定）
  * - 引用串与发送动作同源（buildLineReference）：单行 `@path#L10`、多行 `@path#L10-20`
  * - 可直接粘贴到 ZC GUI 输入框作为 @ 引用，也可粘贴到任意地方分享定位
  * - 无选区时菜单隐藏（没有可复制的行号范围）

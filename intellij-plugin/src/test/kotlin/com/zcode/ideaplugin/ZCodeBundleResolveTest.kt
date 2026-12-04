@@ -48,7 +48,7 @@ class ZCodeBundleResolveTest {
         println("resolved bundle class=${b.javaClass.name}, locale=${b.locale}")
         assertEquals("发送选中代码到 ZC GUI 输入框", b.getString("action.sendSelectionToInput.text"))
         assertEquals("发送到 ZC GUI 输入框", b.getString("action.sendFileToInput.text"))
-        assertEquals("复制AI引用", b.getString("action.copySelectionReference.text"))
+        assertEquals("复制文件与行号引用到剪贴板", b.getString("action.copySelectionReference.text"))
     }
 
     @Test
