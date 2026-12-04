@@ -12,7 +12,7 @@
  * 左侧 nav：「用量查询」「记忆」（预留扩展：常规/模型/MCP…）。
  */
 
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { useStore } from '@/store/useStore'
 import { BasicSettingsView } from './BasicSettingsView'
@@ -31,9 +31,16 @@ import { HookListView } from './HookListView'
 import { ProcessSettingsView } from './ProcessSettingsView'
 import { PetSettings } from '@/pet/PetSettings'
 import { isInJcef } from '@/ipc/bridge'
+import { getPersisted, isKvHydrated, setPersisted, KV_DISABLED_EVENT, KV_HYDRATED_EVENT } from '@/utils/persist'
 import '../styles/settings.less'
 
 type SettingsTab = 'basic' | 'models' | 'usage' | 'memory' | 'pet' | 'skills' | 'plugins' | 'agents' | 'mcp' | 'hooks' | 'automation' | 'processes' | 'kb' | 'other'
+
+/** 上一次选中的页签（persist kv，IDE 侧落盘）：设置页每次返回主界面都会重挂，靠它回到原来的位置 */
+const LAST_TAB_KEY = 'zcode.settings.lastTab'
+const SETTINGS_TABS: SettingsTab[] = ['basic', 'models', 'usage', 'memory', 'pet', 'skills', 'plugins', 'agents', 'mcp', 'hooks', 'automation', 'processes', 'kb', 'other']
+// 新版删掉的页签等认不出来的值一律回基础页
+const isSettingsTab = (v: unknown): v is SettingsTab => typeof v === 'string' && (SETTINGS_TABS as string[]).includes(v)
 
 const cx = (...c: (string | false | null | undefined)[]) => c.filter(Boolean).join(' ')
 
@@ -44,13 +51,35 @@ interface Props {
 export function SettingsView({ onBack }: Props) {
   const { t } = useTranslation()
   // dev 辅助：浏览器 mock 验收可带 #basic / #skills / #mcp 直达页签（#mcp/<服务器名> 只取首段）；
-  // JCEF 内 hash 恒空不影响生产
-  const hashTab = window.location.hash.replace('#', '').split('/')[0] as SettingsTab
-  const initialTab: SettingsTab =
-    !isInJcef() && ['basic', 'models', 'usage', 'memory', 'pet', 'skills', 'plugins', 'agents', 'mcp', 'hooks', 'automation', 'processes', 'kb', 'other'].includes(hashTab)
-      ? hashTab
-      : 'basic'
-  const [tab, setTab] = useState<SettingsTab>(initialTab)
+  // JCEF 内 hash 恒空不影响生产。没有 hash 时恢复上一次选中的页签
+  const hashTab = window.location.hash.replace('#', '').split('/')[0]
+  const [tab, setTab] = useState<SettingsTab>(() => {
+    if (!isInJcef() && isSettingsTab(hashTab)) return hashTab
+    const saved = getPersisted(LAST_TAB_KEY)
+    return isSettingsTab(saved) ? saved : 'basic'
+  })
+  // 用户点过或跳转意图改过页签后，迟到的水合值不再覆盖当前位置
+  const navigatedRef = useRef(false)
+
+  // 生产冷启动 localStorage 为空，IDE 侧的值随水合事件到达后重读
+  useEffect(() => {
+    const reread = () => {
+      if (navigatedRef.current) return
+      const saved = getPersisted(LAST_TAB_KEY)
+      if (isSettingsTab(saved)) setTab(saved)
+    }
+    if (isKvHydrated()) reread()
+    window.addEventListener(KV_HYDRATED_EVENT, reread)
+    window.addEventListener(KV_DISABLED_EVENT, reread)
+    return () => {
+      window.removeEventListener(KV_HYDRATED_EVENT, reread)
+      window.removeEventListener(KV_DISABLED_EVENT, reread)
+    }
+  }, [])
+
+  useEffect(() => {
+    if (getPersisted(LAST_TAB_KEY) !== tab) setPersisted(LAST_TAB_KEY, tab)
+  }, [tab])
 
   // 跳转意图消费：AgentSelect 下拉「管理」入口（env 由 BasicSettingsView 消费；挂载时消费一次即清，
   // 避免切走再回重复跳转）；kb（工具条「同步」没配远端时被带过来）只在这里切页签，
@@ -59,9 +88,11 @@ export function SettingsView({ onBack }: Props) {
   const setPendingSection = useStore((s) => s.setPendingSettingsSection)
   useEffect(() => {
     if (pendingSection === 'agents' || pendingSection === 'models' || pendingSection === 'hooks' || pendingSection === 'pet') {
+      navigatedRef.current = true
       setTab(pendingSection)
       setPendingSection(null)
     } else if (pendingSection === 'kb') {
+      navigatedRef.current = true
       setTab('kb')
     }
   }, [pendingSection, setPendingSection])
@@ -111,7 +142,10 @@ export function SettingsView({ onBack }: Props) {
               <button
                 key={it.key}
                 className={cx('settings-view__nav-item', compact && 'is-compact', tab === it.key && 'active')}
-                onClick={() => setTab(it.key)}
+                onClick={() => {
+                  navigatedRef.current = true
+                  setTab(it.key)
+                }}
               >
                 <span className="settings-view__nav-icon">
                   {it.kbIcon
