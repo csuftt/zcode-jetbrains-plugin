@@ -148,6 +148,8 @@ function cancelEditAckTimeout(): void {
     clearTimeout(editAckTimer)
     editAckTimer = null
   }
+  // 与确认段的收敛定时器按阶段互斥、不同时在途，编排收尾处一并清
+  cancelEditSettleTimeout()
 }
 
 function armEditAckTimeout(): void {
@@ -162,6 +164,58 @@ function armEditAckTimeout(): void {
       })
     }
   }, EDIT_ACK_TIMEOUT_MS)
+}
+
+// ===== 编辑重放确认后收敛兜底（issue #60，2026-12-05）=====
+// 回卷被确认（rewound=true）后，状态条只剩「文本匹配的 turn.started」或 turnEnded
+// 两条退役路径，再无任何时限：流看门狗要 streaming=true 才启动，而重发回合的事件
+// 一个都没到时前端恒为非流式（报告者截图：状态条挂着 + 发送键是普通箭头，十几分钟
+// 无反馈）。事件没到的原因不止一种——新回合在 ack 前已结束、被 ackPending 窗口
+// 吞掉后 ack 又撤了上面那只唯一的定时器；重发回合起步失败无终态帧；legacy 回退的
+// 大会话重拉丢失……此处不猜根因：确认后 EDIT_SETTLE_TIMEOUT_MS 编排仍在、且前端
+// 既不在流式也没有流式壳（=没见到新回合）即收敛——撤条 + 黄色提示 + 重拉快照。
+// 只读不判失败：回合其实已结束就把回复带回来，还在跑则后续输出照常接上，服务端
+// 真没动用户可重发
+const EDIT_SETTLE_TIMEOUT_MS = 90_000
+let editSettleTimer: ReturnType<typeof setTimeout> | null = null
+/** legacy 通道是否已补拉过一次快照（补拉仍没落地才放弃自动重发）*/
+let editSettleRepulled = false
+
+function cancelEditSettleTimeout(): void {
+  if (editSettleTimer) {
+    clearTimeout(editSettleTimer)
+    editSettleTimer = null
+  }
+}
+
+/** 回卷确认（rewound 置位）时起算；legacy 补拉后带 repulled=true 再等一轮 */
+function armEditSettleTimeout(repulled = false): void {
+  cancelEditSettleTimeout()
+  editSettleRepulled = repulled
+  editSettleTimer = setTimeout(() => {
+    editSettleTimer = null
+    settleEditReplayAfterTimeout()
+  }, EDIT_SETTLE_TIMEOUT_MS)
+}
+
+function settleEditReplayAfterTimeout(): void {
+  const st = useStore.getState()
+  const replay = st.editReplay
+  // 期间已正常退役；未确认段与两段式停止段各有归属，不归本兜底管
+  if (!replay || !replay.rewound || replay.stopping) return
+  // 新回合其实已在跑：v2 的重发回合不带 turn.started，streaming 可能仍为 false，
+  // 流式壳才是它在跑的凭据——保持既有链路，等 turnEnded 收尾
+  if (st.streaming || st.streamingMessageId) return
+  const sid = st.currentSessionId
+  if (!sid) return
+  diagWarn(`[editReplay] settle timeout via=${replay.via} repulled=${editSettleRepulled} target=${replay.targetMsgId}`)
+  if (replay.via !== 'legacy' || editSettleRepulled) {
+    useStore.setState({ editReplay: null, lastNotice: i18n.t('chat.edit.replaySettleTimeout') })
+  }
+  // legacy 的自动重发要等快照落地才触发（case 'messages' 消费 editReplay）：卡在
+  // 这里多半是 rewind 回合结束后的那次重拉没回来，先补拉一次，仍未落地才放弃
+  sendToJava({ op: 'messages', sessionId: sid, workspacePath: st.currentWorkspacePath })
+  if (replay.via === 'legacy' && !editSettleRepulled) armEditSettleTimeout(true)
 }
 
 /**
@@ -5894,6 +5948,8 @@ export function handleResponse(
             streamingMessageId: r.streamingMessageId,
             ...(r.matched ? { editReplay: { ...replay, rewound: true, ackPending: false } } : {}),
           })
+          // 确认即起算收敛兜底（ack 把上面唯一的 ack 定时器撤了，此后不再有时限）
+          if (r.matched) armEditSettleTimeout()
         }
       }
       break
@@ -8404,6 +8460,7 @@ function handleStreamBatchDirect(
         streamingMessageId = r.streamingMessageId
         if (r.matched && replay) {
           set({ editReplay: { ...replay, rewound: true } })
+          armEditSettleTimeout()
         }
       }
       continue
@@ -8705,6 +8762,7 @@ function handleStreamEvent(
         streamingMessageId: r.streamingMessageId,
         ...(r.matched && st.editReplay ? { editReplay: { ...st.editReplay, rewound: true } } : {}),
       })
+      if (r.matched && st.editReplay) armEditSettleTimeout()
     }
     return
   }

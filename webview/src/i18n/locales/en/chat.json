@@ -70,6 +70,7 @@
     "removeImage": "Remove image",
     "unsupportedMidTurn": "This CLI version doesn't support editing while a turn is in progress. Please wait for the turn to finish and try again.",
     "queuedNotApplied": "The turn was running a tool, so the edit didn't take effect. Please stop the turn and edit again.",
+    "replaySettleTimeout": "The edit was submitted, but regeneration still hadn't started after 90s. Waiting has stopped and the conversation was refreshed from the server; if there is still no reply, you can simply send it again.",
     "unsupportedWithAttachments": "Editing is temporarily unavailable for this session and the images can't be kept on resend. Remove the images and edit again, or start a new session.",
     "rejectMissingParams": "The edit request is missing required parameters. Please try again.",
     "rejectAttachmentResolveFailed": "Failed to resolve the image attachments (cache file missing or corrupted). Please retry, or remove the affected images and edit again.",

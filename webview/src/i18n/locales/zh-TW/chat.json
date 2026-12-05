@@ -68,6 +68,7 @@
     "removeImage": "移除圖片",
     "unsupportedMidTurn": "目前 CLI 版本不支援回合未結束時的編輯，請等回合結束後重試",
     "queuedNotApplied": "回合正在執行工具，編輯未能生效，請停止後重新編輯",
+    "replaySettleTimeout": "編輯已提交，但等了 90 秒仍沒看到重新生成開始，已停止等待並重新整理為伺服器最新內容；一直沒有回覆的話可以直接重新傳送",
     "unsupportedWithAttachments": "該會話的編輯通道暫時不可用，無法在保留圖片的前提下重新發送。可刪掉圖片後編輯，或新建會話重試",
     "rejectMissingParams": "編輯請求缺少必要參數，請重試",
     "rejectAttachmentResolveFailed": "圖片附件解析失敗（快取檔案缺失或資料損壞），請重試或刪除對應圖片後再編輯",
