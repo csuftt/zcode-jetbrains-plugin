@@ -42,6 +42,7 @@
   "testOk": "利用可",
   "testFail": "利用不可",
   "testOkHint": "接続成功",
+  "testTimeout": "テストがタイムアウトしました。もう一度お試しください",
   "dialog": {
     "deleteTitle": "モデルを削除",
     "deleteModelBody": "「{{provider}}」からモデル「{{name}}」を削除しますか？即時反映されます。",

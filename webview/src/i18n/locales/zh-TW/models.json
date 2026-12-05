@@ -42,6 +42,7 @@
   "testOk": "可用",
   "testFail": "不可用",
   "testOkHint": "連線成功",
+  "testTimeout": "檢測逾時，未收到結果，請重試",
   "dialog": {
     "deleteTitle": "刪除模型",
     "deleteModelBody": "確定從「{{provider}}」刪除模型「{{name}}」？刪除後立即生效。",

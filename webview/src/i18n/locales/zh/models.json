@@ -52,6 +52,7 @@
   "testOk": "可用",
   "testFail": "不可用",
   "testOkHint": "连接成功",
+  "testTimeout": "检测超时，未收到结果，请重试",
   "dialog": {
     "deleteTitle": "删除模型",
     "deleteModelBody": "确定从「{{provider}}」删除模型「{{name}}」？删除后立即生效。",

@@ -52,6 +52,7 @@
   "testOk": "OK",
   "testFail": "Failed",
   "testOkHint": "Connection successful",
+  "testTimeout": "Test timed out with no result, please retry",
   "dialog": {
     "deleteTitle": "Delete Model",
     "deleteModelBody": "Remove \"{{name}}\" from \"{{provider}}\"? Takes effect immediately.",

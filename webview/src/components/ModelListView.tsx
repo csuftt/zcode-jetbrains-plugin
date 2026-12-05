@@ -206,7 +206,7 @@ function ProviderCard({
   isFirst = false,
   isLast = false,
   onTestModel,
-  testingKey,
+  testingKeys,
   connResults,
   onShowConnError,
 }: {
@@ -227,8 +227,9 @@ function ProviderCard({
   isLast?: boolean
   /** 模型级连通性测试入口（缺省不渲染各模型行测试按钮）；真发一次该模型的最小请求 */
   onTestModel?: (provider: ModelManageProvider, model: ModelManageModel) => void
-  /** 测试进行中的「providerId|modelId」组合键（匹配行 loading，全局防并发）*/
-  testingKey?: string | null
+  /** 未完成的「providerId|modelId」组合键集（排队中 + 在途；匹配行转圈——服务端请求
+   *  串行，检测在前端本地排队依次发，见 store「模型连通性检测排队」）*/
+  testingKeys?: Record<string, true>
   /** 最近一次各模型测试结果（组合键 → 结果；重测覆盖）*/
   connResults?: Record<string, { ok: boolean; error?: string }>
   /** 失败徽章点击回调（打开错误详情弹窗）；缺省不可点 */
@@ -450,7 +451,7 @@ function ProviderCard({
                 onTestModel && provider.enabled ? () => onTestModel(provider, m) : undefined
               }
               testDisabledByModel={m.enabled === false}
-              testing={testingKey === `${provider.providerId}|${m.modelId}`}
+              testing={!!testingKeys?.[`${provider.providerId}|${m.modelId}`]}
               connResult={connResults?.[`${provider.providerId}|${m.modelId}`]}
               onShowConnError={
                 onShowConnError ? () => onShowConnError(provider.providerName, connResults?.[`${provider.providerId}|${m.modelId}`]?.error ?? '') : undefined
@@ -532,7 +533,7 @@ export function ModelListView() {
   const dismissRemigrateResult = useStore((s) => s.dismissRemigrateResult)
   // 连通性测试（newCli 体系专属：op 有代际守卫，OLD 代不渲染入口）
   const testConnectivity = useStore((s) => s.testConnectivity)
-  const connectivityTestingId = useStore((s) => s.connectivityTestingId)
+  const connectivityTestingKeys = useStore((s) => s.connectivityTestingKeys)
   const connectivityResults = useStore((s) => s.connectivityResults)
   const newCliTestWired = newCli && !!testConnectivity
 
@@ -804,7 +805,7 @@ export function ModelListView() {
                 builtin
                 onEditKey={openKeyEditor}
                 onTestModel={newCliTestWired ? (p, m) => testConnectivity(p.providerId, m.modelId) : undefined}
-                testingKey={connectivityTestingId}
+                testingKeys={connectivityTestingKeys}
                 connResults={connectivityResults}
                 onShowConnError={newCliTestWired ? (name, err) => setConnErrorDetail({ providerName: name, error: err }) : undefined}
               />
@@ -835,7 +836,7 @@ export function ModelListView() {
                 isFirst={idx === 0}
                 isLast={idx === arr.length - 1}
                 onTestModel={newCliTestWired ? (p, m) => testConnectivity(p.providerId, m.modelId) : undefined}
-                testingKey={connectivityTestingId}
+                testingKeys={connectivityTestingKeys}
                 connResults={connectivityResults}
                 onShowConnError={newCliTestWired ? (name, err) => setConnErrorDetail({ providerName: name, error: err }) : undefined}
               />

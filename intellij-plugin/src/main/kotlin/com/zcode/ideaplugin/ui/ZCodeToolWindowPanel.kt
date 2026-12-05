@@ -416,10 +416,21 @@ class ZCodeToolWindowPanel(
          *  100% 看不清」）。启动与重置（Ctrl+0/点胶囊）都落此档，前端百分比相对基准显示 */
         const val ZOOM_BASE_LEVEL = 1.0
 
-        /** 最近一条后端模型 API 错误（stderr APICallError 原始详情，epochMs to 文案；
+        /** 主进程最近一条后端模型 API 错误（stderr APICallError 原始详情，epochMs to 文案）。
          *  连通性测试失败时按时间窗捞取——服务端 JSON-RPC error 对 401/403 只回
-         *  "Provider authentication failed." 归类文案，原始报文只在 stderr 第一现场）*/
+         *  "Provider authentication failed." 归类文案，原始报文只在 stderr 第一现场。
+         *  检测已挪到润色专用进程（见 [lastLightTaskBackendApiError]），本槽只在专用进程启动
+         *  失败、检测回退主 client 时读。原始报错不带模型身份，只能按时间窗归属：主进程上
+         *  聊天回合的报错会串入，故回退路径下检测仍须串行（前端一次只发一个）*/
         internal var lastBackendApiError: Pair<Long, String>? = null
+
+        /** 润色专用进程最近一条后端模型 API 错误（epochMs to 文案）。连通性测试跑在专用进程上，
+         *  失败真因从这里按时间窗捞：进程隔离后主进程聊天回合的报错不会再被误归给检测，
+         *  只剩并发的润色/标题轻任务可能串入（见 tapLightTaskBackendErrors）*/
+        internal var lastLightTaskBackendApiError: Pair<Long, String>? = null
+
+        /** 连通性测试请求超时：服务端上限 60s + 余量（见 handleModelTestConnectivity）*/
+        private const val CONNECTIVITY_TEST_TIMEOUT_MS = 70_000L
 
         /** forceRepaint 尺寸抖动：视口高度减 1 与还原之间的间隔（给 CEF 按减 1 后的尺寸出一帧）*/
         private const val FORCE_REPAINT_RESTORE_DELAY_MS = 100
@@ -6144,6 +6155,11 @@ if (!window.__ZCODE_LOG_HOOK__) {
      * provider_config.json 即生效）再真发一次最小模型请求——插件自测连通可全部退役。
      * params：providerId + modelId；仅新版渠道体系支持（OLD 代 -32601，直接拦）。
      * 成功 {op, ok:true}；失败 {op, ok:false, error:服务端原始报错}。
+     *
+     * 跑在润色专用进程上（与 generateText 同属官方 workspace-generate-text 模块）：app-server
+     * 普通请求严格串行，检测最长占住队列 60s 且不可取消，放在主进程会把 session/list、发消息
+     * 全部拖住（2026-12-05 真机：额度用尽的检测卡主界面一分钟）。专用进程启动失败回退主
+     * client（退化为旧行为，前端「排队超时降黄条」兜底仍在）。
      */
     private fun handleModelTestConnectivity(msg: JsonObject): JsonObject {
         val providerId = msg["providerId"]?.jsonPrimitive?.contentOrNull
@@ -6153,14 +6169,29 @@ if (!window.__ZCODE_LOG_HOOK__) {
         if (cliGeneration != com.zcode.ideaplugin.protocol.ProtocolGeneration.NEW) {
             return errorResponse("连通性测试仅新版渠道体系支持")
         }
+        val service = project.zCodeService()
+        val dedicated = try {
+            service.getEnhanceClient()
+        } catch (e: Exception) {
+            log.info("modelTestConnectivity: enhance app-server unavailable (${e.message?.take(100)}), falling back to main client")
+            null
+        }
+        dedicated?.let { tapLightTaskBackendErrors(it) }
+        // 失败真因按进程取槽：专用进程读自己的槽，回退主 client 时读主进程的槽
+        val rawErrorSlot: () -> Pair<Long, String>? =
+            if (dedicated != null) ({ lastLightTaskBackendApiError }) else ({ lastBackendApiError })
         val startedAt = System.currentTimeMillis()
         return try {
-            project.zCodeService().getClient().testModelConnectivity(
+            // 超时对齐服务端上限：检测在服务端最长跑 60s（WORKSPACE_GENERATE_TEXT_TIMEOUT_MS）
+            // 且不可取消，普通请求又严格串行——30s 就放弃的话，前端排队的下一个检测会排在
+            // 服务端还没跑完的这个后面，被拖到误报超时（issue #61 真机：4 个检测全超时）
+            (dedicated ?: service.getClient()).testModelConnectivity(
                 workspacePath = project.basePath ?: "",
                 providerId = providerId,
                 modelId = modelId,
+                timeoutMs = CONNECTIVITY_TEST_TIMEOUT_MS,
             )
-            log.info("modelTestConnectivity ok: $providerId/$modelId")
+            log.info("modelTestConnectivity ok: $providerId/$modelId (via ${if (dedicated != null) "enhance" else "main"} app-server)")
             buildJsonObject {
                 put("op", "modelConnectivityResult")
                 put("ok", true)
@@ -6168,7 +6199,7 @@ if (!window.__ZCODE_LOG_HOOK__) {
                 put("modelId", modelId)
             }
         } catch (e: Exception) {
-            log.info("modelTestConnectivity failed: $providerId/$modelId (${e.message?.take(200)})")
+            log.info("modelTestConnectivity failed: $providerId/$modelId (via ${if (dedicated != null) "enhance" else "main"} app-server) (${e.message?.take(200)})")
             // 服务端错误映射表把 401/403 一律归类成 "Provider authentication failed."，
             // 原始报文（如"模型不支持当前套餐"这类业务限制）被丢掉，只在 stderr 的
             // APICallError dump 第一现场。测试发起后到达的 stderr 错误即本次探测真因；
@@ -6176,7 +6207,7 @@ if (!window.__ZCODE_LOG_HOOK__) {
             var rawError: String? = null
             var waited = 0
             while (rawError == null && waited < 500) {
-                val cached = lastBackendApiError
+                val cached = rawErrorSlot()
                 if (cached != null && cached.first >= startedAt) {
                     rawError = cached.second
                 } else {
@@ -6191,6 +6222,17 @@ if (!window.__ZCODE_LOG_HOOK__) {
                 put("modelId", modelId)
                 put("error", rawError ?: e.message ?: e.javaClass.simpleName)
             }
+        }
+    }
+
+    /** 给润色专用进程挂 stderr 原始报错采集（连通性测试的失败真因来自它的 stderr）。
+     *  只挂不去重的 raw 通道、不挂 backendErrorHandler：检测探测本身就会打 429/401，推给前端
+     *  会误弹「配额超限、建议停止本轮」红条——专用进程上没有会话回合。专用进程上没有别的
+     *  raw 消费者，每次检测前重挂幂等。*/
+    private fun tapLightTaskBackendErrors(client: com.zcode.ideaplugin.protocol.ZCodeProtocolClient) {
+        client.rawBackendErrorHandler = { err ->
+            lastLightTaskBackendApiError = System.currentTimeMillis() to
+                "HTTP ${err.statusCode ?: "?"}: ${err.message}"
         }
     }
 

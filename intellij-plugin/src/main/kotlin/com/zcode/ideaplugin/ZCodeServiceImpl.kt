@@ -837,9 +837,10 @@ class ZCodeServiceImpl(private val project: Project) : ZCodeService, com.intelli
     override fun isStarted(): Boolean = client?.isAlive() == true
 
     /**
-     * 润色/标题轻任务专用 client（懒启动）：只跑 workspace/generateText，与主
-     * app-server 进程隔离——app-server 串行处理请求，generateText 在途会拖住
-     * session/list/send（用户实测「润色中历史列表加载不出来」的根因）。
+     * 润色/标题轻任务专用 client（懒启动）：只跑 workspace/generateText 与模型连通性检测
+     * （provider/testModelConnectivity，最长占队列 60s 且不可取消），与主 app-server 进程
+     * 隔离——app-server 串行处理请求，这类慢请求在途会拖住 session/list/send（用户实测
+     * 「润色中历史列表加载不出来」「额度用尽的检测卡主界面一分钟」的根因）。
      * 无会话流量，不注册交互 handler，不参与归档扫描；随 shutdown 一并关闭。
      */
     @Volatile

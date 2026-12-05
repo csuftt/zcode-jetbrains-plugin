@@ -1196,6 +1196,102 @@ export function resetTurnEndGuardsForTest(): void {
   if (autoCompactRetryTimer) clearTimeout(autoCompactRetryTimer)
   autoCompactRetryTimer = null
 }
+/* ============ 模型连通性检测排队（issue #61） ============
+ * 服务端普通请求严格串行（官方 transport.ts：每个请求等上一个执行完才开始，只有停止/
+ * 取消等少数请求能旁路），连通性检测最长占住队列 60s（WORKSPACE_GENERATE_TEXT_TIMEOUT_MS）
+ * 且没有取消接口（providerTestModelConnectivity 不在可取消登记里）。所以检测不能并发发：
+ * 并发只是排队，排头的检测卡住时后面的全被拖到客户端超时误报（2026-12-05 真机：4 个
+ * 检测全部 30s 超时，聊天请求跟着超时一分钟）。改为本地排队：一次只发一个，点多个模型
+ * 时依次检测（各行都先转圈）；Kotlin 侧超时对齐服务端上限（70s），保证发下一个时
+ * 服务端已跑完上一个，失败原因也不会串（stderr 原始报错按时间窗归属，依赖串行）。
+ * 检测跑在润色专用进程上（Kotlin 侧回退主 client 时才占主进程队列）：专用进程同样串行，
+ * 上面的排队与超时仍然需要；「排队超时降黄条」那套只在回退主进程时才会真正触发。
+ * 回包丢失兜底：看门狗到点按失败销账并放行下一个（丢回包会让这一行永远转圈）。
+ * 耗时提示：服务端对额度用尽/限流这类接口报错会一路退避重试到 60s 上限才放弃，这种检测
+ * 要转满一分钟（2026-12-05 真机：健康的 1~5s，额度用尽的 62s）。在途超过阈值仍无结果时
+ * 黄色提示换成「耗时较长」说明原因与上限，免得以为卡死。 */
+/** 回包看门狗：Kotlin 请求超时 70s + 余量（含专用进程首次冷启动与账号 overlay 落地）*/
+const CONNECTIVITY_REPLY_WATCHDOG_MS = 90_000
+/** 在途超过这个时长仍无结果：黄色提示换成「耗时较长」（健康检测 1~5s）*/
+const CONNECTIVITY_SLOW_HINT_MS = 10_000
+let connectivityWatchdog: ReturnType<typeof setTimeout> | null = null
+let connectivitySlowHintTimer: ReturnType<typeof setTimeout> | null = null
+/** 当前在途检测是否已过耗时阈值：过了之后，其他请求的超时不再把提示降回通用条 */
+let connectivitySlow = false
+
+function cancelConnectivityWatchdog(): void {
+  if (connectivityWatchdog) {
+    clearTimeout(connectivityWatchdog)
+    connectivityWatchdog = null
+  }
+  if (connectivitySlowHintTimer) {
+    clearTimeout(connectivitySlowHintTimer)
+    connectivitySlowHintTimer = null
+  }
+}
+
+/** 队列排空时撤下检测提示（通用/耗时两条；被别的提示顶掉或用户已关掉则不动）*/
+function clearConnectivityBusyNotice(): void {
+  const notice = useStore.getState().lastNotice
+  if (notice === i18n.t('app.connectivityBusyHint') || notice === i18n.t('app.connectivitySlowHint')) {
+    useStore.setState({ lastNotice: null })
+  }
+}
+
+/** 在途检测结束（回包或看门狗）：耗时提示只对它成立——还有排队的换回通用提示，没有则随收工撤下 */
+function settleConnectivitySlowNotice(): void {
+  connectivitySlow = false
+  const st = useStore.getState()
+  if (st.lastNotice !== i18n.t('app.connectivitySlowHint')) return
+  useStore.setState({
+    lastNotice: st.connectivityQueue.length ? i18n.t('app.connectivityBusyHint') : null,
+  })
+}
+
+function armConnectivityWatchdog(key: string): void {
+  cancelConnectivityWatchdog()
+  connectivitySlowHintTimer = setTimeout(() => {
+    connectivitySlowHintTimer = null
+    if (useStore.getState().connectivityActiveKey !== key) return
+    connectivitySlow = true
+    useStore.setState({ lastNotice: i18n.t('app.connectivitySlowHint') })
+  }, CONNECTIVITY_SLOW_HINT_MS)
+  connectivityWatchdog = setTimeout(() => {
+    connectivityWatchdog = null
+    const st = useStore.getState()
+    if (st.connectivityActiveKey !== key) return
+    diagWarn(`[connectivity] reply watchdog fired: ${key}`)
+    const testing = { ...st.connectivityTestingKeys }
+    delete testing[key]
+    useStore.setState({
+      connectivityActiveKey: null,
+      connectivityTestingKeys: testing,
+      connectivityQueue: st.connectivityQueue.filter((q) => q.key !== key),
+      connectivityResults: {
+        ...st.connectivityResults,
+        [key]: { ok: false, error: i18n.t('models.testTimeout') },
+      },
+    })
+    settleConnectivitySlowNotice()
+    drainConnectivityQueue()
+  }, CONNECTIVITY_REPLY_WATCHDOG_MS)
+}
+
+/** 发出队首检测：同一时刻只允许一个在途；队列空则收工 */
+function drainConnectivityQueue(): void {
+  const st = useStore.getState()
+  if (st.connectivityActiveKey) return
+  const next = st.connectivityQueue[0]
+  if (!next) {
+    clearConnectivityBusyNotice()
+    return
+  }
+  connectivitySlow = false
+  useStore.setState({ connectivityActiveKey: next.key })
+  armConnectivityWatchdog(next.key)
+  sendToJava({ op: 'modelTestConnectivity', providerId: next.providerId, modelId: next.modelId })
+}
+
 /** locateSession 在途应答的解析器（单槽，见 locateSessionTab）*/
 let pendingTabLocate: ((found: boolean) => void) | null = null
 /** listOpenSessions 在途应答解析器（单槽瞬态查询，不入 store state）*/
@@ -1879,8 +1975,14 @@ interface StoreState {
   providerModelsFetching: boolean
   /** 供应商模型拉取结果（弹窗内选择列表；null=未拉取；失败为结构化原因，文案在弹窗内渲染）*/
   providerModelsFetchResult: { ok: boolean; models: string[]; meta?: Record<string, ProviderModelMeta>; errorKind?: string; errorStatus?: number; errorDetail?: string } | null
-  /** 连通性测试进行中的「providerId|modelId」组合键（按钮 loading + 防重复）*/
-  connectivityTestingId: string | null
+  /** 连通性测试未完成的「providerId|modelId」组合键集（排队中 + 在途；匹配行转圈 + 同模型
+   *  防连点）。此前是全局单槽且只放行一个：点别的模型静默无反应（issue #61）。服务端请求
+   *  串行、检测不可并发，所以改成本地排队依次检测（见「模型连通性检测排队」注释）*/
+  connectivityTestingKeys: Record<string, true>
+  /** 连通性测试本地队列（点击顺序；队首=下一个要发的）*/
+  connectivityQueue: { key: string; providerId: string; modelId: string }[]
+  /** 在途的连通性检测组合键（同一时刻至多一个；null=空闲）*/
+  connectivityActiveKey: string | null
   /** 连通性测试结果（「providerId|modelId」组合键 → 结果，模型行徽章；重测覆盖，未测无键）*/
   connectivityResults: Record<string, { ok: boolean; error?: string }>
   /** 会话待交互计数（审批/提问挂起；pendingInteractions 全量快照推送，红点角标）*/
@@ -2599,7 +2701,9 @@ export const useStore = create<StoreState>((set, get) => ({
   providerSaveError: null,
   providerModelsFetching: false,
   providerModelsFetchResult: null,
-  connectivityTestingId: null,
+  connectivityTestingKeys: {},
+  connectivityQueue: [],
+  connectivityActiveKey: null,
   connectivityResults: {},
   pendingInteractionCounts: {},
   pinnedSessionIds: [],
@@ -4342,9 +4446,16 @@ export const useStore = create<StoreState>((set, get) => ({
   },
 
   testConnectivity: (providerId, modelId) => {
-    if (get().connectivityTestingId) return
-    set({ connectivityTestingId: `${providerId}|${modelId}` })
-    sendToJava({ op: 'modelTestConnectivity', providerId, modelId })
+    // 服务端请求串行，检测本地排队依次发（见「模型连通性检测排队」注释）；
+    // 同一模型已在队列或在途时连点不重复排
+    const key = `${providerId}|${modelId}`
+    const st = get()
+    if (st.connectivityTestingKeys[key]) return
+    set({
+      connectivityTestingKeys: { ...st.connectivityTestingKeys, [key]: true },
+      connectivityQueue: [...st.connectivityQueue, { key, providerId, modelId }],
+    })
+    drainConnectivityQueue()
   },
 
   /**
@@ -6334,6 +6445,11 @@ export function handleResponse(
       // 走到这里说明自愈失败——提示可操作文案；且跳过 flushQueue（服务端 prompt 状态
       // 未清前队列下一条大概率再撞，会连环报错，2026-08-20 实测）
       const promptRunning = /-32010|prompt is already running/i.test(msg.message)
+      // 模型连通性检测在途（issue #61）：检测占住服务端串行队列期间（最长 60s），其他
+      // 请求的「请求超时」是排队所致、检测结束后自愈——不是故障。不弹红条改走黄色信息条，
+      // 也不做下面会误伤活回合的收尾（清 streaming/后台任务、续发队列）
+      const testStall =
+        !sendSourced && !!get().connectivityActiveKey && /请求超时/.test(msg.message)
       // 会话级请求超时（缺陷AB 忙窗口）：resume 恢复带中断回合的会话时，app-server 对
       // 该会话的既有请求全部排队约 1~2 分钟后自愈；Java 侧已对 subscribe/setModel/settings
       // 延迟自动重试。追加指引防用户"一看报错就重启"（重启重新 resume 重新进窗口，
@@ -6346,7 +6462,7 @@ export function handleResponse(
       set({
         // 人话指引放句首、协议原文挪进括号（缺陷BA）：错误条空间有限，指引垫在
         // 句尾会被截断——用户先看到"怎么办"，原文只作存证
-        lastError: coldBoot
+        lastError: testStall || coldBoot
           ? get().lastError
           : modelSwitchInactive
           ? `${i18n.t('app.modelSwitchInactiveHint')}（${msg.message}）`
@@ -6359,6 +6475,13 @@ export function handleResponse(
                 : resumeBusy
                   ? `${i18n.t('app.resumeBusyHint')}（${msg.message}）`
                   : msg.message,
+        // 检测占住服务端期间的排队超时：黄色提示说明原因（检测结束后队列排空时撤下）；
+        // 在途已过耗时阈值的保持「耗时较长」那条，不被后续超时降回通用条
+        lastNotice: testStall
+          ? connectivitySlow
+            ? i18n.t('app.connectivitySlowHint')
+            : i18n.t('app.connectivityBusyHint')
+          : get().lastNotice,
         // 信息条不带协议原文（2026-12-01 真机后用户定稿）：它不是错误，括号里的"读取…失败 /
         // -32004 / 请求超时"与"会自动恢复"自相矛盾，还多占一行；原文留在前面的控制台日志
         // 与 Java 侧 idea.log 里
@@ -6368,10 +6491,11 @@ export function handleResponse(
         envSaving: false,
         proxySaving: false,
         loadingMessages: false,
-        streaming: false,
-        waitingSince: null,
-        compacting: false,
-        backgroundTasks: {},
+        // 排队超时不动活回合的 UI 态（事件流不受请求队列阻塞，回合可能正在流式）
+        streaming: testStall ? get().streaming : false,
+        waitingSince: testStall ? get().waitingSince : null,
+        compacting: testStall ? get().compacting : false,
+        backgroundTasks: testStall ? get().backgroundTasks : {},
         memoryLoading: false,
         memoryCreatingPath: null,
         memoryToggling: false,
@@ -6400,12 +6524,13 @@ export function handleResponse(
             }
           : {}),
       })
-      console.error('[store] Java 错误:', msg.message)
+      if (testStall) console.warn('[store] 模型检测进行中，请求超时按排队处理:', msg.message)
+      else console.error('[store] Java 错误:', msg.message)
       // 错误清 streaming 后继续发队列下一条（排队意图明确；持续失败时用户可删队列项）；
       // -32010 例外：悬挂回合未清，队列再发必再撞；send 来源同样例外（缺陷FF）——
       // app-server 僵死/断管时续灌只会把下一条也丢进死管道（10-19 实测 88 连发），
-      // 失败条目已退回队列，由用户处置后重发
-      if (!promptRunning && !sendSourced) get().flushQueue()
+      // 失败条目已退回队列，由用户处置后重发；检测占住服务端期间同理不续发
+      if (!promptRunning && !sendSourced && !testStall) get().flushQueue()
       break
     }
 
@@ -6437,6 +6562,12 @@ export function handleResponse(
       // app-server stderr 兜底通道：模型 API 错误（429 配额超限等）在 turn 终止帧之外
       // 到达（服务端按可重试分类持续退避，事件流上无迹象）——只提示，
       // 不复位 streaming（turn 可能仍在服务端重试，由终止帧收尾）
+      // 连通性检测在途时这条错误多半来自检测探测本身（失败原因走检测结果弹窗展示），
+      // 不当成本会话的故障弹红条
+      if (get().connectivityActiveKey) {
+        diagWarn(`[connectivity] backend error during test (not surfaced): ${msg.statusCode ?? ''} ${msg.code ?? ''}`)
+        break
+      }
       set({ lastError: formatBackendError(msg.statusCode, msg.code, msg.message) })
       // 会话额度横幅：分类命中且当前模型属 bigmodel 系时同步点亮（展示视图由
       // useQuotaBanner 与额度数据派生；同源去重键防重复打扰）
@@ -7334,12 +7465,23 @@ export function handleResponse(
 
     case 'modelConnectivityResult': {
       // 连通性测试回包：结果按「providerId|modelId」组合键存徽章（重测覆盖；切页不丢，
-      // 重拉 modelManage 保留；渠道禁用后模型行不渲染，结果自然不可见）
-      const results = { ...get().connectivityResults }
-      if (get().connectivityTestingId === `${msg.providerId}|${msg.modelId}`) {
-        results[`${msg.providerId}|${msg.modelId}`] = { ok: msg.ok, error: msg.error }
-        set({ connectivityResults: results, connectivityTestingId: null })
+      // 重拉 modelManage 保留；渠道禁用后模型行不渲染，结果自然不可见）。
+      // 在途/排队标记按组合键销账后放行队首的下一个（见「模型连通性检测排队」注释）
+      const key = `${msg.providerId}|${msg.modelId}`
+      const st = get()
+      const testing = { ...st.connectivityTestingKeys }
+      delete testing[key]
+      set({
+        connectivityResults: { ...st.connectivityResults, [key]: { ok: msg.ok, error: msg.error } },
+        connectivityTestingKeys: testing,
+        connectivityQueue: st.connectivityQueue.filter((q) => q.key !== key),
+        connectivityActiveKey: st.connectivityActiveKey === key ? null : st.connectivityActiveKey,
+      })
+      if (st.connectivityActiveKey === key) {
+        cancelConnectivityWatchdog()
+        settleConnectivitySlowNotice()
       }
+      drainConnectivityQueue()
       break
     }
 

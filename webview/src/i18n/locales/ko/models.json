@@ -42,6 +42,7 @@
   "testOk": "사용 가능",
   "testFail": "사용 불가",
   "testOkHint": "연결 성공",
+  "testTimeout": "테스트가 시간 초과되었습니다. 다시 시도하세요",
   "dialog": {
     "deleteTitle": "모델 삭제",
     "deleteModelBody": "\"{{provider}}\"에서 모델 \"{{name}}\"을(를) 삭제할까요? 즉시 적용됩니다.",
