@@ -39,6 +39,8 @@ import { isAgentNotification, isCompactSummaryMessage, findTimelinePart } from '
 import { clockTime, formatDuration, compactTokens } from '@/utils/time'
 import { readTurnCollapseConfig } from '@/utils/turnCollapseConfig'
 import { readTurnTokensConfig } from '@/utils/turnTokensConfig'
+import { countRunningSubagents, isAgentToolName } from '@/utils/subagentStatus'
+import { countRunningBashTasks, extractBackgroundTaskIdFromContent } from '@/utils/backgroundTask'
 import { KV_HYDRATED_EVENT } from '@/utils/persist'
 import { useTick } from '@/hooks/useTick'
 import { copyText, copyTextWithImages, useCopyFeedback } from '@/utils/clipboard'
@@ -919,6 +921,30 @@ function AssistantBubble({
       : null
   // 产物预览卡数据源：整组 assistant 文本（合并轮组含续段），与「复制 Markdown」同源拼接
   const turnText = useMemo(() => collectAssistantMarkdown(allParts), [allParts])
+  // 折叠栏子代理徽标（issue #59）：主回合已结束、执行过程自动折叠时，子代理卡片
+  // 整个被折进去——模型派完后台子代理就收尾，外层看着像任务停了。本轮派出的
+  // 子代理里仍在运行的数量挂到折叠栏上（状态判定与子代理卡片同源，含防降级）
+  const agentCallIds = useMemo(
+    () => allParts.flatMap((p) => (p.type === 'tool' && isAgentToolName(p.tool) ? [p.callID] : [])),
+    [allParts],
+  )
+  const runningSubagents = useStore((s) => countRunningSubagents(s, agentCallIds))
+  // 折叠栏后台命令徽标：同理——后台 Bash 卡片也被折进去。本轮发起的后台命令（Bash 工具行
+  // 输出里的官方后台化确认带 workId）里仍在运行的个数，状态与状态面板「任务」tab 同源
+  const bashWorkIds = useMemo(
+    () =>
+      [
+        ...new Set(
+          allParts.flatMap((p) => {
+            if (p.type !== 'tool' || p.tool !== 'Bash') return []
+            const out = p.state?.output
+            return [typeof out === 'string' ? extractBackgroundTaskIdFromContent(out) : null]
+          }),
+        ),
+      ].filter((id): id is string => !!id),
+    [allParts],
+  )
+  const runningBashTasks = useStore((s) => countRunningBashTasks(s, bashWorkIds))
 
   return (
     <div className="msg msg--assistant">
@@ -928,6 +954,8 @@ function AssistantBubble({
             parts={processParts}
             collapsed={collapsed}
             durationMs={processMs}
+            runningSubagents={runningSubagents}
+            runningBashTasks={runningBashTasks}
             onToggle={() => setManualExpand(!expanded)}
           />
         )}
@@ -1236,16 +1264,24 @@ function SegmentUnits({ parts, streaming, messageId }: { parts: MessagePart[]; s
  * 完成轮折叠栏（对齐官方客户端位置：用户消息之后、最终结论之前）：
  * 「▸ 执行过程 · 思考 N 次 · N 个工具 · X 分 Y 秒」概览条，点击展开/收起执行过程。
  * 展开后条仍在过程顶部，随时可收起——不需要滚到消息底部找按钮。
+ * 本轮子代理仍在后台运行时条尾挂「N 个子代理运行中」转圈徽标（折叠态子代理卡片
+ * 不可见，靠它看出还有活在跑；展开态保留，作整轮状态概览）。
  */
 function TurnProcessBar({
   parts,
   collapsed,
   durationMs,
+  runningSubagents = 0,
+  runningBashTasks = 0,
   onToggle,
 }: {
   parts: MessagePart[]
   collapsed: boolean
   durationMs: number | null
+  /** 本轮仍在运行的子代理数量（0=不显示这一段）*/
+  runningSubagents?: number
+  /** 本轮仍在运行的后台命令数量（0=不显示这一段）*/
+  runningBashTasks?: number
   onToggle: () => void
 }) {
   const { t } = useTranslation()
@@ -1255,11 +1291,21 @@ function TurnProcessBar({
   if (thoughts > 0) items.push(t('chat.message.processThoughts', { count: thoughts }))
   if (tools > 0) items.push(t('chat.message.processTools', { count: tools }))
   if (durationMs != null) items.push(formatDuration(durationMs))
+  // 条尾「后台还有活」：子代理与后台命令各按自己的个数显示，同时有用「·」连起来
+  const live: string[] = []
+  if (runningSubagents > 0) live.push(t('chat.message.processSubagentsRunning', { count: runningSubagents }))
+  if (runningBashTasks > 0) live.push(t('chat.message.processBashTasksRunning', { count: runningBashTasks }))
   return (
     <button type="button" className="msg__process-bar" onClick={onToggle}>
       <span className={`codicon codicon-chevron-${collapsed ? 'right' : 'down'}`} aria-hidden="true" />
       <span className="msg__process-bar-label">{t('chat.message.processLabel')}</span>
       {items.length > 0 && <span className="msg__process-bar-meta">{items.join(' · ')}</span>}
+      {live.length > 0 && (
+        <span className="msg__process-bar-subagents">
+          <span className="codicon codicon-loading" aria-hidden="true" />
+          {live.join(' · ')}
+        </span>
+      )}
     </button>
   )
 }

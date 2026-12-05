@@ -44,6 +44,8 @@
     "processLabel": "执行过程",
     "processThoughts": "思考 {{count}} 次",
     "processTools": "{{count}} 个工具",
+    "processSubagentsRunning": "{{count}} 个子代理运行中",
+    "processBashTasksRunning": "{{count}} 个后台命令运行中",
     "viewFull": "查看全文（{{lines}} 行 · {{count}} 字符）",
     "fullTextTitle": "用户消息全文（{{lines}} 行 · {{count}} 字符）",
     "closeFull": "关闭",

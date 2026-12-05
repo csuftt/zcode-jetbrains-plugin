@@ -532,6 +532,8 @@
      左缘探出正文 14px（右缘仍与正文对齐）：折叠栏作父级行，结论/过程相对缩进成子级 */
   &__process-bar {
     display: flex;
+    // 窄工具窗口放不下时条尾徽标整体换到第二行（margin-left:auto 仍右对齐），不挤概览
+    flex-wrap: wrap;
     align-items: center;
     gap: 6px;
     width: calc(100% + 14px);
@@ -566,6 +568,30 @@
       font-weight: 400;
       color: var(--text-tertiary);
       font-variant-numeric: tabular-nums;
+      // 单行省略：极窄时概览不折成竖排，优先保全条尾「后台还有活」徽标
+      min-width: 0;
+      overflow: hidden;
+      white-space: nowrap;
+      text-overflow: ellipsis;
+    }
+
+    /* 子代理/后台命令后台运行徽标（issue #59）：主回合结束后子代理卡片与后台 Bash 卡片
+       随执行过程折叠而不可见，条尾转圈提示「还有活在跑」。强调色区别于概览的弱化灰 */
+    &-subagents {
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+      flex-shrink: 0;
+      margin-left: auto;
+      padding-left: 8px;
+      font-weight: 500;
+      color: var(--accent-primary);
+      font-variant-numeric: tabular-nums;
+
+      .codicon {
+        font-size: 12px;
+        animation: msg-subagent-spin 1s linear infinite;
+      }
     }
   }
 
@@ -606,6 +632,11 @@
 @keyframes msg-fade-in {
   from { opacity: 0; transform: translateY(4px); }
   to { opacity: 1; transform: translateY(0); }
+}
+
+@keyframes msg-subagent-spin {
+  from { transform: rotate(0deg); }
+  to { transform: rotate(360deg); }
 }
 
 /* 用户消息全文弹窗：骨架复用压缩摘要弹窗的 subagent-detail 系类名（2026-09-12

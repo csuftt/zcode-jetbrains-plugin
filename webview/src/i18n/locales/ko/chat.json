@@ -44,6 +44,8 @@
     "processLabel": "실행 과정",
     "processThoughts": "생각 ×{{count}}",
     "processTools": "도구 ×{{count}}",
+    "processSubagentsRunning": "서브에이전트 {{count}}개 실행 중",
+    "processBashTasksRunning": "백그라운드 명령 {{count}}개 실행 중",
     "viewFull": "전체 보기({{lines}}줄 · {{count}}자)",
     "fullTextTitle": "사용자 메시지 전체({{lines}}줄 · {{count}}자)",
     "closeFull": "닫기",

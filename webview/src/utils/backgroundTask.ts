@@ -125,3 +125,31 @@ export function mergeBackgroundWorks(
   const seen = new Set(effective.map((w) => w.workId))
   return [...effective, ...fromTranscript.filter((w) => !seen.has(w.workId))]
 }
+
+/** 后台命令状态判定所需的表（store 字段子集，便于纯函数测试）*/
+export interface BackgroundTaskStatusSources {
+  currentSessionId: string | null
+  backgroundWorksBySession: Record<string, import('@/types/messages').BackgroundWorkSummary[]>
+  backgroundWorksFromTranscript: import('@/types/messages').BackgroundWorkSummary[]
+  deliveredWorkStatuses: ReadonlyMap<string, 'ended' | 'failed'>
+}
+
+/**
+ * 一组后台命令（按 workId）里仍在运行的个数；workIds 为空恒为 0。
+ * 状态源与状态面板「任务」tab 同口径：投影 ∪ 转录重建按 workId 归并（投影优先）、
+ * 投影的 resultPending 按已投递的完成通知升级。只数 running——命令真在跑；
+ * resultPending 是跑完待投递，不算运行中。
+ */
+export function countRunningBashTasks(
+  s: BackgroundTaskStatusSources,
+  workIds: readonly string[],
+): number {
+  if (workIds.length === 0) return 0
+  const projection = s.currentSessionId ? s.backgroundWorksBySession[s.currentSessionId] ?? [] : []
+  const merged = mergeBackgroundWorks(projection, s.backgroundWorksFromTranscript, s.deliveredWorkStatuses)
+  let n = 0
+  for (const id of workIds) {
+    if (merged.find((w) => w.workId === id)?.status === 'running') n++
+  }
+  return n
+}

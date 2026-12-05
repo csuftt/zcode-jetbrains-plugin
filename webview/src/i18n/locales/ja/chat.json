@@ -44,6 +44,8 @@
     "processLabel": "実行プロセス",
     "processThoughts": "思考 ×{{count}}",
     "processTools": "ツール ×{{count}}",
+    "processSubagentsRunning": "サブエージェント実行中 ×{{count}}",
+    "processBashTasksRunning": "バックグラウンドコマンド実行中 ×{{count}}",
     "viewFull": "全文を見る（{{lines}} 行・{{count}} 文字）",
     "fullTextTitle": "ユーザーメッセージ全文（{{lines}} 行・{{count}} 文字）",
     "closeFull": "閉じる",
