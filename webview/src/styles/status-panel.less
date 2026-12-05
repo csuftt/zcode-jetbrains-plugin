@@ -4,11 +4,24 @@
  * 布局：消息列表与输入框之间的固定 tab 行（圆角 6px 边框卡片），
  * 点击 tab 弹出详情列表（absolute 定位浮层）。
  */
+@import './mixins.less';
 
 .status-panel {
   position: relative;
-  margin: 0 20px 8px 20px;
+  // 像素宠物停在本卡上沿：卡上方让出的站位写在 --pet-dock-clearance（StatusPanel 按宠物大小写），
+  // 没停宠物时是 0、紧贴消息列表
+  margin: var(--pet-dock-clearance, 0px) 20px 8px 20px;
   flex-shrink: 0;
+  transition: margin-top 0.2s ease;
+
+  // 宠物停在本卡上沿时，站位顶上补一条通栏分隔线：只在上一条回复的底部分隔线滚到看不见时出现
+  // （StatusPanel 量到后加修饰类）。横向撑满聊天列，和输入区顶上那条线同款
+  &--divider::before {
+    .pet-band-line();
+    left: -20px;
+    right: -20px;
+    top: calc(0px - var(--pet-dock-clearance, 0px));
+  }
 }
 
 /* ===== Tab 头（常驻一行）===== */

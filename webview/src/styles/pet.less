@@ -22,6 +22,12 @@
   z-index: 60 !important;
 }
 
+/* 会话视图不可见时（切到设置 / 历史页）收起自由停放舞台：它不在会话列里，不会跟着一起隐藏
+   （PetStage 量到输入卡不可见时给 body 挂 pet-concealed，回到会话页摘掉） */
+.pet-concealed .zu-mascot-free {
+  display: none;
+}
+
 .pet-actor {
   position: absolute;
   top: 0;

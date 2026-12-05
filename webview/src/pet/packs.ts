@@ -4,8 +4,9 @@
  * 本地包存 IndexedDB（图集是二进制，localStorage 放不下；JCEF 站点数据随 IDE 保留），
  * 配置只存 key。内置包走 Vite 资源 URL（单文件降级模式下由构建内联为 data URL）。
  */
-import zbotUrl from '@/assets/pets/zbot-v2.webp'
-import gooeyUrl from '@/assets/pets/gooey-v2.webp'
+import paneUrl from '@/assets/pets/pane-v2.webp'
+import pelicanUrl from '@/assets/pets/pelican-v2.webp'
+import zippyUrl from '@/assets/pets/zippy-v2.webp'
 import { PET_CELL_H, PET_CELL_W, imageMatchesSheetSize, parsePetManifest, sheetExtensionMatches, sniffPetImage } from './atlas'
 import { PET_PACKS_EVENT } from './petConfig'
 import type { PetAtlasVersion, PetPack, PetPackMeta } from './types'
@@ -13,28 +14,60 @@ import { PetZipError, readPetZip, toArrayBuffer } from './zip'
 
 const BUILTIN_PACKS: PetPack[] = [
   {
-    key: 'builtin-zbot',
-    id: 'zbot',
-    displayName: 'ZBot',
-    description: 'A pixel robot with a Z on its chest screen and a status lamp on the antenna.',
+    key: 'builtin-pane',
+    id: 'pane',
+    displayName: 'Pane',
+    description: 'A white cat walking on all fours in a ZC sweater, with emerald slit eyes and one tilted ear.',
     source: 'builtin',
     version: 2,
-    atlasName: 'zbot-v2.webp',
+    atlasName: 'pane-v2.webp',
     addedAt: 0,
-    url: zbotUrl,
+    url: paneUrl,
     pixelSize: 4,
+    blinkCol: 3,
+    symbolHead: { cx: 72.5, earY: 103 },
+    poseFrames: { dangle: [[0, 6], [0, 7]], wake: [[3, 6], [3, 7]], squash: [3, 4] },
+    // 头朝左：纸笔落在头底下的地面上（身前、前爪的左边，挨着身子会糊在毛衣上）；
+    // 四脚没有手握笔，笔尖落在纸上
+    workSpot: { x: 66, y: 184, dir: -1, quillLift: 2 },
   },
   {
-    key: 'builtin-gooey',
-    id: 'gooey',
-    displayName: 'Gooey',
-    description: 'A pixel app window that walked out of the ZC-GUI icon.',
+    key: 'builtin-zippy',
+    id: 'zippy',
+    displayName: 'Zippy',
+    description: 'The rubber duck from rubber-duck debugging, in an indigo ZC bandana, waddling beside your code.',
     source: 'builtin',
     version: 2,
-    atlasName: 'gooey-v2.webp',
+    atlasName: 'zippy-v2.webp',
     addedAt: 0,
-    url: gooeyUrl,
+    url: zippyUrl,
+    // 画稿是 2 源像素一粒（96x104 画格铺满一格），对齐粒度照旧声明 4
     pixelSize: 4,
+    blinkCol: 3,
+    // 头部中心列 / 呆毛顶（idle 首帧最上方不透明行）
+    symbolHead: { cx: 94, earY: 98 },
+    poseFrames: { dangle: [[0, 6], [0, 7]], wake: [[3, 6], [3, 7]], squash: [3, 4] },
+    // 朝左：纸落在身前的地上（喙尖底下、脚前面），鹅毛笔的上半截正对着喙尖——叼着笔写
+    workSpot: { x: 63, y: 184, dir: -1 },
+  },
+  {
+    key: 'builtin-pelican',
+    id: 'pelican',
+    displayName: 'Pelly',
+    description: 'A pelican on a bicycle, red bandana and a ZC jersey, pedalling wherever it goes.',
+    source: 'builtin',
+    version: 2,
+    atlasName: 'pelican-v2.webp',
+    addedAt: 0,
+    url: pelicanUrl,
+    // 画稿是 2 源像素一粒（96x104 画格铺满一格），对齐粒度照旧声明 4
+    pixelSize: 4,
+    blinkCol: 3,
+    // 头部中心列 / 头巾顶（idle 首帧最上方不透明行）
+    symbolHead: { cx: 91, earY: 102 },
+    poseFrames: { dangle: [[0, 6], [0, 7]], wake: [[3, 6], [3, 7]], squash: [3, 4] },
+    // 朝左：纸笔落在前轮左边的地面上（喙尖底下），笔尖落在纸上
+    workSpot: { x: 40, y: 184, dir: -1, quillLift: 2 },
   },
 ]
 
@@ -352,4 +385,14 @@ export function loadPackThumb(pack: PetPack): Promise<ImageBitmap> {
 /** 给设置页缩略图用：内核解锁内置包列表（不读 IDB） */
 export function builtinPetPacks(): PetPack[] {
   return BUILTIN_PACKS.slice()
+}
+
+/**
+ * 配置里启用、素材库里确实还在的包——舞台只上这些。
+ * 配置里可能留着已下架的内置包、素材被清掉的本地包：不上台，也不占「同台」名额；
+ * 舞台和设置页的上场数都用这一个口径。
+ */
+export function enabledPacksOnStage(enabledPacks: string[], packs: PetPack[]): string[] {
+  const known = new Set(packs.map((p) => p.key))
+  return enabledPacks.filter((k) => known.has(k))
 }

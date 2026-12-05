@@ -131,3 +131,20 @@
     }
 }
 
+/**
+ * 像素宠物站位顶上的分隔线 - 展开时在状态卡上方（.status-panel--divider::before），
+ * 折叠时是输入区顶线（.input-area--pet-stand::before），两处必须一个样。
+ *
+ * 发丝线：1px 压成半根，高倍屏上正好一个设备像素（1 倍屏上留一根淡线）；颜色再压淡。
+ * 宿主自己给 left / right / top
+ */
+.pet-band-line() {
+    content: '';
+    position: absolute;
+    height: 1px;
+    transform: scaleY(0.5);
+    transform-origin: top;
+    background: var(--bg-tertiary);
+    opacity: 0.6;
+}
+

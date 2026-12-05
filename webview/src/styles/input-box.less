@@ -9,6 +9,7 @@
  *          ├─ .button-area > .button-area-right（divider + 发送/停止 28×28）
  *          └─ .input-box__mention（@ 补全下拉）
  */
+@import './mixins.less';
 
 /* ===== 外壳（cc-gui input.less .input-area）===== */
 .input-area {
@@ -18,16 +19,36 @@
   flex-shrink: 0;
 }
 
+// 像素宠物站在输入卡上沿（状态卡折叠）：输入区顶线就是宠物站位顶上的分隔线，改成和状态卡
+// 上方那条同款的发丝线（画在 ::before 上，边框留 1px 透明占位，高度不变）；平时还是原样的顶线
+.input-area--pet-stand {
+  position: relative;
+  border-top-color: transparent;
+
+  &::before {
+    .pet-band-line();
+    left: 0;
+    right: 0;
+    top: -1px;
+  }
+}
+
+// 最后一条回复的底部分隔线还露在上方：这条线让给它（两条线挨着重复）。只隐藏不收起，
+// 留白高度不变；回复的底线滚到看不见才显示回来
+.input-area--pet-dock::before {
+  opacity: 0;
+}
+
 /* ===== 拖拽调高手柄（顶部细条，向上拖增大输入框高度）===== */
 .input-box__resize-handle {
   height: 6px;
-  // 像素宠物停靠在输入卡上沿时在这里给宠物让出站位（InputBox 按宠物大小写 --pet-dock-clearance）：
-  // 手柄贴着输入卡，上边距把状态卡（进程/任务/文件）顶上去，宠物才不会站到卡片上；没停靠时是 0
+  // 状态卡折叠后像素宠物落回输入卡上沿，在这里给宠物让出站位（InputBox 按宠物大小写 --pet-dock-clearance）：
+  // 手柄贴着输入卡，上边距把消息区顶上去，宠物才不会站到消息上；状态卡展开或没停靠时是 0。
+  // 这里不做过渡：状态卡折叠的那一下站位刚从卡上方换到这里，带过渡消息区会先跳一下再弹回来
   margin: var(--pet-dock-clearance, 0px) 8px 2px;
   cursor: ns-resize;
   position: relative;
   flex-shrink: 0;
-  transition: margin-top 0.2s ease;
 
   // 中间小横条（hover 高亮）
   &::after {
@@ -1354,6 +1375,35 @@
   flex-shrink: 0;
   position: relative;
   z-index: 2;
+}
+
+/* 像素宠物站在输入卡上（状态卡折叠）时，待命条挪进宠物那一行：贴着手柄上方，不再单占一行
+ * 把站位撑高。站位由输入区的 --pet-dock-clearance 给（InputBox 按宠物大小写），这里改由待命条
+ * 来让——下移量 = 站位 - 整条待命条（上内边距 2 + 药丸 24 + 下边距 4）；宠物小、站位容不下
+ * 整条时照常自己占一行（不减成负数）。高度撑到药丸那一行那么高：创建中 / 失败那几行更矮，
+ * 站位高度才不会跟着跳（展开时在状态卡上方的站位里同理） */
+.worktree-standby-bar--pet-dock,
+.worktree-standby-bar--pet-panel {
+  min-height: 26px;
+}
+
+.worktree-standby-bar--pet-dock {
+  margin-top: max(0px, calc(var(--pet-dock-clearance, 0px) - 30px));
+}
+
+// 站位已经由待命条让了，手柄不再重复让
+.worktree-standby-bar--pet-dock + .input-box__resize-handle {
+  margin-top: 0;
+}
+
+/* 像素宠物站在状态卡上沿（展开）时，待命条由 InputBox portal 进状态卡根节点下，落在卡上方的
+ * 站位里：下沿离卡上沿 12px，和折叠时在站位里的位置一样；左缘和状态卡对齐。
+ * 站位容不下整条时由 StatusPanel 抬高站位（pet/dock.ts petDockBandClearance） */
+.worktree-standby-bar--pet-panel {
+  position: absolute;
+  left: -2px;
+  bottom: calc(100% + 12px);
+  margin: 0;
 }
 
 /* 药丸开关：默认弱化描边，激活 accent 描边+浅底 */

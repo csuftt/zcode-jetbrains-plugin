@@ -1,5 +1,5 @@
 /**
- * 设置 → 宠物（移植版）。
+ * 设置 → 像素宠物（移植版）。
  *
  * 阵容/摆件/行为配置写入 persist kv；导入的 Codex 宠物包走 IndexedDB。
  * 原生六种像素伙伴由引擎程序化绘制：卡片缩略图直接调引擎的 drawMascotPreview，
@@ -27,7 +27,14 @@ import {
   writePetConfig,
 } from './petConfig'
 import { petImportErrorKey } from './petErrors'
-import { importPetZipFile, loadPackThumb, loadPetPacks, removePetPack } from './packs'
+import {
+  builtinPetPacks,
+  enabledPacksOnStage,
+  importPetZipFile,
+  loadPackThumb,
+  loadPetPacks,
+  removePetPack,
+} from './packs'
 import { pickPetZipViaBridge } from './petZipPicker'
 import { paintWholeBitmap, sizePetCanvas } from './render'
 import type { PetConfig, PetPack, PetRoster } from './types'
@@ -256,7 +263,8 @@ export function PetSettings() {
   const { t, i18n } = useTranslation()
   const lang = i18n.resolvedLanguage || i18n.language || 'zh'
   const [config, setConfig] = useState<PetConfig>(readPetConfig)
-  const [packs, setPacks] = useState<PetPack[]>([])
+  // 先拿内置包垫底：本地包在 IndexedDB 里，读回来之前内置包的 key 也要能对上号
+  const [packs, setPacks] = useState<PetPack[]>(builtinPetPacks)
   const [importing, setImporting] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const [notice, setNotice] = useState<string | null>(null)
@@ -305,7 +313,7 @@ export function PetSettings() {
     const cfg = readPetConfig()
     if (cfg.enabledPacks.includes(key)) {
       writePetConfig({ ...cfg, enabledPacks: cfg.enabledPacks.filter((k) => k !== key) })
-    } else if (cfg.enabledPacks.length >= PET_MAX_VISIBLE) {
+    } else if (enabledPacksOnStage(cfg.enabledPacks, packs).length >= PET_MAX_VISIBLE) {
       setError(t('settings.behavior.petLibrary.maxReached', { max: PET_MAX_VISIBLE }))
       return
     } else {
@@ -344,7 +352,8 @@ export function PetSettings() {
       setPacks(await loadPetPacks())
       const cfg = readPetConfig()
       const enabledPacks =
-        cfg.enabledPacks.includes(res.pack.key) || cfg.enabledPacks.length >= PET_MAX_VISIBLE
+        cfg.enabledPacks.includes(res.pack.key) ||
+        enabledPacksOnStage(cfg.enabledPacks, packs).length >= PET_MAX_VISIBLE
           ? cfg.enabledPacks
           : [...cfg.enabledPacks, res.pack.key]
       writePetConfig({ ...cfg, enabled: true, enabledPacks })
@@ -377,7 +386,8 @@ export function PetSettings() {
     setError(t(petImportErrorKey(picked.error)))
   }
 
-  const enabledCount = config.enabledPacks.length
+  // 上场数只算舞台上确实有的包：配置里可能留着已下架的内置包、素材被清掉的本地包（同舞台的口径）
+  const enabledCount = enabledPacksOnStage(config.enabledPacks, packs).length
   // 迷你小蟹角在舞台上展开为牛仔/墨镜/巫师三个变体，计数按 3 只
   const nativeCount =
     (config.roster.glm ? 1 : 0) +
@@ -466,9 +476,6 @@ export function PetSettings() {
         <section className="basic-settings__section">
           <div className="basic-settings__field-header">
             <span className="basic-settings__field-label">{t('settings.behavior.petSpecies.title')}</span>
-            <span className="pet-library__count">
-              {t('settings.behavior.petLibrary.count', { count: nativeCount + enabledCount, max: PET_MAX_VISIBLE })}
-            </span>
           </div>
           <div className="pet-presets">
             {(Object.keys(PRESETS) as (keyof typeof PRESETS)[]).map((name) => (
@@ -510,6 +517,10 @@ export function PetSettings() {
         <section className="basic-settings__section">
           <div className="basic-settings__field-header">
             <span className="basic-settings__field-label">{t('settings.behavior.petPreview.title')}</span>
+            {/* 上场数跟着预览舞台走：台上几只，下面这块舞台就是几只 */}
+            <span className="pet-library__count">
+              {t('settings.behavior.petLibrary.count', { count: nativeCount + enabledCount, max: PET_MAX_VISIBLE })}
+            </span>
           </div>
           <StagePreview pose={pose} config={config} />
           <div className="pet-preview__actions">
@@ -570,9 +581,6 @@ export function PetSettings() {
         <section className="basic-settings__section">
           <div className="basic-settings__field-header">
             <span className="basic-settings__field-label">{t('settings.behavior.petLibrary.title')}</span>
-            <span className="pet-library__count">
-              {t('settings.behavior.petLibrary.count', { count: enabledCount, max: PET_MAX_VISIBLE })}
-            </span>
           </div>
           <div className="pet-library__list">
             {packs.map((pack) => {

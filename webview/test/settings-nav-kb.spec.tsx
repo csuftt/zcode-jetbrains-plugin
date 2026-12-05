@@ -62,8 +62,8 @@ describe('设置页左栏与知识库跳转', () => {
     expect(labels[idx('钩子') + 1]).toBe('进程')
     expect(labels[idx('子代理') - 1]).toBe('知识库')
     // 12-03 浏览器+电脑控制合并为「智能操作」，宠物独立一级页签在其后
-    expect(labels[idx('智能操作') + 1]).toBe('宠物')
-    expect(labels[idx('宠物') + 1]).toBe('其他')
+    expect(labels[idx('智能操作') + 1]).toBe('像素宠物')
+    expect(labels[idx('像素宠物') + 1]).toBe('其他')
   })
 
   it('智能操作为合并页签并套紧凑样式（保持既有栏宽）', () => {

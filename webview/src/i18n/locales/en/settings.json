@@ -17,7 +17,7 @@
     "computer": "Computer Control",
     "kb": "Knowledge",
     "plugins": "Plugins",
-    "pet": "Pet",
+    "pet": "Pixel pets",
     "automation": "Automation"
   },
   "plugins": {
@@ -460,8 +460,9 @@
       "maxReached": "At most {{max}} at once; let one rest first"
     },
     "petBuiltin": {
-      "zbot": "ZC-GUI's pixel robot, with a Z on its chest screen and a status lamp on the antenna.",
-      "gooey": "A pixel app window from the ZC-GUI icon, with ZCode's Z glowing on its screen."
+      "pane": "ZC-GUI's white cat, wearing a ZC sweater.",
+      "zippy": "The rubber duck from rubber-duck debugging, in an indigo ZC bandana, waddling beside your code.",
+      "pelican": "A pelican on a bicycle, red bandana and a ZC jersey, pedalling wherever it goes."
     }
   }
 }

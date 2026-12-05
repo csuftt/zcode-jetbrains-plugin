@@ -59,7 +59,8 @@ import { ImagePreview } from './ImagePreview'
 import { appendSelectionBlock } from '@/utils/conversationSelections'
 import { SelectionRefChip } from './SelectionRefChip'
 import { PetStage } from '@/pet/PetStage'
-import { usePetDockClearance } from '@/pet/dock'
+import { petDockClearance, usePetDockLevel, useReplyDividerAbove } from '@/pet/dock'
+import { standbyBarVisible } from '@/utils/worktreeSource'
 import '../styles/input-box.less'
 import '../styles/agent-select.less'
 import '../styles/cua-entry.less'
@@ -146,6 +147,8 @@ export function InputBox({ onSend, isStreaming = false, onStop, disabled = false
   const wrapperRef = useRef<HTMLDivElement>(null)
   /** 输入卡片根元素：像素宠物舞台的 composer 地面线锚点 */
   const inputCardRef = useRef<HTMLDivElement>(null)
+  /** 输入区根元素：量顶上分隔线的位置（宠物站在输入卡上时让位给回复的底部分隔线） */
+  const areaRef = useRef<HTMLDivElement>(null)
   /** 当前 tooltip 宿主的内联 chip（删除 chip 后清理残留 tooltip 用）*/
   const tipChipRef = useRef<HTMLElement | null>(null)
   const [fileRefs, setFileRefs] = useState<string[]>([])
@@ -292,7 +295,7 @@ export function InputBox({ onSend, isStreaming = false, onStop, disabled = false
   const worktreeEnabled = useStore((s) => s.worktreeEnabled)
   // 懒创建绑定（2026-11-15）：新建会话直推的既有副本绑定——待命条整条隐藏（header ⎇
   // chip 已表达绑定），防「⎇ 开关再建一个新副本」的歧义；Java 拦截以面板规格为准
-  const worktreePending = useStore((s) => s.worktreePending)
+  const worktreeVisible = useStore(standbyBarVisible)
   const worktreeCreating = useStore((s) => s.worktreeCreating)
   const worktreeErrorCode = useStore((s) => s.worktreeErrorCode)
   const setWorktreeEnabled = useStore((s) => s.setWorktreeEnabled)
@@ -303,7 +306,6 @@ export function InputBox({ onSend, isStreaming = false, onStop, disabled = false
   const pendingFirstMessage = useStore((s) => s.pendingFirstMessage)
   const pendingFirstAttachments = useStore((s) => s.pendingFirstAttachments)
   const loadWorktreeState = useStore((s) => s.loadWorktreeState)
-  const worktreeVisible = !sessionId && !!worktreeStandby?.supported && !worktreePending
   // 起点说明气泡钉住态（2026-11-13 反馈：悬浮之外点击也要能看到文字）
   const [worktreeNoteOpen, setWorktreeNoteOpen] = useState(false)
   // 探测作用域 = 待命落位目录（缺陷HQ 三轮真机：挂载瞬间 store 尚未 init，激活目录还是
@@ -323,8 +325,24 @@ export function InputBox({ onSend, isStreaming = false, onStop, disabled = false
   // 底部状态栏折叠开关（工具条右侧按钮，收起/展开 StatusPanel 本体）
   const statusPanelCollapsed = useStore((s) => s.statusPanelCollapsed)
   const toggleStatusPanel = useStore((s) => s.toggleStatusPanel)
-  // 像素宠物停靠在输入卡上沿时，状态卡与输入卡之间给宠物让出的站位（没停靠为 0）
-  const petDockClearance = usePetDockClearance()
+  // 像素宠物的站位：状态卡展开着时宠物停在卡顶、站位让在卡上方；折叠后宠物落回输入卡上沿，
+  // 站位改在输入区让，两处等高——以折叠后为准（没停靠为 0）
+  const petDockLvl = usePetDockLevel()
+  const petOnCard = statusPanelCollapsed && petDockLvl > 0
+  const petHandleClearance = petOnCard ? petDockClearance(petDockLvl) : 0
+  // 宠物站在输入卡上时，最后一条回复的底部分隔线还露在上方，输入区自己的分隔线就让给它
+  const replyDividerAbove = useReplyDividerAbove(areaRef, petOnCard)
+  // 宠物站在状态卡上沿（展开）时，worktree 待命条挪进卡上方的站位，不再在卡下单占一行：
+  // 渲染进状态卡根节点下。状态卡是 App 里的兄弟组件，挂载后才有节点，所以在布局副作用里找
+  // （折叠/展开、待命条显隐、宠物开关都会重新触发）
+  const standbyInBand = !statusPanelCollapsed && petDockLvl > 0 && worktreeVisible
+  const [standbyHost, setStandbyHost] = useState<HTMLElement | null>(null)
+  useLayoutEffect(() => {
+    const area = areaRef.current
+    setStandbyHost(
+      standbyInBand ? area?.parentElement?.querySelector<HTMLElement>('.status-panel') ?? null : null,
+    )
+  }, [standbyInBand, areaRef])
   // 手机远程 relay 状态——入口图标颜色联动（绿=手机已连接，黄=运行中等待扫描）
   const remoteState = useStore((s) => s.remoteState)
   useEffect(() => {
@@ -1933,96 +1951,106 @@ export function InputBox({ onSend, isStreaming = false, onStop, disabled = false
       skillRefs.length > 0 ||
       images.length > 0)
 
-  return (
+  // worktree 待命条（0.4.6）：待命+CLI 支持时显示；发送首条消息时 Java 拦截编排。
+  // 像素宠物停靠着时带修饰类，待命条挪进宠物那一行，不单占一行把站位撑高：折叠时宠物站在
+  // 输入卡上，待命条留在输入区里贴着手柄上方（--pet-dock）；展开时宠物站在状态卡上，
+  // 待命条 portal 进状态卡上方的站位（--pet-panel）。样式见 input-box.less
+  const standbyBar = (
     <div
-      className="input-area"
-      style={petDockClearance ? ({ '--pet-dock-clearance': `${petDockClearance}px` } as CSSProperties) : undefined}
+    className={`worktree-standby-bar${standbyHost ? ' worktree-standby-bar--pet-panel' : petOnCard ? ' worktree-standby-bar--pet-dock' : ''}`}
+      role="group"
+      aria-label={t('common.worktree.toggle')}
     >
-      {/* worktree 待命条（0.4.6）：待命+CLI 支持时显示；发送首条消息时 Java 拦截编排 */}
-      {worktreeVisible && (
-        <div className="worktree-standby-bar" role="group" aria-label={t('common.worktree.toggle')}>
-          {worktreeCreating === 'failed' ? (
-            <div className="worktree-bar__failed" role="alert">
-              <span className="codicon codicon-error" />
-              <span className="worktree-bar__failed-text">
-                {t('common.worktree.failed')}
-                {worktreeErrorCode ? `（${worktreeErrorCode}）` : ''}
-              </span>
-              {/* 失败三键（spec #52 Story 4）：重试=保草稿重走懒创建；直发=关开关按普通
-                  创建发出暂存草稿；取消=放弃 worktree 意图并把草稿回填输入框（文本回填
-                  为纯文本——@引用块不重解析成 chip，图片按 base64 复原）。此前重试仅重
-                  Arms 开关且草稿已被通用错误处理清空，两键都空转（评审缺陷HS 同批） */}
-              <button type="button" className="worktree-bar__btn" onClick={retryWorktreeFailed}>
-                {t('common.worktree.retry')}
-              </button>
-              <button type="button" className="worktree-bar__btn" onClick={sendWithoutWorktree}>
-                {t('common.worktree.sendWithout')}
-              </button>
-              <button
-                type="button"
-                className="worktree-bar__btn"
-                onClick={() => {
-                  if (pendingFirstMessage) setTextFromHistory(pendingFirstMessage)
-                  const failedImages = (pendingFirstAttachments ?? []).filter(
-                    (a): a is ImageAttachmentInput => a.kind === 'image',
-                  )
-                  if (failedImages.length) {
-                    setImages(failedImages.map((a, i) => ({
-                      id: `img_wtfail_${Date.now()}_${i}_${Math.random().toString(36).slice(2, 6)}`,
-                      filename: a.filename,
-                      mediaType: a.mimeType,
-                      base64: a.dataBase64,
-                      sizeBytes: a.sizeBytes,
-                      width: 0,
-                      height: 0,
-                    })))
-                  }
-                  cancelWorktreeFailed()
-                  discardPendingFirst()
-                }}
-              >
-                {t('common.confirm.cancel')}
-              </button>
-            </div>
-          ) : worktreeCreating === 'creating' ? (
-            <span className="worktree-bar__status" role="status">
-              <span className="codicon codicon-loading codicon-spin" aria-hidden />
-              {t('common.worktree.creating')}
-            </span>
-          ) : (
+      {worktreeCreating === 'failed' ? (
+        <div className="worktree-bar__failed" role="alert">
+          <span className="codicon codicon-error" />
+          <span className="worktree-bar__failed-text">
+            {t('common.worktree.failed')}
+            {worktreeErrorCode ? `（${worktreeErrorCode}）` : ''}
+          </span>
+          {/* 失败三键（spec #52 Story 4）：重试=保草稿重走懒创建；直发=关开关按普通
+              创建发出暂存草稿；取消=放弃 worktree 意图并把草稿回填输入框（文本回填
+              为纯文本——@引用块不重解析成 chip，图片按 base64 复原）。此前重试仅重
+              Arms 开关且草稿已被通用错误处理清空，两键都空转（评审缺陷HS 同批） */}
+          <button type="button" className="worktree-bar__btn" onClick={retryWorktreeFailed}>
+            {t('common.worktree.retry')}
+          </button>
+          <button type="button" className="worktree-bar__btn" onClick={sendWithoutWorktree}>
+            {t('common.worktree.sendWithout')}
+          </button>
+          <button
+            type="button"
+            className="worktree-bar__btn"
+            onClick={() => {
+              if (pendingFirstMessage) setTextFromHistory(pendingFirstMessage)
+              const failedImages = (pendingFirstAttachments ?? []).filter(
+                (a): a is ImageAttachmentInput => a.kind === 'image',
+              )
+              if (failedImages.length) {
+                setImages(failedImages.map((a, i) => ({
+                  id: `img_wtfail_${Date.now()}_${i}_${Math.random().toString(36).slice(2, 6)}`,
+                  filename: a.filename,
+                  mediaType: a.mimeType,
+                  base64: a.dataBase64,
+                  sizeBytes: a.sizeBytes,
+                  width: 0,
+                  height: 0,
+                })))
+              }
+              cancelWorktreeFailed()
+              discardPendingFirst()
+            }}
+          >
+            {t('common.confirm.cancel')}
+          </button>
+        </div>
+      ) : worktreeCreating === 'creating' ? (
+        <span className="worktree-bar__status" role="status">
+          <span className="codicon codicon-loading codicon-spin" aria-hidden />
+          {t('common.worktree.creating')}
+        </span>
+      ) : (
+        <>
+          {/* 药丸开关（2026-11-13 反馈重做：checkbox+原生 select 太糙）：与底栏
+              选择器同款交互粒度，激活态 accent 描边 */}
+          <button
+            type="button"
+            className={`worktree-bar__pill${worktreeEnabled ? ' worktree-bar__pill--on' : ''}`}
+            data-tooltip={worktreeStandby?.gitOk ? t('common.worktree.toggleTooltip') : t('common.worktree.notGit')}
+            disabled={!worktreeStandby?.gitOk}
+            onClick={() => setWorktreeEnabled(!worktreeEnabled)}
+          >
+            <span className="codicon codicon-git-branch" aria-hidden />
+            {t('common.worktree.toggle')}
+          </button>
+          {!worktreeStandby?.gitOk && (
+            <span className="worktree-bar__reason">{t('common.worktree.notGit')}</span>
+          )}
+          {worktreeEnabled && (
             <>
-              {/* 药丸开关（2026-11-13 反馈重做：checkbox+原生 select 太糙）：与底栏
-                  选择器同款交互粒度，激活态 accent 描边 */}
               <button
                 type="button"
-                className={`worktree-bar__pill${worktreeEnabled ? ' worktree-bar__pill--on' : ''}`}
-                data-tooltip={worktreeStandby?.gitOk ? t('common.worktree.toggleTooltip') : t('common.worktree.notGit')}
-                disabled={!worktreeStandby?.gitOk}
-                onClick={() => setWorktreeEnabled(!worktreeEnabled)}
+                className={`worktree-bar__note${worktreeNoteOpen ? ' worktree-bar__note--open' : ''}`}
+                data-tooltip={t('common.worktree.startNote')}
+                aria-label={t('common.worktree.startNote')}
+                onClick={() => setWorktreeNoteOpen((v) => !v)}
               >
-                <span className="codicon codicon-git-branch" aria-hidden />
-                {t('common.worktree.toggle')}
+                <span className="codicon codicon-info" aria-hidden />
               </button>
-              {!worktreeStandby?.gitOk && (
-                <span className="worktree-bar__reason">{t('common.worktree.notGit')}</span>
-              )}
-              {worktreeEnabled && (
-                <>
-                  <button
-                    type="button"
-                    className={`worktree-bar__note${worktreeNoteOpen ? ' worktree-bar__note--open' : ''}`}
-                    data-tooltip={t('common.worktree.startNote')}
-                    aria-label={t('common.worktree.startNote')}
-                    onClick={() => setWorktreeNoteOpen((v) => !v)}
-                  >
-                    <span className="codicon codicon-info" aria-hidden />
-                  </button>
-                </>
-              )}
             </>
           )}
-        </div>
+        </>
       )}
+    </div>
+  )
+
+  return (
+    <div
+      ref={areaRef}
+      className={`input-area${petOnCard ? ' input-area--pet-stand' : ''}${petOnCard && replyDividerAbove ? ' input-area--pet-dock' : ''}`}
+      style={petHandleClearance ? ({ '--pet-dock-clearance': `${petHandleClearance}px` } as CSSProperties) : undefined}
+    >
+      {worktreeVisible && (standbyHost ? createPortal(standbyBar, standbyHost) : standbyBar)}
       {/* 拖拽调高手柄（顶部细条，向上拖增大）*/}
       <div className="input-box__resize-handle" onMouseDown={handleResizeStart} title={t('input.resizeHandle')} />
       <div className="chat-input-box" ref={inputCardRef} onMouseDown={handleCardMouseDown}>
@@ -2680,7 +2708,7 @@ export function InputBox({ onSend, isStreaming = false, onStop, disabled = false
         />
       )}
 
-      {/* 像素宠物舞台（portal 到 body；composer 模式以输入卡片上沿为地面线） */}
+      {/* 像素宠物舞台（portal 到 body；composer 模式以状态卡上沿为地面线，状态卡折叠时以输入卡片上沿为地面线） */}
       <PetStage cardRef={inputCardRef} />
     </div>
   )

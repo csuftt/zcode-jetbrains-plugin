@@ -38,6 +38,18 @@ export interface PetPack extends PetPackMeta {
   blob?: Blob
   /** 图集里一粒像素的边长（源像素）：有声明的内置包由引擎按设备像素对齐渲染 */
   pixelSize?: number
+  /** idle 行里闭眼那一帧的序号：打盹时停在这一帧（没有声明的包打盹只冒 Zzz） */
+  blinkCol?: number
+  /** 符号层（Zzz / 火花等）的定位基准，源像素：头部中心列、耳尖顶边 */
+  symbolHead?: { cx: number; earY: number }
+  /** 形变动作的专用帧，[行, 列] 是图集格坐标：dangle = 拎起悬空晃（逐格轮换）、wake = 睡醒伸懒腰、
+   *  squash = 落地压扁；没有声明的包这几个形变（另有探头偷看）只靠画布变换 */
+  poseFrames?: { dangle?: [number, number][]; wake?: [number, number][]; squash?: [number, number] }
+  /** 打字 / 抱本的纸笔、建设的锤子落在身前地面的哪一点（源像素）：x = 纸的中线，y = 地面；
+   *  dir = 面朝方向（-1 朝左、1 朝右），鹅毛笔的朝向跟着它；quillLift = 笔尖离地几格
+   *  （默认 5，同原生，爪子握着；没有手的四脚宠物写低一点让笔尖落在纸上）。
+   *  没声明的包按头部中心正前方、脚底线估 */
+  workSpot?: { x: number; y: number; dir: -1 | 1; quillLift?: number }
 }
 
 /** 宠物姿态基底（由会话状态映射） */

@@ -335,6 +335,9 @@ export function drawMascotPreview(canvas: HTMLCanvasElement, kind: string, pose?
     this.hidden = false;
     this.successKeys = [];
     this.successMap = {};
+    this.sleep = false;
+    this.sleepCol = -1;
+    this.glance = null; // 左顾右盼：宿主每帧给环视行的左右两帧，有值就停在这一帧
   }
 
   zuPetAnimator.prototype.turnValid = function (turn) {
@@ -537,10 +540,33 @@ export function drawMascotPreview(canvas: HTMLCanvasElement, kind: string, pose?
     this.enter(this.base, now);
   };
 
+  // 打盹：停在 idle 行的闭眼帧（包声明 blinkCol），没声明就照常待机只冒 Zzz
+  zuPetAnimator.prototype.setSleep = function (on, now, col) {
+    on = !!on;
+    if (this.sleep === on) return;
+    this.sleep = on;
+    if (on) {
+      this.gaze = null;
+      this.entered = null;
+      this.enter("idle", now);
+      this.sleepCol = typeof col === "number" && col >= 0 ? col : -1;
+      if (this.sleepCol >= 0) {
+        this.idx = this.sleepCol;
+        this.next = Infinity;
+      }
+    } else {
+      this.sleepCol = -1;
+      this.enter(this.base, now);
+    }
+  };
+
   // 单调帧截止：落后按整循环快进、不逐帧追赶；一次性动作播完回基底；hidden 冻结待机首帧，reduced 展示当前基底静态首帧
   zuPetAnimator.prototype.tick = function (now) {
     if (this.hidden) return { row: 0, col: 0 };
+    if (this.sleep && this.sleepCol >= 0)
+      return { row: ZU_PET_ROWS.idle.row, col: this.sleepCol };
     if (this.reduced) return { row: ZU_PET_ROWS[this.base].row, col: 0 };
+    if (this.glance && !this.drag) return this.glance;
     if (
       !this.drag &&
       this.entered !== null &&
@@ -2105,6 +2131,13 @@ export function drawMascotPreview(canvas: HTMLCanvasElement, kind: string, pose?
       var y = Math.max(-7, Math.min(11 - fr.rows.length, fr.oy));
       return { ox: x, oy: y, rows: fr.rows };
     };
+    // 移植缝：符号不超出画布顶边。上游只有 GLM 做了这个夹取，其余物种的火花 / Zzz 顶上会被
+    // 裁掉一两格（打字的加号看上去少了半截），和图集宠物的符号对不齐。
+    var fitSym = function (fr) {
+      if (!fr) return fr;
+      var y = Math.max(-7, Math.min(11 - fr.rows.length, fr.oy));
+      return y === fr.oy ? fr : { ox: fr.ox, oy: y, rows: fr.rows };
+    };
     var layers = isFeline
       ? [
           get(p.shadow, s.shadow),
@@ -2116,7 +2149,7 @@ export function drawMascotPreview(canvas: HTMLCanvasElement, kind: string, pose?
           get(p.paws, s.paws),
           fitGlm(get(ZU_MASCOT_ATLAS.props, s.prop1)),
           fitGlm(get(ZU_MASCOT_ATLAS.props, s.prop2)),
-          fitGlm(s.sym),
+          fitSym(fitGlm(s.sym)),
         ]
       : [
           get(p.shadow, s.shadow),
@@ -2127,7 +2160,7 @@ export function drawMascotPreview(canvas: HTMLCanvasElement, kind: string, pose?
           sh(get(p.clawR, s.clawR)),
           get(ZU_MASCOT_ATLAS.props, s.prop1),
           get(ZU_MASCOT_ATLAS.props, s.prop2),
-          s.sym,
+          fitSym(s.sym),
         ];
     if (kind === "glm" && (pose === "glmCode" || (opts && opts.glmCode)))
       layers.push(
@@ -3250,6 +3283,27 @@ export function drawMascotPreview(canvas: HTMLCanvasElement, kind: string, pose?
             actor.sym = "heart";
           }
         }
+      } else if (!cancelled && isSprite) {
+        // 移植缝：图集宠物也吃「轻戳 4 连击挠痒 / 连续戳 6 次生气」，动作走符号层（爱心/怒符）
+        actor.lastActiveAt = now;
+        actor.clicks = actor.clicks.filter(function (t) {
+          return now - t <= 450;
+        });
+        actor.clicks.push(now);
+        if (actor.clicks.length >= 4) {
+          actor.clicks = [];
+          actor.pokeStreak = 0;
+          actor.tickleUntil = now + 1280;
+          actor.sym = "heart";
+        } else {
+          actor.pokeStreak =
+            now - (actor.lastPokeAt || 0) < 3000 ? actor.pokeStreak + 1 : 1;
+          actor.lastPokeAt = now;
+          if (actor.pokeStreak >= 6) {
+            actor.pokeStreak = 0;
+            actor.angryUntil = now + 2600;
+          }
+        }
       }
       if (actor.grabbedThinkingMove)
         el.style.transform =
@@ -3573,6 +3627,8 @@ export function drawMascotPreview(canvas: HTMLCanvasElement, kind: string, pose?
       bw: bwv,
       bh: bhv,
       ratio: snap ? dpr : 0, // 0 = 未对齐，不用跟 DPR
+      // 一格实际占多少设备像素（对齐时 = n，否则 = 画布像素 × 档位缩放 × DPR）
+      effPx: snap ? px : (base * (k * ZU_MASCOT_BASE) / 6) * dpr,
     };
   }
 
@@ -3869,6 +3925,412 @@ export function drawMascotPreview(canvas: HTMLCanvasElement, kind: string, pose?
     }
   }
 
+  // 移植缝：图集宠物复用原生伙伴的符号层（打盹 Zzz、音符、指挥棒、激光红点、怒符、蓝图、灯泡、
+  // 旗、火花、爱心、包裹、汗滴），设置页的姿态按钮与 live 的打字/建设/打包/报错都走这一层。
+  // 与原生逐项对齐：同一帧、同一调色板，格子大小取原生伙伴此刻「一格 = 多少设备像素」
+  // （zuMascotSpriteSymCell），同一块屏幕上画出来和原生一样大；符号位置沿用原生画布里的相对位置
+  // ——原生以头部中心（第 12 格）、耳尖（第 6 行）为基准，这里对应图集宠物的头部中心 / 耳尖
+  // （包声明 symbolHead，源像素）；道具（蓝图、包裹、旗、指挥棒、激光）的锚点也相对头部给。
+  // 打字/建设的火花跟原生同一节拍：只在 (全局节拍 + 宠物序号) % 4 === 0 那一拍出现，
+  // 多只宠物一起干活时，加号就在它们之间轮流传。
+  function zuMascotSpriteSymCell() {
+    return zuMascotNativeGeometry(
+      false,
+      (zuMascotPetConfig() || {}).scalePercent,
+      zuMascotSpriteDpr(),
+    ).effPx;
+  }
+
+  function zuMascotIsSpriteSymbolPose(pose) {
+    return (
+      pose === "sleeping" ||
+      pose === "music" ||
+      pose === "conducting" ||
+      pose === "chaseDot" ||
+      pose === "angry" ||
+      pose === "slashPlan" ||
+      pose === "slashLearnBulb" ||
+      pose === "slashTeam" ||
+      pose === "notification" ||
+      pose === "tickle" ||
+      pose === "happy" ||
+      pose === "thinking" ||
+      pose === "typing" ||
+      pose === "idle-laptop" ||
+      pose === "building" ||
+      pose === "compacting" ||
+      pose === "failed" ||
+      pose === "scared" ||
+      pose === "dragonFlame"
+    );
+  }
+
+  // 符号帧：按原生画布里的相对位置落到头上（ax/ay 缺省）；lift = 再抬高几格
+  // （身子会跳起来的动作：庆祝 / 挠痒 / 追激光，不抬会撞到耳朵）
+  function zuMascotSpriteSym(frame, lift) {
+    return { f: frame, lift: lift || 0 };
+  }
+
+  // 道具帧：锚点相对头部中心 / 耳尖，单位源像素；bottom = 贴地
+  function zuMascotSpriteProp(frame, dx, dy, bottom) {
+    return { f: frame, ax: dx, ay: dy, bottom: !!bottom };
+  }
+
+  // 工位道具帧：落在 (x, y) 源像素——x 是道具中线、y 是道具底边；flip = 左右翻转（朝左的宠物）
+  function zuMascotSpriteAt(frame, x, y, flip) {
+    return { f: frame, at: [x, y], flip: !!flip };
+  }
+
+  // 纸笔 / 锤子的落点（工位）：包声明了就用声明；没声明的包按原生口径估——头部中心正前方
+  // 3.5 格（原生纸的左缘贴着头部中线）、脚底线。cellSrc = 一格折成多少源像素。
+  function zuMascotSpriteWorkSpot(pkg, cellSrc) {
+    if (pkg && pkg.workSpot)
+      return { x: pkg.workSpot.x, y: pkg.workSpot.y, dir: pkg.workSpot.dir };
+    var head = (pkg && pkg.symbolHead) || ZU_MASCOT_SPRITE_HEAD;
+    return { x: head.cx + 3.5 * cellSrc, y: 184, dir: 1 };
+  }
+
+  // 原生锤子竖着（锤头在上、柄朝下，爪子握着上下捣）；图集这边让它横躺在工位上：
+  // 锤头砸在离宠物远的一端、柄朝着宠物，举起那两拍整体抬 2 格（同原生 hammer / hammerUp）
+  var ZU_MASCOT_SPRITE_HAMMER = null;
+  function zuMascotSpriteHammer(dir) {
+    if (!ZU_MASCOT_SPRITE_HAMMER) {
+      var m = ZU_MASCOT_ATLAS.props.hammer.rows,
+        rows = [];
+      for (var y = 0; y < m.length; y++) {
+        var s = "";
+        for (var x = 0; x < m.length; x++) s += m[m.length - 1 - x][y];
+        rows.push(s);
+      }
+      ZU_MASCOT_SPRITE_HAMMER = {
+        1: { ox: 0, oy: 0, rows: rows },
+        "-1": {
+          ox: 0,
+          oy: 0,
+          rows: rows.map(function (r) {
+            return r.split("").reverse().join("");
+          }),
+        },
+      };
+    }
+    return ZU_MASCOT_SPRITE_HAMMER[dir < 0 ? "-1" : "1"];
+  }
+
+  // 一个动作可以叠两个符号（激光点 + 常驻火花、道具 + 火花）。cellSrc 只给工位道具定位用
+  function zuMascotSpriteSymbols(pose, tickIdx, pkg, cellSrc) {
+    var S = ZU_MASCOT_ATLAS.syms,
+      P = ZU_MASCOT_ATLAS.props,
+      fMod = tickIdx % 2,
+      p3 = tickIdx % 3;
+    if (pose === "sleeping")
+      return [zuMascotSpriteSym(Math.floor(tickIdx / 5) % 2 ? S.z2 : S.z1)];
+    if (pose === "music") return [zuMascotSpriteSym(S.note)];
+    if (pose === "conducting")
+      return [zuMascotSpriteProp(P.glmBaton, -47.5, 42), zuMascotSpriteSym(S.note)];
+    if (pose === "chaseDot")
+      return [
+        zuMascotSpriteProp(
+          P["laser" + p3],
+          [-14.5, -5.5, -20.5][p3],
+          0,
+          true,
+        ),
+        zuMascotSpriteSym(S.spark, 3),
+      ];
+    if (pose === "angry") return [zuMascotSpriteSym(S.vein)];
+    if (pose === "slashPlan")
+      return [
+        zuMascotSpriteProp(P.blueprint, -20.5, 42),
+        zuMascotSpriteSym(S.spark),
+      ];
+    if (pose === "slashLearnBulb")
+      return [
+        zuMascotSpriteSym(fMod ? P.bulbOn : P.bulbOff),
+        zuMascotSpriteSym(S.spark),
+      ];
+    if (pose === "slashTeam")
+      return [
+        zuMascotSpriteProp(fMod ? P.flag1 : P.flag0, 55, -30),
+        zuMascotSpriteSym(S.spark),
+      ];
+    if (pose === "notification") return [zuMascotSpriteSym(S.spark)];
+    if (pose === "tickle" || pose === "happy")
+      return [zuMascotSpriteSym(S.heart, 2)];
+    if (pose === "thinking")
+      return [zuMascotSpriteSym(zuMascotShift(P.thought, (tickIdx % 4) - 1, 0))];
+    if (pose === "typing" || pose === "idle-laptop" || pose === "building") {
+      // 移植缝：同原生非 GLM 物种——打字 / 抱本 = 纸 + 鹅毛笔（两帧逐拍交替，像在写），
+      // 建设 = 锤子；加号照旧只在 (节拍) % 4 === 0 那一拍出现
+      var ws = zuMascotSpriteWorkSpot(pkg, cellSrc),
+        out = [];
+      if (pose === "building") {
+        out.push(
+          zuMascotSpriteAt(
+            zuMascotSpriteHammer(ws.dir),
+            ws.x,
+            ws.y - (tickIdx % 4 < 2 ? 0 : 2 * cellSrc),
+          ),
+        );
+      } else {
+        // 鹅毛笔立在纸的靠宠物那半边上、笔尖朝下，逐拍斜一点（同原生 quill1 / quill2）。
+        // 默认同原生离地 5 格（爪子握着）；没有手的四脚宠物声明低一点，笔尖落在纸上
+        var side = ws.dir * (fMod ? 2.5 : 1.5) * cellSrc;
+        var liftCells = (pkg && pkg.workSpot && pkg.workSpot.quillLift) || 5;
+        out.push(zuMascotSpriteAt(P.sheet, ws.x, ws.y));
+        out.push(
+          zuMascotSpriteAt(
+            fMod ? P.quill2 : P.quill1,
+            ws.x + side,
+            ws.y - (fMod ? liftCells - 1 : liftCells) * cellSrc,
+            ws.dir < 0,
+          ),
+        );
+      }
+      if (tickIdx % 4 === 0) out.push(zuMascotSpriteSym(S.spark));
+      return out;
+    }
+    if (pose === "compacting")
+      return [zuMascotSpriteProp(P.parcel, -17.5, 45)];
+    if (pose === "failed" || pose === "scared" || pose === "dragonFlame")
+      return [zuMascotSpriteSym(S.sweat)];
+    return [];
+  }
+
+  // 符号动作顺带接管身体动作：生气/追激光原地蹦，听歌/指挥/来消息/举旗挥手，挠痒播庆祝，
+  // 打盹停在闭眼帧
+  function zuMascotSpriteSymbolBody(pose) {
+    // 生气原地跺脚（朝左的跑步行快速交替抬脚，头留在符号这一侧），追激光原地扑跳
+    if (pose === "angry") return "running-left";
+    if (pose === "chaseDot") return "jumping";
+    if (
+      pose === "music" ||
+      pose === "conducting" ||
+      pose === "notification" ||
+      pose === "slashTeam"
+    )
+      return "waving";
+    if (pose === "tickle") return "review";
+    if (pose === "sleeping") return "sleep";
+    return "";
+  }
+
+  // 与 zuMascotDraw 同一套字符帧和调色板。图集画布按设备像素出图（1 画布像素 = 1 物理像素），
+  // 符号一格直接取原生的 effPx；格子是整数时锚点也取整，画出来和原生一样是硬边。
+  function zuMascotDrawSpriteSymbol(ctx, syms, cell, pkg) {
+    if (!ctx || !syms || !syms.length || !(cell > 0) || !ctx.canvas) return;
+    var pal = ZU_MASCOT_PROP_PAL,
+      sx = ctx.canvas.width / ZU_PET_CELL_W,
+      sy = ctx.canvas.height / ZU_PET_CELL_H,
+      head = (pkg && pkg.symbolHead) || ZU_MASCOT_SPRITE_HEAD,
+      snap = Math.abs(cell - Math.round(cell)) < 0.001;
+    for (var si = 0; si < syms.length; si++) {
+      var sym = syms[si];
+      if (!sym || !sym.f || !sym.f.rows) continue;
+      var fw = 0;
+      for (var fw_i = 0; fw_i < sym.f.rows.length; fw_i++)
+        fw = Math.max(fw, sym.f.rows[fw_i].length);
+      var x =
+          sym.at
+            ? sym.at[0] * sx - (fw * cell) / 2
+            : sym.ax !== undefined
+              ? (head.cx + sym.ax) * sx
+              : head.cx * sx + (sym.f.ox - 7.5) * cell,
+        y = sym.at
+          ? sym.at[1] * sy - sym.f.rows.length * cell
+          : sym.bottom
+            ? 184 * sy - sym.f.rows.length * cell
+            : sym.ay !== undefined
+              ? (head.earY + sym.ay) * sy
+              : head.earY * sy + (sym.f.oy + 1 - (sym.lift || 0)) * cell;
+      // 原生画布的顶边在耳尖上方 6 格，冒出画布的符号会被顶边压回来（加号离头顶 1 格、小 Z 离 3 格）。
+      // 图集画布比原生高得多，这里按同一条顶边夹一下，符号和头的距离才与原生一致；
+      // 显式抬高的（身子会跳起来的动作）不夹，否则跳到最高点耳朵会撞上符号；工位道具贴地，也不夹
+      if (!sym.bottom && !sym.lift && !sym.at) {
+        var top = head.earY * sy - 6 * cell;
+        if (y < top) y = top;
+      }
+      if (snap) {
+        x = Math.round(x);
+        y = Math.round(y);
+      }
+      var lf = "";
+      for (var ry = 0; ry < sym.f.rows.length; ry++) {
+        var row = sym.flip
+          ? sym.f.rows[ry].split("").reverse().join("")
+          : sym.f.rows[ry];
+        for (var rx = 0; rx < row.length; rx++) {
+          var ch = row[rx];
+          if (ch === "." || ch === " ") continue;
+          var col = pal[ch];
+          if (!col) continue;
+          var run = 1;
+          while (
+            rx + run < row.length &&
+            row[rx + run] !== "." &&
+            row[rx + run] !== " " &&
+            pal[row[rx + run]] === col
+          )
+            run++;
+          if (col !== lf) {
+            ctx.fillStyle = col;
+            lf = col;
+          }
+          ctx.fillRect(x + rx * cell, y + ry * cell, run * cell, cell);
+          rx += run - 1;
+        }
+      }
+    }
+  }
+
+  // 没声明 symbolHead 的包（第三方图集）：按格子正中偏上估一个头部位置
+  var ZU_MASCOT_SPRITE_HEAD = { cx: 100, earY: 104 };
+
+  // 画图集里指定的格（形变专用帧，不经 animator）
+  function zuMascotDrawSpriteCell(actor, cell) {
+    var ad = actor.adapter,
+      slot = ad && ad.slot;
+    if (!slot || slot.state !== "ready" || !slot.bitmap) return false;
+    var g = zuPetSpriteGeometry(
+      ad.version,
+      ad.scalePercent,
+      slot.bounds,
+      zuMascotSpriteAlign(actor.entry),
+    );
+    try {
+      actor.ctx.imageSmoothingEnabled = false;
+      actor.ctx.drawImage(
+        slot.bitmap,
+        cell[1] * ZU_PET_CELL_W,
+        cell[0] * ZU_PET_CELL_H,
+        ZU_PET_CELL_W,
+        ZU_PET_CELL_H,
+        0,
+        0,
+        g.dev ? g.dev.w : g.w,
+        g.dev ? g.dev.h : g.h,
+      );
+    } catch (e) {
+      return false;
+    }
+    return true;
+  }
+
+  // 移植缝：形变层。原生的四个形变靠换部件帧，触发条件对所有宠物都是现成的（落地写 squashUntil、
+  // 睡醒写 wakeUntil、输入框里有接管卡 / 旁路提问面板时 polite = "peek"、拖拽 / 抛掷飞行中），
+  // 图集这边用「专用帧 + 画布变换」跟着走：拎起悬空晃、睡醒伸懒腰取包声明的 poseFrames（绕耳尖
+  // 左右摆 / 脚底为轴拉长），落地挤压回弹、探头偷看直接变换当前帧（第三方包没有声明也有这两个：
+  // 落地压扁回弹；探头 = 压扁下沉，身子藏到舞台底边后面只露头，眼睛往上看）。
+  // 返回 null = 不变形；否则 { cell, kx, ky, ax, ay, rot, tx, ty, clipY, key }：以 (ax, ay) 为轴
+  // 缩放 / 旋转，再平移 (tx, ty)，单位画布像素，clipY = 沿这条横线裁掉下面；key 变了才重画。
+  // 减少动态效果时只留专用帧，不做摆动和形变。
+  function zuMascotSpriteForm(actor, an0, now, reduced, polite) {
+    var pkg = actor.entry && actor.entry.pkg,
+      pf = pkg && pkg.poseFrames,
+      cv = actor.cv,
+      sy = cv.height / ZU_PET_CELL_H,
+      feet = 184 * sy,
+      cx = cv.width / 2,
+      fx = actor.previewFx || "";
+    var hold = !!(actor.dragging || actor.flying || (an0 && an0.drag));
+    if (hold && pf && pf.dangle && pf.dangle.length) {
+      var dCell = pf.dangle[reduced ? 0 : Math.floor(now / 120) % pf.dangle.length];
+      var rot = reduced ? 0 : 0.14 * Math.sin((now / 700) * 2 * Math.PI);
+      return {
+        cell: dCell,
+        kx: 1,
+        ky: 1,
+        ax: cx,
+        ay: ((pkg.symbolHead || ZU_MASCOT_SPRITE_HEAD).earY) * sy,
+        rot: rot,
+        tx: 0,
+        ty: 0,
+        key: "d" + dCell[0] + "," + dCell[1] + "," + Math.round(rot * 200),
+      };
+    }
+    if (!hold && (polite === "peek" || fx === "peek") && !(an0 && an0.sleep)) {
+      // 露出上面 62%：让「耳尖到脚底的 62%」那条线正好落到脚底线（= 舞台底边）上，
+      // 再沿脚底线裁掉下面——图集画布比脚底线长出一截，沿画布裁会把裁口露在舞台外
+      var ear = ((pkg && pkg.symbolHead) || ZU_MASCOT_SPRITE_HEAD).earY;
+      var cut = ear + 0.62 * (187 - ear);
+      var ky = reduced ? 1 : 0.85;
+      // 身子固定用环视行里「往上看」那一帧（原生的探头是静止的），不受当下在播什么动作影响
+      var ad = actor.adapter,
+        look = ad && ad.version === 2 ? zuPetLookFrame(0, -1) : null;
+      return {
+        cell: look ? [look.row, look.col] : null,
+        kx: reduced ? 1 : 1.1,
+        ky: ky,
+        ax: cx,
+        ay: feet,
+        rot: 0,
+        tx: 0,
+        ty: (feet - cut * sy) * ky,
+        clipY: feet,
+        key: "p",
+      };
+    }
+    if (fx === "squash" || now < actor.squashUntil) {
+      var p;
+      if (now < actor.squashUntil) {
+        if (actor.squashMark !== actor.squashUntil) {
+          actor.squashMark = actor.squashUntil;
+          actor.squashAt = now;
+        }
+        p = Math.max(0, Math.min(1, (now - actor.squashAt) / 420));
+      } else p = ((now - (actor.previewFxAt || now)) % 900) / 420;
+      // 原生落地是换一帧压扁姿势（蹲下、半闭眼），停满这段时间再弹回：有专用帧就照这个来
+      if (pf && pf.squash) {
+        // live 停满 squashUntil；预览循环里只占头 420ms，后面留出「弹回」的空档
+        if (!(now < actor.squashUntil) && p >= 1) return null;
+        return {
+          cell: pf.squash,
+          kx: 1,
+          ky: 1,
+          ax: cx,
+          ay: feet,
+          rot: 0,
+          tx: 0,
+          ty: 0,
+          key: "q",
+        };
+      }
+      // 先压扁再微微拉长回弹，一条衰减的余弦
+      var k = reduced ? 0 : 0.34 * (1 - p) * Math.cos(Math.PI * p * 1.6);
+      if (k < 0) k *= 0.5;
+      return {
+        cell: null,
+        kx: 1 + k * 0.7,
+        ky: 1 - k,
+        ax: cx,
+        ay: feet,
+        rot: 0,
+        tx: 0,
+        ty: 0,
+        key: "s" + Math.round(k * 500),
+      };
+    }
+    if ((fx === "waking" || now < actor.wakeUntil) && pf && pf.wake && pf.wake.length) {
+      var q =
+        now < actor.wakeUntil && fx !== "waking"
+          ? Math.max(0, Math.min(1, 1 - (actor.wakeUntil - now) / 960))
+          : ((now - (actor.previewFxAt || now)) % 1100) / 1100;
+      var wCell = pf.wake[reduced ? 0 : Math.floor(now / 220) % pf.wake.length];
+      var a = reduced ? 0 : 0.1 * Math.sin(Math.PI * q);
+      return {
+        cell: wCell,
+        kx: 1 - a * 0.6,
+        ky: 1 + a,
+        ax: cx,
+        ay: feet,
+        rot: 0,
+        tx: 0,
+        ty: 0,
+        key: "w" + wCell[0] + "," + wCell[1] + "," + Math.round(a * 500),
+      };
+    }
+    return null;
+  }
+
   function zuMascotRenderSpriteActor(rec, actor, now, reduced, polite) {
     if (!actor.adapter) return; // 素材在途：等待 loadAsset 回执，不绘制
     // 移植缝：设备像素比变了（换屏 / 改缩放）就按新比例重建 adapter，重新对齐物理像素
@@ -3891,23 +4353,194 @@ export function drawMascotPreview(canvas: HTMLCanvasElement, kind: string, pose?
     } catch (e2) {}
     zuMascotSyncSpriteBox(rec, actor);
     zuMascotSpritePatrol(rec, actor, now, reduced, polite);
+    // 移植缝：符号动作。预览按钮直给；live 复用引擎已有的 until/巡逻状态（生气、追激光小剧场、
+    // slash 指令、随机听歌），60s 空闲打盹跟原生同门槛；拖动/任务期间不算空闲。
+    if (rec && rec.taskPose) actor.lastActiveAt = now;
+    if (actor.dragging || actor.flying) actor.lastActiveAt = now;
+    var an0 = actor.adapter ? actor.adapter.animator : null;
+    var symPose = actor.previewSymbolPose || "";
+    if (!symPose && !(rec && rec.isPreview)) {
+      var tp = rec ? rec.taskPose : "";
+      if (now < actor.angryUntil) symPose = "angry";
+      else if (now < actor.theaterUntil && actor.theaterPose === "chaseDot")
+        symPose = "chaseDot";
+      else if (now < actor.slashUntil && actor.slashPose)
+        symPose = actor.slashPose;
+      else if (now < actor.tickleUntil) symPose = "tickle";
+      else if (now < actor.happyUntil) symPose = "happy";
+      else if (now < actor.extraUntil && actor.extraPose)
+        symPose = actor.extraPose; // 含 idle-laptop：和原生一样闪加号
+      else if (tp === "typing" || tp === "building") symPose = tp;
+      else if (tp === "compacting") symPose = "compacting";
+      else if (tp === "thinking") symPose = "thinking"; // 等待确认时原生也按思考呈现
+      else if (an0 && an0.base === "failed") symPose = "failed";
+      else if (!reduced && now - (actor.lastActiveAt || 0) > 60000)
+        symPose = "sleeping";
+    }
+    // 移植缝：图集宠物也记「睡着了」——原生靠 actor.asleep 在活儿来了 / 用户打字时写 wakeUntil，
+    // 这里睡下时置位；从任何路径醒来都补一个 wakeUntil，伸懒腰才有得播
+    if (symPose === "sleeping") actor.asleep = true;
+    else if (actor.asleep) {
+      actor.asleep = false;
+      if (!(actor.wakeUntil > now)) actor.wakeUntil = now + 960;
+    }
+    var pkg0 = actor.entry && actor.entry.pkg;
+    var hold = !!(actor.dragging || actor.flying || (an0 && an0.drag));
+    var peekOn =
+      !hold &&
+      (polite === "peek" || actor.previewFx === "peek") &&
+      !(an0 && an0.sleep);
+    // 移植缝：托腮思考——原生不拿道具、头顶冒省略号；图集这边把「等待」行（眼睛望向上方、
+    // 毛衣上的点点）借来当思考的身子，相位结束后回到各自的基底
+    if (an0 && !an0.drag) {
+      if (symPose === "thinking") {
+        if (an0.base === "running" && an0.name !== "waiting")
+          an0.enter("waiting", now);
+        actor.thinkBody = true;
+      } else if (actor.thinkBody) {
+        actor.thinkBody = false;
+        if (an0.name === "waiting" && an0.base !== "waiting")
+          an0.enter(an0.base, now);
+      }
+    }
+    // 移植缝：左顾右盼——原生待机时随节拍随机张望（mod30 10/11 向右、24/25 向左），
+    // idle-look 姿态每两拍换一边；图集这边用环视行的左右两帧走同一节拍
+    var liveStage = !(rec && rec.isPreview);
+    var glance = 0;
+    if (
+      an0 &&
+      an0.base === "idle" &&
+      an0.name === "idle" &&
+      !an0.drag &&
+      !an0.sleep
+    ) {
+      if (
+        actor.previewLook ||
+        (liveStage && now < actor.extraUntil && actor.extraPose === "idle-look")
+      )
+        glance = (zuMascotTickIdx + actor.idx) % 4 < 2 ? -1 : 1;
+      else if (liveStage && !reduced) {
+        var mod30 = (zuMascotTickIdx + actor.idx * 7) % 30;
+        glance =
+          mod30 === 10 || mod30 === 11 ? 1 : mod30 === 24 || mod30 === 25 ? -1 : 0;
+      }
+    }
+    // 探头偷看时眼睛往上看（环视行的正上方向）
+    if (an0)
+      an0.glance = glance
+        ? zuPetLookFrame(glance, 0)
+        : peekOn && an0.base === "idle" && !an0.drag
+          ? zuPetLookFrame(0, -1)
+          : null;
+    // 符号节拍与原生同源（全局节拍 + 宠物序号）；减少动态效果时工作火花和原生一样停在常亮那一拍。
+    // 拎起来的时候不叠符号（专用帧自己带表情）；探头在原生姿态链里排在所有符号动作前面，也不叠
+    var symWork =
+      symPose === "typing" || symPose === "idle-laptop" || symPose === "building";
+    var symTick = reduced && symWork ? 0 : zuMascotTickIdx + actor.idx;
+    var symCell =
+      !hold && !peekOn && zuMascotIsSpriteSymbolPose(symPose)
+        ? zuMascotSpriteSymCell()
+        : 0;
+    var syms =
+      symCell > 0
+        ? zuMascotSpriteSymbols(
+            symPose,
+            symTick,
+            pkg0,
+            (symCell * ZU_PET_CELL_W) / actor.cv.width,
+          )
+        : null;
+    var symKey = syms && syms.length
+      ? symPose +
+        "|" +
+        symCell +
+        "|" +
+        syms
+          .map(function (s) {
+            return (
+              (s.at
+                ? "@" + s.at.join(",") + (s.flip ? "f" : "")
+                : s.ax !== undefined
+                  ? s.ax + "," + s.ay + (s.bottom ? "b" : "")
+                  : "h" + s.f.ox + "," + s.f.oy + "," + (s.lift || 0)) +
+              ":" +
+              (s.f.rows || []).join("/")
+            );
+          })
+          .join("|")
+      : "";
+    // 身体动作：符号动作接管图集动作（打盹停在闭眼帧，其余播跳跃/挥手/庆祝），结束时还原
+    var bodyPose = zuMascotSpriteSymbolBody(symPose);
+    if (an0 && !an0.drag) {
+      if (an0.sleep && bodyPose !== "sleep") an0.setSleep(false, now);
+      if (bodyPose === "sleep") {
+        if (!an0.sleep)
+          an0.setSleep(
+            true,
+            now,
+            actor.entry && actor.entry.pkg ? actor.entry.pkg.blinkCol : null,
+          );
+      } else if (bodyPose) {
+        if (an0.base === "idle" && an0.name !== bodyPose)
+          an0.enter(bodyPose, now, bodyPose === "review");
+      } else if (
+        actor.symBody &&
+        an0.base === "idle" &&
+        (an0.name === "jumping" ||
+          an0.name === "waving" ||
+          an0.name === "running-left")
+      ) {
+        an0.enter(an0.base, now);
+      }
+    }
+    actor.symBody = bodyPose;
     var st = actor.adapter.slot ? actor.adapter.slot.state : "";
     if (st !== actor.slotState) {
       actor.slotState = st;
       if (st === "ready") actor.spriteDirty = true;
     }
+    var form = zuMascotSpriteForm(actor, an0, now, reduced, polite);
     var fr = null;
     try {
       fr = actor.adapter.frameAt(now);
     } catch (e3) {}
-    var key = fr ? fr.row + ":" + fr.col : "";
-    // 帧或位置变化才重绘（合同 §10.3）：position 变化由 transform 承担，这里只看帧与脏标记
-    if (actor.spriteDirty || key !== actor.lastDrawKey) {
+    if (form && form.cell) fr = { row: form.cell[0], col: form.cell[1] };
+    var key = (fr ? fr.row + ":" + fr.col : "") + (form ? "#" + form.key : "");
+    // 帧/符号/形变变化才重绘（合同 §10.3）：position 变化由 transform 承担，这里看帧、脏标记与符号
+    if (
+      actor.spriteDirty ||
+      key !== actor.lastDrawKey ||
+      symKey !== actor.lastSymbolKey
+    ) {
       actor.ctx.clearRect(0, 0, actor.cv.width, actor.cv.height);
-      try {
-        actor.adapter.draw(actor.ctx, 0, 0);
-      } catch (e4) {}
+      if (form) {
+        actor.ctx.save();
+        if (form.clipY !== undefined) {
+          actor.ctx.beginPath();
+          actor.ctx.rect(0, 0, actor.cv.width, form.clipY);
+          actor.ctx.clip();
+        }
+        actor.ctx.translate(form.ax + form.tx, form.ay + form.ty);
+        if (form.rot) actor.ctx.rotate(form.rot);
+        actor.ctx.scale(form.kx, form.ky);
+        actor.ctx.translate(-form.ax, -form.ay);
+      }
+      var drawn = form && form.cell ? zuMascotDrawSpriteCell(actor, form.cell) : false;
+      if (!drawn) {
+        try {
+          actor.adapter.draw(actor.ctx, 0, 0);
+        } catch (e4) {}
+      }
+      if (form) actor.ctx.restore();
+      if (syms && syms.length && !hidden)
+        zuMascotDrawSpriteSymbol(
+          actor.ctx,
+          syms,
+          symCell,
+          actor.entry && actor.entry.pkg,
+        );
       actor.lastDrawKey = key;
+      actor.lastSymbolKey = symKey;
       actor.spriteDirty = false;
     }
     var rk = Math.round(actor.x) + "," + Math.round(actor.y);
@@ -5625,9 +6258,34 @@ export function drawMascotPreview(canvas: HTMLCanvasElement, kind: string, pose?
         var ph = PPOSE[pose] || "idle";
         var an = a.adapter && a.adapter.animator;
         var poseChanged = a.lastPreviewPose !== pose;
+        // 移植缝：符号类动作（打盹/音符/指挥棒/激光点/怒符/蓝图/灯泡/旗/火花/爱心/包裹/汗滴）
+        // 在图集宠物上走符号层，帧、格子大小、节拍都与原生同源；预览按钮的 error 对应图集的 failed 行
+        var symPose = pose === "error" ? "failed" : pose;
+        a.previewSymbolPose = zuMascotIsSpriteSymbolPose(symPose)
+          ? symPose
+          : "";
+        a.previewLook = pose === "idle-look";
+        // 移植缝：探头偷看 / 睡醒伸懒腰 / 落地挤压回弹三个按钮在图集宠物上走形变层
+        var fxPose =
+          pose === "peek" || pose === "waking" || pose === "squash" ? pose : "";
+        if (fxPose && a.previewFx !== fxPose) a.previewFxAt = now;
+        a.previewFx = fxPose;
         if (poseChanged) {
           a.lastPreviewPose = pose;
           a.lastPreviewPhase = null;
+          // 换姿态先还原符号动作接管的身体（闭眼/跳跃/挥手），再交给新姿态自己的映射
+          if (an && !an.drag) {
+            if (an.sleep) an.setSleep(false, now);
+            a.thinkBody = false;
+            if (
+              a.symBody &&
+              (an.name === "jumping" ||
+                an.name === "waving" ||
+                an.name === "running-left")
+            )
+              an.enter(an.base, now);
+            a.symBody = "";
+          }
           if (an && a.previewDrag) {
             a.previewDrag = false;
             an.dragEnd(now, { cancel: true });
@@ -6302,6 +6960,49 @@ export function mascotHabitatMode(idx: number): string {
  * n = 画布上一格的像素数，w/h = CSS 尺寸，bw/bh = 画布像素，ratio > 0 表示已对齐物理像素 */
 export function mascotNativeGeometry(isMini: boolean, scalePercent: number, ratio: number) {
   return zuMascotNativeGeometry(isMini, scalePercent, ratio)
+}
+
+/** 图集宠物的符号动作在第 tick 拍叠哪些符号（纯函数，供单测）：与原生同一帧、同一节拍规则；
+ *  pkg 给工位落点（没传按默认估），cellSrc = 一格折成多少源像素 */
+export function mascotSpriteSymbols(
+  pose: string,
+  tick: number,
+  pkg?: {
+    symbolHead?: { cx: number; earY: number }
+    workSpot?: { x: number; y: number; dir: -1 | 1; quillLift?: number }
+  },
+  cellSrc = 4,
+) {
+  return zuMascotSpriteSymbols(pose, tick, pkg, cellSrc)
+}
+
+/** 图集宠物此刻的形变（纯函数，供单测）：actor 只读 previewFx / previewFxAt / squashUntil /
+ *  wakeUntil / dragging / flying / cv / entry.pkg / adapter.version；返回同 zuMascotSpriteForm，null = 不变形 */
+export function mascotSpriteForm(
+  actor: {
+    cv: { width: number; height: number }
+    entry: { pkg: Record<string, unknown> | null } | null
+    previewFx?: string
+    previewFxAt?: number
+    squashUntil?: number
+    wakeUntil?: number
+    dragging?: boolean
+    flying?: boolean
+    squashMark?: number
+    squashAt?: number
+    adapter?: { version: number } | null
+  },
+  an0: { drag?: boolean; sleep?: boolean } | null,
+  now: number,
+  reduced: boolean,
+  polite: string,
+) {
+  return zuMascotSpriteForm(actor, an0, now, reduced, polite)
+}
+
+/** 图集宠物的符号动作接管哪一行身体动作（纯函数，供单测）；空串 = 不接管 */
+export function mascotSpriteSymbolBody(pose: string): string {
+  return zuMascotSpriteSymbolBody(pose)
 }
 
 export interface MascotRect {

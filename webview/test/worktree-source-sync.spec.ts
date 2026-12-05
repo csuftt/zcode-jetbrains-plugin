@@ -25,7 +25,7 @@ vi.mock('@/ipc/bridge', () => ({
 }))
 
 import { useStore, handleResponse } from '@/store/useStore'
-import { resolveWorktreeSource } from '@/utils/worktreeSource'
+import { resolveWorktreeSource, standbyBarVisible } from '@/utils/worktreeSource'
 
 const WT_ROOT = 'C:\\Users\\x\\.zcode\\worktrees\\5de0\\zcode-idea-plugin'
 const SRC = 'G:\\proj\\zcode-idea-plugin'
@@ -119,5 +119,16 @@ describe('缺陷HQ 四轮 store 行为', () => {
       .map((c) => c[0] as { op: string; workspacePath?: string })
       .find((m) => m.op === 'listSessions')
     expect(listReq?.workspacePath).toBe(SRC)
+  })
+})
+
+describe('standbyBarVisible', () => {
+  it('待命条只在没有会话、CLI 支持、没绑到既有副本时显示（输入区渲染、状态卡抬站位共用这个判据）', () => {
+    const base = { currentSessionId: null, worktreeStandby: { supported: true, gitOk: true }, worktreePending: null }
+    expect(standbyBarVisible(base)).toBe(true)
+    expect(standbyBarVisible({ ...base, currentSessionId: 'sess_1' })).toBe(false)
+    expect(standbyBarVisible({ ...base, worktreeStandby: null })).toBe(false)
+    expect(standbyBarVisible({ ...base, worktreeStandby: { supported: false, gitOk: false } })).toBe(false)
+    expect(standbyBarVisible({ ...base, worktreePending: { worktreeRoot: WT_ROOT } as never })).toBe(false)
   })
 })

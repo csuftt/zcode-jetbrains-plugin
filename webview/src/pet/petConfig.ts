@@ -17,6 +17,12 @@ export const PET_RADIUS_MIN = 80
 export const PET_RADIUS_MAX = 600
 export const PET_HABITAT_MAX = 10
 
+/** 0.4.9 换形象：旧内置包键迁移到新宠物，保住用户的启用状态与拖拽位置 */
+export const PET_LEGACY_PACK_KEYS: Record<string, string> = {
+  'builtin-zbot': 'builtin-pane',
+  'builtin-gooey': 'builtin-zippy',
+}
+
 /** 默认阵容：仅 GLM 小智（对齐上游新用户默认；其余物种在设置页自选）*/
 export function defaultRoster(): PetRoster {
   return { glm: true, clawd: false, cat: false, dragon: false, whale: false, mini: false }
@@ -65,7 +71,9 @@ export function normalizePetConfig(raw: unknown): PetConfig {
   const placement: PetPlacement = o.placement === 'free' ? 'free' : 'composer'
   const scale = Number(o.scalePercent)
   const enabledPacks = Array.isArray(o.enabledPacks)
-    ? [...new Set(o.enabledPacks.filter((k): k is string => typeof k === 'string' && k.length > 0))].slice(0, PET_MAX_VISIBLE)
+    ? [...new Set(o.enabledPacks
+        .filter((k): k is string => typeof k === 'string' && k.length > 0)
+        .map((k) => PET_LEGACY_PACK_KEYS[k] ?? k))].slice(0, PET_MAX_VISIBLE)
     : base.enabledPacks
   // 旧配置没有 roster：已有图集宠物时保持原样（不额外加原生物种），否则用默认阵容
   const roster =
@@ -80,7 +88,10 @@ export function normalizePetConfig(raw: unknown): PetConfig {
   if (o.freePositions && typeof o.freePositions === 'object' && !Array.isArray(o.freePositions)) {
     for (const [k, v] of Object.entries(o.freePositions as Record<string, unknown>)) {
       const p = normalizePosition(v)
-      if (p && typeof k === 'string' && k.length > 0) freePositions[k] = p
+      if (p && typeof k === 'string' && k.length > 0) {
+        const key = PET_LEGACY_PACK_KEYS[k] ?? k
+        if (!freePositions[key]) freePositions[key] = p
+      }
     }
   }
   return {

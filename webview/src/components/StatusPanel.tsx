@@ -20,13 +20,15 @@
  * - 文件项点击在 IDEA 编辑器打开；行尾 diff 按钮弹该文件编辑内容的前后对比
  */
 
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { useEffect, useMemo, useRef, useState, type CSSProperties } from 'react'
 import { useTranslation } from 'react-i18next'
 import { createPortal } from 'react-dom'
 import { useStore } from '@/store/useStore'
 import { sendToJava } from '@/ipc/bridge'
 import { getAgentToolOutput } from '@/utils/parseStatus'
 import { mergeBackgroundWorks } from '@/utils/backgroundTask'
+import { petDockBandClearance, petDockPanelClearance, usePetDockLevel, useReplyDividerAbove } from '@/pet/dock'
+import { standbyBarVisible } from '@/utils/worktreeSource'
 import { BackgroundTaskList } from './BackgroundTaskList'
 import type { AgentItem, BackgroundWorkSummary } from '@/types/messages'
 import '../styles/status-panel.less'
@@ -65,12 +67,26 @@ export function StatusPanel() {
   const openSubagentReport = useStore((s) => s.openSubagentReport)
   const messages = useStore((s) => s.messages)
   const statusPanelCollapsed = useStore((s) => s.statusPanelCollapsed)
+  // 像素宠物停在本卡上沿：卡上方给宠物让出站位（随宠物大小变）；折叠时不渲染本卡，站位改由输入区让
+  const petClearance = petDockPanelClearance(usePetDockLevel())
+  // worktree 待命条也在这个站位里时（InputBox 把它渲染进本卡上方，不再在卡下单占一行），
+  // 宠物小、站位容不下整条就抬到容得下
+  const standbyBar = useStore(standbyBarVisible)
+  const bandClearance = petDockBandClearance(petClearance, standbyBar)
   const [openTab, setOpenTab] = useState<TabType | null>(null)
   const [bgSubTab, setBgSubTab] = useState<BgSubTab>('sub')
   // 子代理取消两段式确认（防误点：× 与展开箭头相邻且停止不可逆）：首击只进确认态
   // （× 变「确认停止？」红色文字按钮），再击才发取消；鼠标离开条目/popover 收起即还原
   const [confirmCancelId, setConfirmCancelId] = useState<string | null>(null)
   const panelRef = useRef<HTMLDivElement>(null)
+  // 宠物停在本卡上沿时，站位顶上那条分隔线只在上一条回复的底部分隔线滚到看不见时才要
+  // （线在站位顶上，离卡上沿正好是让出的站位高度）。折叠时本卡不渲染，测量要跟着停：
+  // 再展开是新节点，得让监听重新抓一次锚点
+  const replyDividerAbove = useReplyDividerAbove(
+    panelRef,
+    !statusPanelCollapsed && bandClearance > 0,
+    bandClearance,
+  )
   // popover 用 fixed 定位（脱离父级 overflow:hidden 裁剪），位置由 tab 行的 rect 计算
   const [popoverPos, setPopoverPos] = useState<{ left: number; bottom: number } | null>(null)
 
@@ -189,7 +205,11 @@ export function StatusPanel() {
   if (statusPanelCollapsed) return null
 
   return (
-    <div className="status-panel" ref={panelRef}>
+    <div
+      className={`status-panel${bandClearance > 0 && !replyDividerAbove ? ' status-panel--divider' : ''}`}
+      ref={panelRef}
+      style={bandClearance ? ({ '--pet-dock-clearance': `${bandClearance}px` } as CSSProperties) : undefined}
+    >
       <div className="status-panel-tabs">
         {/* 任务 tab */}
         <div

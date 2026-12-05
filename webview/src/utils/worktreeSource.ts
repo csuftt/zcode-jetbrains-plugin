@@ -50,3 +50,15 @@ export function resolveWorktreeSource(st: StandbySourceContext | null | undefine
   }
   return undefined
 }
+
+/**
+ * worktree 待命条显不显示：待命（没会话）+ CLI 支持 + 没绑到既有副本。
+ * InputBox 按它渲染待命条，StatusPanel 按它决定站位要不要容下待命条——两处必须是同一个判据。
+ */
+export function standbyBarVisible(st: {
+  currentSessionId: string | null
+  worktreeStandby: { supported: boolean } | null
+  worktreePending: unknown
+}): boolean {
+  return !st.currentSessionId && !!st.worktreeStandby?.supported && !st.worktreePending
+}
