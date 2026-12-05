@@ -43,6 +43,7 @@ import { resolveWsColorIndex } from '@/utils/wsColors'
 import { readNewSessionConfig } from '@/utils/newSessionConfig'
 import { extractTitleExcerpt } from '@/utils/titleExcerpt'
 import { resolveWorktreeSource } from '@/utils/worktreeSource'
+import { cancelForceRepaint, scheduleForceRepaint, watchFullscreenOverlays } from '@/utils/forceRepaint'
 import { APP_VERSION } from '@/version/version'
 import './styles/global.less'
 import './styles/buttons.less'
@@ -356,14 +357,21 @@ export default function App() {
     return () => clearTimeout(timer)
   }, [sessionTitleRegenError, clearSessionTitleRegenError])
 
-  // JCEF OSR 脏区漏报兜底（平台缺陷，PyCharm 2026.2 / JCEF 144 真机双向复现）：整页
-  // 视图切换时 Chromium 只上报新内容的脏区，被 display:none 移除的合成层（欢迎页
-  // filter/backdrop-filter、输入框 will-change）所在区域不上报，Java 侧只按脏区拷贝
-  // 共享内存帧 → 下半屏保留上一帧。切完视图让 Java 调一次 cefBrowser.invalidate()
-  // 强制整帧重画（与平台 resize pusher 同款原语），内容不变故不闪。
+  // JCEF OSR 残帧兜底（平台缺陷，PyCharm 2026.2 / JCEF 144 真机双向复现）：整页
+  // 视图切换、全屏遮罩弹窗开合这类整屏内容变更后，Swing 侧会留着上一帧的局部像素，
+  // 由宿主 forceRepaint 整帧重画并整帧拷贝（handleForceRepaint）。发的时机与合并见
+  // utils/forceRepaint。首次挂载不发——页面新载入无残帧，且此时桥可能尚未注入。
+  const prevViewRef = useRef(currentView)
   useEffect(() => {
-    sendToJava({ op: 'forceRepaint' })
+    if (prevViewRef.current === currentView) return
+    prevViewRef.current = currentView
+    // 视图又切走时撤掉还没发出的请求，由下一个视图的 effect 重新排
+    scheduleForceRepaint()
+    return cancelForceRepaint
   }, [currentView])
+
+  // 全屏遮罩弹窗开合同样触发（压缩摘要、子代理详情、大图预览等，见 FULLSCREEN_OVERLAY_SELECTOR）
+  useEffect(() => watchFullscreenOverlays(), [])
 
   // 会话标题推给 Java 作标签 tooltip（标签本身保持「会话N」编号）。
   // workspacePath 同推驱动标签色块（统一配色 2026-11-02）：有会话=会话归属目录；

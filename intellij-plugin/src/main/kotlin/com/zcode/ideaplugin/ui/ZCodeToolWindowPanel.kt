@@ -421,6 +421,16 @@ class ZCodeToolWindowPanel(
          *  "Provider authentication failed." 归类文案，原始报文只在 stderr 第一现场）*/
         internal var lastBackendApiError: Pair<Long, String>? = null
 
+        /** forceRepaint 尺寸抖动：视口高度减 1 与还原之间的间隔（给 CEF 按减 1 后的尺寸出一帧）*/
+        private const val FORCE_REPAINT_RESTORE_DELAY_MS = 100
+
+        /** forceRepaint 整帧拷贝：触发后陆续到达的帧同样会被合并，故按此间隔反复拷、共这么多次（约 2s）*/
+        private const val FORCE_REPAINT_FULL_COPY_INTERVAL_MS = 100
+        private const val FORCE_REPAINT_FULL_COPY_ATTEMPTS = 20
+
+        /** 整帧拷贝连续失败到这次数就停（形态不符或本地调用异常，不反复打扰）*/
+        private const val FORCE_REPAINT_FULL_COPY_MAX_FAILURES = 3
+
         /** openExternal 的目标（设置页开源支持区块，前端复制展示用同地址字面量）*/
         const val GITHUB_REPO_URL = "https://github.com/csuftt/zcode-jetbrains-plugin"
 
@@ -2633,6 +2643,13 @@ if (!window.__ZCODE_LOG_HOOK__) {
         try {
             busyRetry.shutdown()
         } catch (_: Exception) {}
+        // forceRepaint 的还原与整帧拷贝定时器随面板释放停掉（JCEF 一并释放，无需还原）
+        try {
+            forceRepaintRestoreTimer?.stop()
+            forceRepaintFullCopyTimer?.stop()
+        } catch (_: Exception) {}
+        forceRepaintRestoreTimer = null
+        forceRepaintFullCopyTimer = null
         try {
             // 内嵌浏览器是全局共享单例：只摘除挂载（还原 TW 宽度），实例交由 Service 释放
             if (embeddedSplit != null) {
@@ -9307,30 +9324,126 @@ if (!window.__ZCODE_LOG_HOOK__) {
     }
 
     /**
-     * op=forceRepaint — 整页视图切换后强制 JCEF 整帧重画。
-     *
-     * 平台侧缺陷（PyCharm 2026.2.3 / JBR 25 / JCEF 144 真机，双向复现）：JBCefNativeOsrHandler
-     * 只按 Chromium 上报的 dirty rects 把共享内存帧拷进缓存，聊天↔历史整块 display:none
-     * 切换时被移除的合成层（欢迎页 filter/backdrop-filter、输入框 will-change）所在区域
-     * 不上报脏区，下半屏保留上一帧。平台自己的 resize pusher（JBCefOsrHandler$1）就是
-     * 反复调 CefBrowser.invalidate() 强制出整帧；2023.3 编译面 invalidate 仍是 protected，
-     * 故走同族的 wasResized(同尺寸)——JBCefOsrComponent.reshape 同款通知，整帧重画且
-     * 内容/布局不变，无闪动。
+     * op=forceRepaint — JCEF OSR 残帧兜底（平台缺陷，PyCharm 2026.2 / JCEF 144 真机复现）。
+     * 整屏内容变更（整页视图切换、全屏遮罩弹窗开合，前端见 utils/forceRepaint）后 Swing 侧会留着
+     * 上一帧的局部像素，这里两手一起下：
+     *   1. 尺寸抖动：视口高度先减 1、隔 FORCE_REPAINT_RESTORE_DELAY_MS 再还原，逼 Chromium 出两帧
+     *      整帧（同尺寸再调 wasResized 视口没变，仍只画自算的脏区）。**只在本页面首次触发抖一次**：
+     *      抖动本身是整页闪动（2026-12-07 用户反馈子代理长跑期间反复触发时周期性闪），之后视为
+     *      窗口已打开不再动尺寸，残帧防护交给下面的整帧拷贝；
+     *   2. 整帧拷贝：远端 JCEF 合并帧时会丢中间帧的脏区（见 JcefFullFrameCopy），触发后一段时间内
+     *      反复把当前帧按整帧拷进 Swing 侧的图；非远端形态自动跳过。
+     * 前端在新内容首帧画完后才发本 op：那一帧可能很重，本请求若排在它后面，减 1 与还原会被合并处理。
      */
+    /** 尺寸抖动的一次性闸门：false=本页面还没抖过。首个触发的抖动即视作「窗口打开时」的那次 */
+    private var forceRepaintJitterDone = false
+
+    /** 尺寸抖动的还原定时器（EDT）：新一轮抖动开始时停掉未到期的上一轮，防把新一轮的减 1 提前还原 */
+    private var forceRepaintRestoreTimer: javax.swing.Timer? = null
+
+    /** 整帧拷贝定时器（EDT），随新一轮触发重新计时 */
+    private var forceRepaintFullCopyTimer: javax.swing.Timer? = null
+
+    /** 浏览器组件的 OSR handler 反射面：null = 还没建或形态不符（每次触发再试一次，开销可忽略）*/
+    private var forceRepaintFullCopy: JcefFullFrameCopy? = null
+
+    /** 建没建成都只报一次日志 */
+    private var forceRepaintFullCopyReported = false
+    private var forceRepaintFullCopyFailures = 0
+
     private fun handleForceRepaint(): JsonObject {
         if (!::jbCefBrowser.isInitialized) return buildJsonObject {}
         SwingUtilities.invokeLater {
+            if (disposed) return@invokeLater
+            // 排查用：触发源在前端只有视图切换/弹窗开合，运行期若反复出现据此定位（debug 级）
+            log.debug("[forceRepaint] trigger (jitter ${if (forceRepaintJitterDone) "skipped" else "armed"})")
             try {
-                val comp = jbCefBrowser.component
-                val w = comp.width
-                val h = comp.height
-                // 未布局（懒加载/刚建标签）时尺寸可能为 0，零尺寸 resize 会打乱 CEF 视图
-                if (w > 0 && h > 0) jbCefBrowser.cefBrowser.wasResized(w, h)
+                // 抖动只在首次触发做：之后窗口已打开，反复抖是整页闪动，只走整帧拷贝
+                if (!forceRepaintJitterDone) {
+                    val comp = jbCefBrowser.component
+                    val w = comp.width
+                    val h = comp.height
+                    // 未布局（懒加载/刚建标签）时尺寸可能为 0，零尺寸 resize 会打乱 CEF 视图；
+                    // 此时闸门不落，留给下一次触发再抖
+                    if (w > 0 && h > 1) {
+                        forceRepaintJitterDone = true
+                        forceRepaintRestoreTimer?.stop()
+                        jbCefBrowser.cefBrowser.wasResized(w, h - 1)
+                        val timer = javax.swing.Timer(FORCE_REPAINT_RESTORE_DELAY_MS) { restoreAfterForceRepaint() }
+                        timer.isRepeats = false
+                        forceRepaintRestoreTimer = timer
+                        timer.start()
+                    }
+                }
+                startFullFrameCopies()
             } catch (e: Exception) {
                 log.debug("[forceRepaint] wasResized failed: ${e.message}")
             }
         }
         return buildJsonObject {}
+    }
+
+    /** 抖动收尾：还原到组件当下尺寸（期间组件若被真实 resize，以当下为准，不回放旧尺寸）*/
+    private fun restoreAfterForceRepaint() {
+        forceRepaintRestoreTimer = null
+        if (disposed || !::jbCefBrowser.isInitialized) return
+        try {
+            val comp = jbCefBrowser.component
+            if (comp.width > 0 && comp.height > 0) jbCefBrowser.cefBrowser.wasResized(comp.width, comp.height)
+        } catch (e: Exception) {
+            log.debug("[forceRepaint] restore failed: ${e.message}")
+        }
+    }
+
+    /** 整帧拷贝：立即一次，其后按间隔重试到次数用尽；新一轮触发到来则重新计时 */
+    private fun startFullFrameCopies() {
+        forceRepaintFullCopyTimer?.stop()
+        forceRepaintFullCopyTimer = null
+        if (forceRepaintFullCopy == null) {
+            var skipReason = "unknown"
+            val created = try {
+                JcefFullFrameCopy.create(jbCefBrowser.component) { skipReason = it }
+            } catch (e: Exception) {
+                skipReason = e.toString()
+                null
+            }
+            forceRepaintFullCopy = created
+            // 结果只报一次：真机验证残帧时据此判断本机走的是哪条路。没建成的下次触发再试
+            if (!forceRepaintFullCopyReported) {
+                forceRepaintFullCopyReported = true
+                log.info("[forceRepaint] full-frame copy ${if (created != null) "enabled" else "skipped: $skipReason"}")
+            }
+        }
+        val fullCopy = forceRepaintFullCopy ?: return
+        copyFullFrame(fullCopy)
+        var remaining = FORCE_REPAINT_FULL_COPY_ATTEMPTS - 1
+        val timer = javax.swing.Timer(FORCE_REPAINT_FULL_COPY_INTERVAL_MS) { event ->
+            val source = event.source as javax.swing.Timer
+            if (disposed || remaining <= 0) {
+                source.stop()
+                return@Timer
+            }
+            remaining--
+            if (!copyFullFrame(fullCopy)) source.stop()
+        }
+        forceRepaintFullCopyTimer = timer
+        timer.start()
+    }
+
+    /** 拷一次，返回是否还值得继续（连续失败到上限即停）。当前没有帧可拷不算失败 */
+    private fun copyFullFrame(fullCopy: JcefFullFrameCopy): Boolean {
+        return try {
+            fullCopy.attempt()
+            forceRepaintFullCopyFailures = 0
+            true
+        } catch (e: Exception) {
+            forceRepaintFullCopyFailures++
+            val goOn = forceRepaintFullCopyFailures < FORCE_REPAINT_FULL_COPY_MAX_FAILURES
+            val message = "[forceRepaint] full copy failed (${forceRepaintFullCopyFailures}/$FORCE_REPAINT_FULL_COPY_MAX_FAILURES): $e"
+            // 停用时提一级：这条路失效后只剩尺寸抖动，残帧会变多
+            if (goOn) log.debug(message) else log.info(message)
+            goOn
+        }
     }
 
     /** 处理前端的 askUserResponse（用户选择后回传，转发 Service 层协调器）*/

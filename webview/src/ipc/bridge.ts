@@ -2840,6 +2840,12 @@ flowchart LR
     case 'gotoSession':
       // mock：跳转会话 ack（dev 无多标签宿主，仅防误报"mock 不支持 op"错误条）
       return { op: 'gotoSessionOpened' }
+    case 'forceRepaint':
+      // 纯宿主副作用（JCEF 整帧重画），真实侧也不回包：静默。App 挂载即发本 op，而生产
+      // 冷启动的桥注入（onLoadStart/onLoadEnd → invokeLater）可能晚于 React 首轮 effect
+      // ——缺分支则启动即弹红条「mock 不支持 op: forceRepaint」（2026-12-05 真机，IDE
+      // 启动风暴期 EDT 忙时复现）
+      return null
     case '__jsLog':
       // 诊断日志：桥未就绪期落 mock 时静默吞掉（mock 分支缺失会弹"mock 不支持 op"）
       return { op: '__jsLogAck' }
