@@ -3363,8 +3363,10 @@ export const useStore = create<StoreState>((set, get) => ({
       sessionId,
       messageId,
       worktreeIntent: intent,
-      // 父会话落位目录（Java 侧 "new" 编排定位父执行根的兜底，注册表未收录的会话用）
-      workspacePath: get().activeWorkspacePath || get().projectPath,
+      // 父会话目录（Java 侧 "new" 编排定位父执行根的兜底，注册表未收录的会话用）：取
+      // 会话归属轴 currentWorkspacePath（跟会话走），不取标签落位轴 activeWorkspacePath
+      // ——落位随 chips 切换漂移，chips 切到别的目录后副本会建到那个目录的仓库上
+      workspacePath: get().currentWorkspacePath || get().activeWorkspacePath || get().projectPath,
     })
   },
 
@@ -5894,16 +5896,26 @@ export function handleResponse(
         if (wtMeta) {
           set({ worktreeMetaBySession: { ...get().worktreeMetaBySession, [msg.forkedSessionId]: wtMeta } })
         }
-        const parentTitle = get()
-          .sessions.find((s) => s.sessionId === (msg.parentSessionId ?? get().currentSessionId))
-          ?.title?.trim()
+        const parentId = msg.parentSessionId ?? get().currentSessionId
+        // 父标题：标签当前作用域列表 > 跨目录标题缓存。chips 切到别的目录后父会话不在
+        // sessions 里，此前直接掉到光杆「Fork」并盖掉服务端的「Fork of …」自动命名
+        const parentTitle =
+          get().sessions.find((s) => s.sessionId === parentId)?.title?.trim() ||
+          (parentId ? peekSessionTitle(parentId)?.trim() : undefined)
         get().renameSession(msg.forkedSessionId, parentTitle ? `Fork of ${parentTitle}` : 'Fork')
         // fork 会话落位目录（2026-11-14 真机反馈）：归属=worktree 源工作区。worktree
         // 路径不在目录 chips 列表，落它=「匿名目录」scope（历史页单条、色块无主、chips
         // 不高亮）——落位/历史页 scope/目录归属全按源目录语义；执行根仍由会话自身目录
         // 承载（selectSession 后 currentWorkspacePath=worktree cwd，消息/链接化不受影响）。
-        // here 无 worktree 元数据=发起标签的激活目录（原语义不变）
-        const openWs = wtMeta?.sourceWorkspace || msg.workspace || get().activeWorkspacePath || get().projectPath
+        // here 无 worktree 元数据=父会话所在目录（服务端继承父会话 directory）：取会话
+        // 归属轴而非标签落位轴——落位随 chips 切换漂移，新标签按别的目录首拉列表找
+        // 不到 fork 会话，落成空会话标签
+        const openWs =
+          wtMeta?.sourceWorkspace ||
+          msg.workspace ||
+          get().currentWorkspacePath ||
+          get().activeWorkspacePath ||
+          get().projectPath
         get().openSessionNewTab(msg.forkedSessionId, openWs)
         get().loadSessions()
       }

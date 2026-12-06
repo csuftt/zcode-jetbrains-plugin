@@ -37,13 +37,18 @@ import '@/i18n/config'
 import { sendToJava } from '@/ipc/bridge'
 import { MessageBubble } from '@/components/MessageBubble'
 import { isHiddenSyntheticMessage } from '@/utils/parseNotification'
-import { useStore, handleResponse } from '@/store/useStore'
+import { getPersisted } from '@/utils/persist'
+import { useStore, handleResponse, peekSessionTitle } from '@/store/useStore'
 import type { ZCodeMessage } from '@/types/messages'
 
+// Map 桩（非空实现）：分叉自动命名走 persist 通道，断言要能读回写入的标题
+const storage = new Map<string, string>()
 Object.defineProperty(window, 'localStorage', {
   value: {
-    getItem: () => null, setItem: () => {}, removeItem: () => {},
-    clear: () => {}, get length() { return 0 }, key: () => null,
+    getItem: (k: string) => storage.get(k) ?? null,
+    setItem: (k: string, v: string) => { storage.set(k, v) },
+    removeItem: (k: string) => { storage.delete(k) },
+    clear: () => storage.clear(), get length() { return storage.size }, key: () => null,
   },
   configurable: true,
   writable: true,
@@ -86,8 +91,13 @@ const completedReply: ZCodeMessage = {
 
 beforeEach(() => {
   vi.clearAllMocks()
+  storage.clear()
   useStore.getState().init()
-  useStore.setState({ currentSessionId: SID, streaming: false, forkBusy: false })
+  // 守卫用例留下的拦截态一并复位：streamingMessageId/editReplay 非空会让后续
+  // forkFromMessage 被消息级守卫拦下（不发请求）
+  useStore.setState({
+    currentSessionId: SID, streaming: false, streamingMessageId: null, forkBusy: false, editReplay: null,
+  })
 })
 afterEach(cleanup)
 
@@ -259,13 +269,18 @@ describe('历史列表 fork 会话徽标', () => {
   })
 })
 
-describe('分叉落位归属目录（2026-11-14 真机反馈）', () => {
-  /** 收集 sendToJava 收到的 gotoSession 请求 */
-  function gotoRequests() {
+describe('分叉落位归属目录（2026-11-14 真机反馈；缺陷IP）', () => {
+  /** 收集 sendToJava 收到的指定 op 请求 */
+  function requestsOf(op: string) {
     return (sendToJava as ReturnType<typeof vi.fn>).mock.calls
       .map((c) => c[0] as Record<string, unknown>)
-      .filter((r) => r.op === 'gotoSession')
+      .filter((r) => r.op === op)
   }
+  const gotoRequests = () => requestsOf('gotoSession')
+  const forkRequests = () => requestsOf('forkSession')
+  const sessionInfo = (sessionId: string, title: string, workspacePath: string) => ({
+    sessionId, title, workspacePath, status: 'idle', mode: 'build', createdAt: 1, updatedAt: 2,
+  })
 
   it('worktree 分叉落位源工作区：gotoSession 带 meta.sourceWorkspace 而非 worktree cwd', () => {
     // worktree 路径不在目录 chips 列表：落它=「匿名目录」scope（历史页单条、色块无主）
@@ -296,11 +311,32 @@ describe('分叉落位归属目录（2026-11-14 真机反馈）', () => {
     expect(useStore.getState().forkBusy).toBe(false)
   })
 
-  it('无 worktree 元数据（当前目录分叉）：回落发起标签激活目录，原语义不变', () => {
+  it('当前目录分叉：落位取父会话所在目录，不随标签 chips 切到的目录', () => {
+    // 缺陷IP 真机：chips 切到别的目录后分叉，新标签按那个目录首拉列表，里面没有
+    // fork 会话 → 空会话标签；fork 会话其实建在父会话目录下（服务端继承 directory）
+    useStore.setState({
+      projectPath: 'G:/mock',
+      activeWorkspacePath: 'E:/chips-switched',
+      currentSessionId: 'sess_plain',
+      currentWorkspacePath: 'G:/repo/idea-plugin',
+      sessions: [sessionInfo('sess_other', '别的目录的会话', 'E:/chips-switched')] as never,
+      forkBusy: true,
+    })
+    handleResponse({
+      op: 'sessionForked', forkedSessionId: 'sess_fork_plain', parentSessionId: 'sess_plain',
+    } as never, useStore.setState, useStore.getState)
+    const goto = gotoRequests()
+    expect(goto.length).toBeGreaterThan(0)
+    expect(goto.at(-1)?.sessionId).toBe('sess_fork_plain')
+    expect(goto.at(-1)?.workspacePath).toBe('G:/repo/idea-plugin')
+  })
+
+  it('父会话目录未知（currentWorkspacePath 空）：回落发起标签落位目录', () => {
     useStore.setState({
       projectPath: 'G:/mock',
       activeWorkspacePath: 'E:/work/other',
       currentSessionId: 'sess_plain',
+      currentWorkspacePath: '',
       sessions: [],
       forkBusy: true,
     })
@@ -309,5 +345,52 @@ describe('分叉落位归属目录（2026-11-14 真机反馈）', () => {
     const goto = gotoRequests()
     expect(goto.length).toBeGreaterThan(0)
     expect(goto.at(-1)?.workspacePath).toBe('E:/work/other')
+  })
+
+  it('分叉请求的父目录兜底取父会话所在目录（新 worktree 分叉定位父执行根）', () => {
+    useStore.setState({
+      projectPath: 'G:/mock',
+      activeWorkspacePath: 'E:/chips-switched',
+      currentSessionId: 'sess_plain',
+      currentWorkspacePath: 'G:/repo/idea-plugin',
+    })
+    useStore.getState().forkFromMessage('sess_plain', 'msg_reply_b', 'new')
+    const req = forkRequests().at(-1)
+    expect(req?.worktreeIntent).toBe('new')
+    expect(req?.workspacePath).toBe('G:/repo/idea-plugin')
+  })
+
+  it('chips 切到别的目录后父会话不在列表：命名用跨目录标题缓存兜底，不退化成「Fork」', () => {
+    // 父会话先在本目录列表出现过（喂入跨目录标题缓存），随后 chips 切走、列表被替换
+    handleResponse({
+      op: 'listSessions',
+      sessions: [sessionInfo('sess_parent_cached', '关于60#是否需询问用户', 'G:/repo/idea-plugin')],
+    } as never, useStore.setState, useStore.getState)
+    expect(peekSessionTitle('sess_parent_cached')).toBe('关于60#是否需询问用户')
+    useStore.setState({
+      activeWorkspacePath: 'E:/chips-switched',
+      currentSessionId: 'sess_parent_cached',
+      currentWorkspacePath: 'G:/repo/idea-plugin',
+      sessions: [],
+      forkBusy: true,
+    })
+    handleResponse({
+      op: 'sessionForked', forkedSessionId: 'sess_fork_named', parentSessionId: 'sess_parent_cached',
+    } as never, useStore.setState, useStore.getState)
+    expect(getPersisted('zcode.sessionTitle.sess_fork_named')).toBe('Fork of 关于60#是否需询问用户')
+  })
+
+  it('父会话在列表时命名取列表标题（列表优先于缓存）', () => {
+    useStore.setState({
+      activeWorkspacePath: 'G:/repo/idea-plugin',
+      currentSessionId: 'sess_parent_listed',
+      currentWorkspacePath: 'G:/repo/idea-plugin',
+      sessions: [sessionInfo('sess_parent_listed', '列表里的标题', 'G:/repo/idea-plugin')] as never,
+      forkBusy: true,
+    })
+    handleResponse({
+      op: 'sessionForked', forkedSessionId: 'sess_fork_listed', parentSessionId: 'sess_parent_listed',
+    } as never, useStore.setState, useStore.getState)
+    expect(getPersisted('zcode.sessionTitle.sess_fork_listed')).toBe('Fork of 列表里的标题')
   })
 })
