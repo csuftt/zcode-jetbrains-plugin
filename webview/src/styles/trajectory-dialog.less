@@ -28,7 +28,7 @@
   }
 
   &__hint {
-    font-size: 11px;
+    font-size: 10.5px;
     color: var(--text-muted);
     font-variant-numeric: tabular-nums;
     flex: 1;
@@ -78,7 +78,7 @@
     justify-content: center;
     gap: 8px;
     color: var(--text-muted);
-    font-size: 12px;
+    font-size: 11.5px;
 
     .codicon {
       font-size: 22px;
@@ -151,7 +151,7 @@
     border: none;
     cursor: pointer;
     color: var(--text-secondary);
-    font-size: 11.5px;
+    font-size: 11px;
     text-align: left;
 
     &:hover {
@@ -196,7 +196,7 @@
   &__model {
     color: var(--text-primary);
     font-family: var(--font-mono, monospace);
-    font-size: 11px;
+    font-size: 10.5px;
     flex-shrink: 0;
   }
 
@@ -229,7 +229,7 @@
     font-variant-numeric: tabular-nums;
     color: var(--text-muted);
     font-family: var(--font-mono, monospace);
-    font-size: 11px;
+    font-size: 10.5px;
   }
 }
 
@@ -405,7 +405,7 @@
 /* ===== 单条调用详情弹窗（叠加在列表弹窗之上，z-index 更高）===== */
 
 .traj-detail-overlay {
-  z-index: 1010; /* 列表弹窗 .modal-overlay 是 1000，详情层叠其上 */
+  z-index: 1300; /* 上下文明细弹层是 1200，轨迹详情叠在其上 */
 }
 
 /* 双类提升特异性：与 .modal-content 的 max-width:420px/padding:20px 竞争，不依赖打包顺序 */

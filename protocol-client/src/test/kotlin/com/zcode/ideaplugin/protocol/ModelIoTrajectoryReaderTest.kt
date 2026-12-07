@@ -228,6 +228,51 @@ class ModelIoTrajectoryReaderTest {
     }
 
     @Test
+    fun `上下文构成：取最近主回合的 system 与 tools`() {
+        val main = """
+            {"type":"model_io","sessionId":"$sessionId","requestId":"m1","startedAt":"2026-10-12T02:00:00.000Z",
+             "querySource":"main_turn","model":{"modelId":"GLM-5.3","providerId":"bigmodel","role":"main"},
+             "request":{"body":{
+               "system":[{"type":"text","text":"abc"},{"type":"text","text":"de"}],
+               "tools":[
+                 {"name":"Read","description":"read file","input_schema":{}},
+                 {"name":"mcp__server__tool","description":"mcp tool","input_schema":{"a":1}},
+                 {"name":"browser_click","description":"page tool","input_schema":{}}
+               ]}},
+             "response":{"usage":{"inputTokens":1000,"outputTokens":50}}}
+        """.trimIndent()
+        // 更晚的 compact 记录必须被忽略
+        val compact = """
+            {"type":"model_io","sessionId":"$sessionId","requestId":"c1","startedAt":"2026-10-12T03:00:00.000Z",
+             "querySource":"compact","model":{"modelId":"GLM-5.3","role":"compact"},
+             "request":{"body":{"system":[{"type":"text","text":"compact-system"}],
+               "tools":[{"name":"Bash","description":"x","input_schema":{}}]}}}
+        """.trimIndent()
+        writeModelIo(tempDir, lines = listOf(main, compact))
+
+        val c = ModelIoTrajectoryReader.readCompositionFrom(listOf(tempDir), sessionId)
+        assertNotNull(c)
+        assertEquals("m1", c!!.requestId)
+        assertEquals("GLM-5.3", c.modelId)
+        assertEquals(1000L, c.inputTokens)
+        assertEquals(5L, c.systemChars)
+        assertEquals(3, c.toolCount)
+        assertEquals(listOf("mcp__server__tool", "browser_click", "Read"), c.tools.map { it.name })
+        assertEquals(listOf("mcp", "page", "builtin"), c.tools.map { it.group })
+        assertTrue(c.tools[0].chars >= c.tools[2].chars)
+    }
+
+    @Test
+    fun `上下文构成：无主回合记录返回 null`() {
+        val compact = """
+            {"type":"model_io","sessionId":"$sessionId","requestId":"c1","startedAt":"2026-10-12T03:00:00.000Z",
+             "querySource":"compact","request":{"body":{"system":"x","tools":[]}}}
+        """.trimIndent()
+        writeModelIo(tempDir, lines = listOf(compact))
+        assertEquals(null, ModelIoTrajectoryReader.readCompositionFrom(listOf(tempDir), sessionId))
+    }
+
+    @Test
     fun `错误记录带 error 信封`() {
         val line = """
             {"type":"model_io","sessionId":"$sessionId","requestId":"r1","startedAt":"2026-10-12T01:00:00.000Z",

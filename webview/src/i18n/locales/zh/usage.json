@@ -202,17 +202,62 @@
     "close": "关闭",
     "tabs": {
       "overview": "概览",
+      "composition": "构成",
       "compaction": "压缩记录",
-      "turns": "逐轮"
+      "activity": "活动",
+      "turns": "逐轮",
+      "trajectory": "轨迹"
     },
     "usage": {
       "title": "上下文用量",
       "threshold": "自动压缩阈值 {{percent}}%（≈ {{tokens}}）"
     },
+    "kpi": {
+      "turns": "轮次",
+      "requests": "模型请求",
+      "toolCalls": "工具调用",
+      "totalTokens": "Token 总量",
+      "cacheHit": "缓存命中",
+      "avgTtft": "平均首字"
+    },
+    "timing": {
+      "title": "耗时构成",
+      "ttft": "首字等待",
+      "generation": "模型生成",
+      "tools": "工具执行",
+      "active": "活跃时长 {{value}}",
+      "avgTtft": "平均首字 {{value}}",
+      "tps": "TPS {{value}} tok/s",
+      "empty": "暂无耗时数据"
+    },
+    "models": {
+      "title": "模型明细",
+      "colModel": "模型",
+      "colTokens": "Token 用量",
+      "colRequests": "请求",
+      "colSpeed": "平均速度",
+      "colErrors": "错误",
+      "empty": "暂无模型用量"
+    },
     "composition": {
       "title": "构成明细",
       "note": "按字符占比分摊，数值为估算",
       "empty": "暂无构成明细（对话后将显示）"
+    },
+    "compositionExact": {
+      "title": "精确构成（最近一次请求）",
+      "note": "system 与工具 schema 取自 model-io 落盘的最近主回合请求；token 按字符数估算",
+      "systemPrompt": "系统提示词",
+      "tools": "工具定义",
+      "toolCount": "共 {{count}} 个工具",
+      "share": "已知原文约占输入 token 的 {{percent}}%",
+      "source": "请求 {{id}}",
+      "groupBuiltin": "内置",
+      "groupMcp": "MCP",
+      "groupPage": "页面",
+      "loading": "正在读取精确构成…",
+      "error": "精确构成读取失败",
+      "noRecord": "该会话没有可用的 model-io 落盘（旧会话或已轮转），以上仅为协议估算"
     },
     "cache": {
       "title": "缓存命中",
@@ -241,11 +286,36 @@
       "cost": "费用（服务端计价）",
       "loading": "用量加载中…"
     },
+    "activity": {
+      "commands": "命令执行",
+      "files": "文件活动",
+      "errors": "错误与重试",
+      "tools": "工具质量",
+      "failed": "{{failed}} / {{total}} 失败",
+      "colTime": "时间",
+      "colCommand": "命令",
+      "colPath": "文件",
+      "colTool": "工具",
+      "colStatus": "状态",
+      "colCalls": "调用",
+      "colErrors": "错误",
+      "colAvg": "平均耗时",
+      "colP95": "P95",
+      "read": "读取",
+      "write": "写入",
+      "search": "搜索",
+      "noCommands": "暂无命令执行记录",
+      "noFiles": "暂无文件读写记录",
+      "noErrors": "本会话没有失败请求",
+      "noTools": "暂无工具调用数据"
+    },
     "compaction": {
       "title": "压缩记录",
       "count": "压缩次数",
       "avgReduction": "平均缩减",
       "last": "最近一次",
+      "autoCount": "自动压缩",
+      "manualCount": "手动压缩",
       "empty": "本会话没有压缩记录",
       "auto": "自动",
       "manual": "手动",
@@ -270,9 +340,33 @@
       "requests": "请求 / 重试",
       "tools": "工具 / 错误",
       "completed": "完成",
+      "running": "进行中",
       "cancelled": "已取消",
       "errorStatus": "失败",
       "total": "共 {{count}} 轮"
+    },
+    "compositionV4": {
+      "title": "上下文组成",
+      "phaseRequest": "请求实测",
+      "phasePreview": "预演估算",
+      "providerInput": "服务商输入 {{tokens}}",
+      "free": "剩余 {{tokens}}",
+      "loading": "正在读取上下文组成…",
+      "unsupported": "当前 CLI 版本不提供条目级组成，以下为协议估算",
+      "unavailable": "当前会话未加载组成快照，以下为协议估算",
+      "categories": {
+        "messages": "对话消息与结果",
+        "systemToolSchemas": "内置工具定义",
+        "mcpToolSchemas": "MCP 工具定义",
+        "skills": "技能注入",
+        "metaUserContext": "元上下文(规则/记忆)",
+        "compactSummary": "压缩摘要",
+        "reminders": "提醒注入",
+        "toolPrompt": "工具提示词",
+        "systemPrompt": "系统提示词",
+        "appToolSchemas": "页面工具定义",
+        "deferredToolSchemas": "延迟加载工具"
+      }
     }
   }
 }

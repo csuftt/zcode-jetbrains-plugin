@@ -202,7 +202,10 @@
     "tabs": {
       "overview": "概覽",
       "compaction": "壓縮記錄",
-      "turns": "逐輪"
+      "turns": "逐輪",
+      "composition": "構成",
+      "activity": "活動",
+      "trajectory": "軌跡"
     },
     "usage": {
       "title": "上下文用量",
@@ -252,7 +255,9 @@
       "summarized": "摘要 {{count}} 條",
       "kept": "保留 {{count}} 條",
       "trigger": "觸發 {{trigger}}",
-      "threshold": "閾值 {{tokens}}"
+      "threshold": "閾值 {{tokens}}",
+      "autoCount": "自動壓縮",
+      "manualCount": "手動壓縮"
     },
     "turns": {
       "title": "逐輪用量",
@@ -271,7 +276,96 @@
       "completed": "完成",
       "cancelled": "已取消",
       "errorStatus": "失敗",
-      "total": "共 {{count}} 輪"
+      "total": "共 {{count}} 輪",
+      "running": "進行中"
+    },
+    "kpi": {
+      "turns": "輪次",
+      "requests": "模型請求",
+      "toolCalls": "工具呼叫",
+      "totalTokens": "Token 總量",
+      "cacheHit": "快取命中",
+      "avgTtft": "平均首字"
+    },
+    "timing": {
+      "title": "耗時構成",
+      "ttft": "首字等待",
+      "generation": "模型生成",
+      "tools": "工具執行",
+      "active": "活躍時長 {{value}}",
+      "avgTtft": "平均首字 {{value}}",
+      "tps": "TPS {{value}} tok/s",
+      "empty": "暫無耗時資料"
+    },
+    "models": {
+      "title": "模型明細",
+      "colModel": "模型",
+      "colTokens": "Token 用量",
+      "colRequests": "請求",
+      "colSpeed": "平均速度",
+      "colErrors": "錯誤",
+      "empty": "暫無模型用量"
+    },
+    "compositionExact": {
+      "title": "精確構成（最近一次請求）",
+      "note": "system 與工具 schema 取自 model-io 落盤的最近主回合請求；token 按字元數估算",
+      "systemPrompt": "系統提示詞",
+      "tools": "工具定義",
+      "toolCount": "共 {{count}} 個工具",
+      "share": "已知原文約佔輸入 token 的 {{percent}}%",
+      "source": "請求 {{id}}",
+      "groupBuiltin": "內建",
+      "groupMcp": "MCP",
+      "groupPage": "頁面",
+      "loading": "正在讀取精確構成…",
+      "error": "精確構成讀取失敗",
+      "noRecord": "此會話沒有可用的 model-io 落盤（舊會話或已輪轉），以上僅為協議估算"
+    },
+    "activity": {
+      "commands": "命令執行",
+      "files": "檔案活動",
+      "errors": "錯誤與重試",
+      "tools": "工具品質",
+      "failed": "{{failed}} / {{total}} 失敗",
+      "colTime": "時間",
+      "colCommand": "命令",
+      "colPath": "檔案",
+      "colTool": "工具",
+      "colStatus": "狀態",
+      "colCalls": "呼叫",
+      "colErrors": "錯誤",
+      "colAvg": "平均耗時",
+      "colP95": "P95",
+      "read": "讀取",
+      "write": "寫入",
+      "search": "搜尋",
+      "noCommands": "暫無命令執行記錄",
+      "noFiles": "暫無檔案讀寫記錄",
+      "noErrors": "本會話沒有失敗請求",
+      "noTools": "暫無工具呼叫資料"
+    },
+    "compositionV4": {
+      "title": "上下文組成",
+      "phaseRequest": "請求實測",
+      "phasePreview": "預演估算",
+      "providerInput": "服務商輸入 {{tokens}}",
+      "free": "剩餘 {{tokens}}",
+      "loading": "正在讀取上下文組成…",
+      "unsupported": "目前 CLI 版本不提供條目級組成，以下為協議估算",
+      "unavailable": "目前會話未載入組成快照，以下為協議估算",
+      "categories": {
+        "messages": "對話訊息與結果",
+        "systemToolSchemas": "內建工具定義",
+        "mcpToolSchemas": "MCP 工具定義",
+        "skills": "技能注入",
+        "metaUserContext": "元上下文(規則/記憶)",
+        "compactSummary": "壓縮摘要",
+        "reminders": "提醒注入",
+        "toolPrompt": "工具提示詞",
+        "systemPrompt": "系統提示詞",
+        "appToolSchemas": "頁面工具定義",
+        "deferredToolSchemas": "延遲載入工具"
+      }
     }
   }
 }

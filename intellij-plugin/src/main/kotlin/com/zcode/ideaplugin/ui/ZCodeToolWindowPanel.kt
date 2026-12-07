@@ -1535,6 +1535,8 @@ if (!window.__ZCODE_LOG_HOOK__) {
                         "getAppUsage" -> handleGetAppUsage(msg)
                         "getUsageByWorkspace" -> handleGetUsageByWorkspace(msg)
                         "getTurnUsage" -> handleGetTurnUsage(msg)
+                        "getContextComposition" -> handleGetContextComposition(msg)
+                        "getContextCompositionV4" -> handleGetContextCompositionV4(msg)
                         "getModelUsage" -> handleGetModelUsage(msg)
                         "getToolUsage" -> handleGetToolUsage(msg)
                         "openFile" -> handleOpenFile(msg)
@@ -6667,6 +6669,79 @@ if (!window.__ZCODE_LOG_HOOK__) {
                                 }
                             },
                         )
+                        put(
+                            "models",
+                            buildJsonArray {
+                                snap.models.forEach { r ->
+                                    add(
+                                        buildJsonObject {
+                                            put("modelId", r.modelId)
+                                            r.providerId?.let { put("providerId", it) }
+                                            put("requests", r.requests)
+                                            put("inputTokens", r.inputTokens)
+                                            put("outputTokens", r.outputTokens)
+                                            put("cacheReadTokens", r.cacheReadTokens)
+                                            put("cacheCreationTokens", r.cacheCreationTokens)
+                                            put("reasoningTokens", r.reasoningTokens)
+                                            put("errorCount", r.errorCount)
+                                            put("generationOutputTokens", r.generationOutputTokens)
+                                            put("generationMs", r.generationMs)
+                                        },
+                                    )
+                                }
+                            },
+                        )
+                        put(
+                            "tools",
+                            buildJsonArray {
+                                snap.tools.forEach { r ->
+                                    add(
+                                        buildJsonObject {
+                                            put("toolName", r.toolName)
+                                            put("calls", r.calls)
+                                            put("errors", r.errors)
+                                            put("totalDurationMs", r.totalDurationMs)
+                                            r.p50Ms?.let { put("p50Ms", it) }
+                                            r.p95Ms?.let { put("p95Ms", it) }
+                                        },
+                                    )
+                                }
+                            },
+                        )
+                        put(
+                            "errors",
+                            buildJsonArray {
+                                snap.errors.forEach { r ->
+                                    add(
+                                        buildJsonObject {
+                                            put("errorType", r.errorType)
+                                            put("count", r.count)
+                                        },
+                                    )
+                                }
+                            },
+                        )
+                        put(
+                            "timing",
+                            buildJsonObject {
+                                put("ttftMs", snap.timing.ttftMs)
+                                put("genMs", snap.timing.genMs)
+                                put("toolMs", snap.timing.toolMs)
+                                put("totalDurationMs", snap.timing.totalDurationMs)
+                                snap.timing.avgTtftMs?.let { put("avgTtftMs", it) }
+                                snap.timing.tps?.let { put("tps", it) }
+                            },
+                        )
+                        put(
+                            "totals",
+                            buildJsonObject {
+                                put("turns", snap.totals.turns)
+                                put("requests", snap.totals.requests)
+                                put("modelErrors", snap.totals.modelErrors)
+                                put("toolCalls", snap.totals.toolCalls)
+                                put("toolErrors", snap.totals.toolErrors)
+                            },
+                        )
                     },
                 )
             }
@@ -6676,6 +6751,113 @@ if (!window.__ZCODE_LOG_HOOK__) {
         } catch (e: Exception) {
             log.warn("turnUsage failed: ${e.message}")
             usageErrorResponse("turnUsage", "逐轮用量查询异常: ${e.message}")
+        }
+    }
+
+    /**
+     * op=getContextComposition — 最近一次主回合请求的 system/tools 精确规模。
+     *
+     * 数据源 = CLI 落盘的 model-io（与「调用轨迹」同文件）：system prompt 与工具 schema
+     * 由客户端动态拼装、不进用量库，只能从请求原文取长度。只返回字符数/工具名/分组，
+     * 不返回 system/tools 正文（弹窗只做规模展示；看原文走调用轨迹）。
+     * 没落盘（旧会话/已轮转）返回 data=null，前端回退协议 breakdown，不弹错。
+     */
+    private fun handleGetContextComposition(msg: JsonObject): JsonObject {
+        val sessionId = msg["sessionId"]?.jsonPrimitive?.contentOrNull
+            ?: return usageErrorResponse("contextComposition", "missing sessionId")
+        if (sessionId.isBlank()) return usageErrorResponse("contextComposition", "missing sessionId")
+        return try {
+            val c = ModelIoTrajectoryReader.readComposition(sessionId)
+            buildJsonObject {
+                put("op", "contextComposition")
+                put("sessionId", sessionId)
+                if (c == null) {
+                    put("data", JsonNull)
+                } else {
+                    put(
+                        "data",
+                        buildJsonObject {
+                            put("requestId", c.requestId)
+                            c.modelId?.let { put("modelId", it) }
+                            c.startedAt?.let { put("startedAt", it) }
+                            c.inputTokens?.let { put("inputTokens", it) }
+                            put("systemChars", c.systemChars)
+                            put("toolCount", c.toolCount)
+                            put(
+                                "tools",
+                                buildJsonArray {
+                                    c.tools.forEach { t ->
+                                        add(
+                                            buildJsonObject {
+                                                put("name", t.name)
+                                                put("chars", t.chars)
+                                                put("group", t.group)
+                                            },
+                                        )
+                                    }
+                                },
+                            )
+                            c.sourceFile?.let { put("sourceFile", it) }
+                        },
+                    )
+                }
+            }
+        } catch (e: Exception) {
+            log.warn("contextComposition failed: ${e.message}")
+            usageErrorResponse("contextComposition", "上下文精确构成读取异常: ${e.message}")
+        }
+    }
+
+    /**
+     * op=getContextCompositionV4 — 会话上下文组成（v4/conversation/contextComposition）。
+     *
+     * 与 model-io 精确构成（getContextComposition）互补：这是 CLI runtime 直接给出的
+     * 11 细类 + 每条目 token 估算（对话/内置工具/MCP工具/技能/元上下文/提醒/压缩摘要等），
+     * 历史会话打开（resume）后同样可查，不占 model-io 的「最近 3 会话」窗口。
+     * 应答：composition=null（会话不在内存/无模型）或 unsupported=true（老 CLI -32601）；
+     * 前端据此回退到协议 breakdown + model-io 卡，不弹错。
+     */
+    private fun handleGetContextCompositionV4(msg: JsonObject): JsonObject {
+        val sessionId = msg["sessionId"]?.jsonPrimitive?.contentOrNull
+            ?: return usageErrorResponse("contextCompositionV4", "missing sessionId")
+        if (sessionId.isBlank()) return usageErrorResponse("contextCompositionV4", "missing sessionId")
+        val modelSelection = msg["modelSelection"] as? JsonObject
+        return try {
+            val client = project.zCodeService().getClient()
+            // 先用会话自身模型（含 reasoningLevel，官方 statusbar 的 ctx.context.get 同口径）；
+            // 历史会话没有绑定模型时用前端当前模型做预演兜底
+            var composition = client.v4ConversationContextComposition(sessionId)
+            if (composition == null && modelSelection != null) {
+                composition = client.v4ConversationContextComposition(sessionId, modelSelection)
+            }
+            buildJsonObject {
+                put("op", "contextCompositionV4")
+                put("sessionId", sessionId)
+                put("composition", composition ?: JsonNull)
+            }
+        } catch (e: ZCodeProtocolException) {
+            if (e.code == -32601) {
+                buildJsonObject {
+                    put("op", "contextCompositionV4")
+                    put("sessionId", sessionId)
+                    put("unsupported", true)
+                    put("composition", JsonNull)
+                }
+            } else {
+                log.warn("contextCompositionV4 failed: ${e.message}")
+                buildJsonObject {
+                    put("op", "contextCompositionV4")
+                    put("sessionId", sessionId)
+                    put("error", "上下文组成查询失败: ${e.message}")
+                }
+            }
+        } catch (e: Exception) {
+            log.warn("contextCompositionV4 failed: ${e.message}")
+            buildJsonObject {
+                put("op", "contextCompositionV4")
+                put("sessionId", sessionId)
+                put("error", "上下文组成查询异常: ${e.message}")
+            }
         }
     }
 

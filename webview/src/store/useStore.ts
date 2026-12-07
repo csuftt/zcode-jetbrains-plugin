@@ -16,7 +16,7 @@ import { create } from 'zustand'
 import { onMessage, onStreamEvent, onStreamBatch, sendToJava, initBridge, isInJcef, getWorkspacePath, getInitialSessionId, getTabWorkspacePath } from '@/ipc/bridge'
 import { parseGoalCommand } from '@/utils/goalCommand'
 import { extractTitleExcerpt } from '@/utils/titleExcerpt'
-import type { JavaResponse, SessionInfo, OpenTabInfo, ZCodeMessage, StreamEvent, ModelOption, ModelManageProvider, ProviderSaveDraft, ProviderModelMeta, TodoItem, AgentItem, FileChangeItem, QuotaData, QuotaHistorySample, ModelUsageData, ToolUsageData, UsageRange, AppUsageData, AppUsageRange, UsageByWorkspaceData, ContextBreakdownItem, ContextSource, SessionDebugSummary, SessionUsageData, TurnUsageData, ThoughtLevelInfo, SubagentActivity, SubagentInfo, ToolUpdatedPayload, MemoryFileInfo, MemoryDirInfo, MemorySearchHitInfo, SkillInfo, McpServerInfo, McpToolsState, PluginMetaInfo, McpLogEntry, TrajectoryRecord, EnvStatus, BrowserClearedSite, BrowserDataOverview, AgentDef, AgentDefInput, BuiltinAgentInfo, AgentModelSelection, ImageAttachmentInput, CurrentFileAttachmentInput, SendAttachmentInput, GoalState, AutoArchiveRecord, ToolPart, SlashCommand, MessagePart, TurnFileChangesMap, TurnFileChangeSummary, WorktreeMeta } from '@/types/messages'
+import type { JavaResponse, SessionInfo, OpenTabInfo, ZCodeMessage, StreamEvent, ModelOption, ModelManageProvider, ProviderSaveDraft, ProviderModelMeta, TodoItem, AgentItem, FileChangeItem, QuotaData, QuotaHistorySample, ModelUsageData, ToolUsageData, UsageRange, AppUsageData, AppUsageRange, UsageByWorkspaceData, ContextBreakdownItem, ContextSource, SessionDebugSummary, SessionUsageData, TurnUsageData, ContextCompositionData, ContextCompositionV4Data, ThoughtLevelInfo, SubagentActivity, SubagentInfo, ToolUpdatedPayload, MemoryFileInfo, MemoryDirInfo, MemorySearchHitInfo, SkillInfo, McpServerInfo, McpToolsState, PluginMetaInfo, McpLogEntry, TrajectoryRecord, EnvStatus, BrowserClearedSite, BrowserDataOverview, AgentDef, AgentDefInput, BuiltinAgentInfo, AgentModelSelection, ImageAttachmentInput, CurrentFileAttachmentInput, SendAttachmentInput, GoalState, AutoArchiveRecord, ToolPart, SlashCommand, MessagePart, TurnFileChangesMap, TurnFileChangeSummary, WorktreeMeta } from '@/types/messages'
 import { applyStreamEvent, isSubagentToolEvent, applySubagentToolEvent, markActivityOutcome, finalizeActivitiesFromNotifications, asSubagentLifecycle, asGoalTargetPayload, looksLikeQuotaError, asSteerDrainedInputs, appendSteerUserMessages, appendMidTurnNotification } from '@/utils/streamReducer'
 import type { TurnErrorInfo, SubagentLifecyclePayload } from '@/utils/streamReducer'
 import { classifyQuotaError, bannerTriggerKey, providerLimitedMessage } from '@/utils/quotaWindows'
@@ -2113,6 +2113,16 @@ interface StoreState {
   turnUsage: TurnUsageData | null
   turnUsageError: string | null
   turnUsageLoading: boolean
+  // 精确构成（只读 model-io 最近主回合请求；上下文明细「构成」页）
+  contextComposition: ContextCompositionData | null
+  contextCompositionError: string | null
+  contextCompositionLoading: boolean
+  /** v4 上下文组成（CLI runtime 11 细类 + 条目；历史会话 resume 后可查）*/
+  contextCompositionV4: ContextCompositionV4Data | null
+  contextCompositionV4Error: string | null
+  contextCompositionV4Loading: boolean
+  /** 老 CLI 无 v4/conversation/contextComposition（-32601）*/
+  contextCompositionV4Unsupported: boolean
 
   // AskUserQuestion 弹窗（deadlineMs = Java 侧应答超时时刻，弹窗倒计时用；旧链路可缺省。
   // askedAt = 事件到达时刻：永远等待模式（无 deadlineMs）下 header 的「已等待」正计时起点）
@@ -2304,6 +2314,10 @@ interface StoreState {
   loadSessionUsage: () => void
   /** 拉取逐轮用量（上下文明细「逐轮」页；缺省用当前会话，limit 服务端夹 1..500）*/
   loadTurnUsage: (sessionId?: string, limit?: number) => void
+  /** 拉取精确构成（上下文明细「构成」页；只读 model-io 最近一次主回合请求）*/
+  loadContextComposition: (sessionId?: string) => void
+  /** 拉取 v4 上下文组成（11 细类 + 条目；历史会话 resume 后可查）*/
+  loadContextCompositionV4: (sessionId?: string, modelSelection?: { providerId: string; modelId: string; options?: { reasoningLevel?: string } } | null) => void
   /** 拉取额度（设置视图 + 圆环 popover 用）*/
   loadQuota: () => void
   /** 拉取额度历史采样（用量页「额度趋势」；days 缺省 7，上限 60）*/
@@ -2823,6 +2837,13 @@ export const useStore = create<StoreState>((set, get) => ({
   turnUsage: null,
   turnUsageError: null,
   turnUsageLoading: false,
+  contextComposition: null,
+  contextCompositionError: null,
+  contextCompositionLoading: false,
+  contextCompositionV4: null,
+  contextCompositionV4Error: null,
+  contextCompositionV4Loading: false,
+  contextCompositionV4Unsupported: false,
 
   init: () => {
     if (bridgeInitialized) return
@@ -4202,6 +4223,44 @@ export const useStore = create<StoreState>((set, get) => ({
     if (!sid) return
     set({ turnUsageLoading: true, turnUsageError: null })
     sendToJava({ op: 'getTurnUsage', sessionId: sid, limit })
+  },
+
+  loadContextComposition: (sessionId) => {
+    const sid = sessionId ?? get().currentSessionId
+    if (!sid) return
+    set({ contextCompositionLoading: true, contextCompositionError: null })
+    sendToJava({ op: 'getContextComposition', sessionId: sid })
+  },
+
+  loadContextCompositionV4: (sessionId, modelSelection) => {
+    const sid = sessionId ?? get().currentSessionId
+    if (!sid) return
+    // 组成预演要建 runtime model：支持思考档位的模型必须带 reasoningLevel，
+    // 否则服务端 -32603「Reasoning level is required for provider/model」
+    const model = modelSelection ?? get().currentModel
+    const tl = get().thoughtLevel
+    // 设置尚未回来（历史会话刚打开）时，用按模型缓存的档位集兜底
+    const cachedLevels = model
+      ? get().modelReasoningLevels[`${model.providerId}|${model.modelId}`]
+      : undefined
+    const reasoningLevel = tl?.enabled
+      ? (tl.current ?? tl.defaultLevel ?? tl.available?.[0]?.value ?? cachedLevels?.[0])
+      : tl
+        ? undefined
+        : cachedLevels?.[0]
+    const selection = model
+      ? {
+        providerId: model.providerId,
+        modelId: model.modelId,
+        ...(reasoningLevel ? { options: { reasoningLevel } } : {}),
+      }
+      : null
+    set({ contextCompositionV4Loading: true, contextCompositionV4Error: null })
+    sendToJava({
+      op: 'getContextCompositionV4',
+      sessionId: sid,
+      ...(selection ? { modelSelection: selection } : {}),
+    })
   },
 
   loadQuota: () => {
@@ -7337,8 +7396,9 @@ export function handleResponse(
     }
 
     case 'turnUsage': {
-      // 切会话后旧应答丢弃（同 usage/sessionDebug）；明细弹窗只读本地库，失败在页内提示
-      if (msg.sessionId !== get().currentSessionId) break
+      // 切会话后旧应答丢弃（同 usage/sessionDebug）；明细弹窗只读本地库，失败在页内提示。
+      // 错误应答可能不带 sessionId（usageErrorResponse），不能因此丢掉——否则 loading 永不结束
+      if (msg.sessionId && msg.sessionId !== get().currentSessionId) break
       if (msg.error) {
         const text = msg.reason === 'schemaMismatch'
           ? i18n.t('usage.contextDetails.turns.schemaMismatch')
@@ -7351,6 +7411,30 @@ export function handleResponse(
       } else {
         set({ turnUsage: null, turnUsageError: null, turnUsageLoading: false })
       }
+      break
+    }
+
+    case 'contextComposition': {
+      // 切会话后旧应答丢弃；data=null 表示旧会话/已轮转，无精确构成（前端回退协议构成）
+      if (msg.sessionId && msg.sessionId !== get().currentSessionId) break
+      set({
+        contextComposition: msg.error ? null : (msg.data ?? null),
+        contextCompositionError: msg.error ?? null,
+        contextCompositionLoading: false,
+      })
+      break
+    }
+
+    case 'contextCompositionV4': {
+      // 切会话后旧应答丢弃；composition=null（会话不在内存/无模型）或 unsupported=true（老 CLI）
+      // 时前端回退协议 breakdown + model-io 卡
+      if (msg.sessionId && msg.sessionId !== get().currentSessionId) break
+      set({
+        contextCompositionV4: msg.composition ?? null,
+        contextCompositionV4Error: msg.error ?? null,
+        contextCompositionV4Loading: false,
+        contextCompositionV4Unsupported: !!msg.unsupported,
+      })
       break
     }
 

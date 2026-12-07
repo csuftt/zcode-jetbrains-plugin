@@ -37,7 +37,6 @@ function renderHeader() {
       onNewSession={() => {}}
       onNewTab={() => {}}
       onOpenBrowser={() => {}}
-      onOpenTrajectory={() => {}}
       onSearch={() => {}}
       onHistory={() => {}}
       onSettings={() => {}}

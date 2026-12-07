@@ -32,9 +32,10 @@
     min-width: 0;
   }
 
-  &__title {
+  /* 双类提特异性：压过 .modal-content h3 的 15px */
+  &__header &__title {
     margin: 0 0 2px;
-    font-size: 15px;
+    font-size: 14px;
     font-weight: 600;
     color: var(--text-primary);
   }
@@ -81,8 +82,11 @@
     border-radius: 6px;
     background: transparent;
     color: var(--text-secondary);
-    font-size: 12px;
+    font-size: 11.5px;
     cursor: pointer;
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
 
     &:hover {
       background: var(--bg-hover);
@@ -105,6 +109,16 @@
     flex-direction: column;
     gap: 10px;
     padding-right: 2px;
+
+    /* 卡片按内容撑开，超出高度由 body 滚动，避免 min-height:0 的卡片被压扁后溢出叠到下一张 */
+    > * {
+      flex: 0 0 auto;
+    }
+  }
+
+  /* 需要占满剩余高度、内部表格自滚的页（逐轮） */
+  &__card--fill {
+    flex: 1 1 auto;
   }
 
   &__card {
@@ -136,7 +150,7 @@
   }
 
   &__card-title {
-    font-size: 12.5px;
+    font-size: 12px;
     font-weight: 600;
     color: var(--text-primary);
     flex: 0 0 auto;
@@ -149,26 +163,26 @@
 
   &__suffix {
     margin-left: 6px;
-    font-size: 10.5px;
+    font-size: 10px;
     color: var(--text-muted);
     font-weight: normal;
   }
 
   &__muted {
-    font-size: 11px;
+    font-size: 10.5px;
     color: var(--text-muted);
     font-weight: normal;
   }
 
   &__note {
     padding: 0 12px 6px;
-    font-size: 10.5px;
+    font-size: 10px;
     color: var(--text-muted);
   }
 
   &__empty {
     padding: 14px 4px;
-    font-size: 12px;
+    font-size: 11.5px;
     color: var(--text-muted);
     text-align: center;
 
@@ -229,7 +243,7 @@
     border-radius: 6px;
     background: transparent;
     color: var(--text-secondary);
-    font-size: 12px;
+    font-size: 11.5px;
     cursor: pointer;
     text-align: left;
 
@@ -281,7 +295,7 @@
     width: 62px;
     text-align: right;
     font-variant-numeric: tabular-nums;
-    font-size: 11px;
+    font-size: 10.5px;
     color: var(--text-muted);
     flex: 0 0 auto;
   }
@@ -294,7 +308,7 @@
 
   &__cat-info {
     padding: 4px 10px 8px 22px;
-    font-size: 11.5px;
+    font-size: 11px;
     line-height: 1.55;
     color: var(--text-secondary);
   }
@@ -302,6 +316,39 @@
   &__cat-advice {
     margin-top: 3px;
     color: var(--text-muted);
+  }
+
+  /* v4 组成：细类条目（工具名/技能名/提醒来源等，名字 + token） */
+  &__comp-items {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    margin: 3px 0 6px 22px;
+    padding-left: 10px;
+    border-left: 2px solid var(--border-lighter, rgba(128, 128, 128, 0.15));
+    max-height: 260px;
+    overflow: auto;
+  }
+
+  &__comp-item {
+    display: flex;
+    align-items: baseline;
+    justify-content: space-between;
+    gap: 10px;
+    min-width: 0;
+    font-size: 11px;
+    color: var(--text-secondary);
+    padding: 1px 0;
+  }
+
+  &__comp-name {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    color: var(--text-primary);
+    font-family: var(--font-mono);
+    font-size: 10.5px;
   }
 
   /* ===== 双列卡（缓存 / Token 拆分）===== */
@@ -321,7 +368,7 @@
     justify-content: space-between;
     gap: 10px;
     padding: 3px 0;
-    font-size: 12px;
+    font-size: 11.5px;
     color: var(--text-secondary);
 
     > span:first-child {
@@ -368,7 +415,7 @@
     display: flex;
     align-items: center;
     gap: 6px;
-    font-size: 11.5px;
+    font-size: 11px;
     color: var(--text-secondary);
     min-width: 0;
   }
@@ -404,7 +451,7 @@
   }
 
   &__compact-time {
-    font-size: 12px;
+    font-size: 11.5px;
     font-weight: 600;
     color: var(--text-primary);
     font-variant-numeric: tabular-nums;
@@ -415,7 +462,7 @@
     align-items: baseline;
     gap: 10px;
     flex-wrap: wrap;
-    font-size: 11.5px;
+    font-size: 11px;
     color: var(--text-secondary);
   }
 
@@ -431,7 +478,7 @@
     border: 1px solid var(--border-primary);
     background: var(--bg-tertiary);
     color: var(--text-secondary);
-    font-size: 10.5px;
+    font-size: 10px;
     line-height: 16px;
     white-space: nowrap;
 
@@ -458,7 +505,7 @@
   &__table {
     width: 100%;
     border-collapse: collapse;
-    font-size: 11.5px;
+    font-size: 11px;
     font-variant-numeric: tabular-nums;
 
     th,
@@ -476,7 +523,7 @@
       background: var(--bg-secondary);
       color: var(--text-muted);
       font-weight: 600;
-      font-size: 10.5px;
+      font-size: 10px;
       text-transform: uppercase;
       letter-spacing: 0.3px;
     }
@@ -503,7 +550,7 @@
     display: inline-block;
     padding: 0 5px;
     border-radius: 4px;
-    font-size: 10.5px;
+    font-size: 10px;
     line-height: 16px;
     background: var(--bg-tertiary);
     color: var(--text-secondary);
@@ -531,5 +578,325 @@
     max-width: 130px;
     overflow: hidden;
     text-overflow: ellipsis;
+  }
+
+  /* ===== 概览 KPI 六格 ===== */
+  &__kpi-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(110px, 1fr));
+    gap: 8px;
+  }
+
+  &__kpi {
+    border: 1px solid var(--border-primary);
+    border-radius: 8px;
+    background: var(--bg-secondary);
+    padding: 8px 10px;
+    min-width: 0;
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+  }
+
+  &__kpi-k {
+    font-size: 10.5px;
+    color: var(--text-muted);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  &__kpi-v {
+    font-size: 14px;
+    font-weight: 600;
+    color: var(--text-primary);
+    font-variant-numeric: tabular-nums;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  /* ===== 耗时构成 ===== */
+  &__tps-badge {
+    font-size: 10px;
+    font-weight: 600;
+    color: var(--status-success);
+    background: rgba(76, 175, 80, 0.12);
+    border: 1px solid rgba(76, 175, 80, 0.35);
+    border-radius: 4px;
+    padding: 0 6px;
+    line-height: 16px;
+    white-space: nowrap;
+  }
+
+  &__timing-bar {
+    display: flex;
+    height: 8px;
+    border-radius: 4px;
+    overflow: hidden;
+    background: var(--bg-tertiary);
+    margin-bottom: 8px;
+
+    > span {
+      display: block;
+      height: 100%;
+      min-width: 2px;
+    }
+  }
+
+  &__timing-foot {
+    display: flex;
+    align-items: baseline;
+    justify-content: space-between;
+    gap: 12px;
+    margin-top: 7px;
+    padding-top: 7px;
+    border-top: 1px solid var(--border-lighter, rgba(128, 128, 128, 0.15));
+    font-size: 11px;
+    color: var(--text-muted);
+    font-variant-numeric: tabular-nums;
+  }
+
+  /* ===== 表格补充 ===== */
+  &__table-name {
+    color: var(--text-primary);
+    font-weight: 500;
+  }
+
+  &__table-sub {
+    display: block;
+    margin-left: 0;
+    font-size: 10px;
+    color: var(--text-muted);
+    font-weight: normal;
+  }
+
+  &__error-count {
+    color: var(--status-error);
+    font-weight: 600;
+  }
+
+  &__num--warn {
+    color: var(--status-warning);
+  }
+
+  &__table-wrap--auto {
+    flex: none;
+    max-height: 220px;
+    overflow: auto;
+  }
+
+  /* ===== 精确构成 ===== */
+  &__exact-note {
+    margin-bottom: 6px;
+  }
+
+  &__schema-list {
+    display: flex;
+    flex-direction: column;
+    gap: 3px;
+    margin-top: 8px;
+    max-height: 260px;
+    overflow: auto;
+  }
+
+  &__schema-row {
+    display: flex;
+    align-items: center;
+    gap: 7px;
+    min-width: 0;
+    font-size: 11px;
+    padding: 3px 4px;
+    border-radius: 4px;
+
+    &:hover {
+      background: var(--bg-hover);
+    }
+  }
+
+  &__schema-name {
+    flex: 0 1 auto;
+    min-width: 90px;
+    max-width: 220px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    color: var(--text-primary);
+    font-family: var(--font-mono);
+    font-size: 10.5px;
+  }
+
+  &__schema-bar {
+    flex: 1;
+    min-width: 30px;
+    height: 5px;
+    border-radius: 3px;
+    background: var(--bg-tertiary);
+    overflow: hidden;
+
+    > span {
+      display: block;
+      height: 100%;
+      border-radius: 3px;
+      background: var(--accent-primary);
+      opacity: 0.7;
+    }
+  }
+
+  &__schema-tokens {
+    flex: 0 0 auto;
+    width: 58px;
+    text-align: right;
+    color: var(--text-muted);
+    font-size: 10px;
+    font-variant-numeric: tabular-nums;
+  }
+
+  &__badge--mcp {
+    color: #4caf50;
+    border-color: rgba(76, 175, 80, 0.45);
+    background: rgba(76, 175, 80, 0.12);
+  }
+
+  &__badge--page {
+    color: #a78bfa;
+    border-color: rgba(167, 139, 250, 0.45);
+    background: rgba(167, 139, 250, 0.12);
+  }
+
+  &__badge--builtin {
+    color: var(--text-secondary);
+    border-color: var(--border-primary);
+    background: var(--bg-tertiary);
+  }
+
+  /* ===== 活动列表 ===== */
+  &__activity-list {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    max-height: 240px;
+    overflow: auto;
+  }
+
+  /* 活动行悬浮全文（挂 body 的 .inline-chip-tip）：命令保留换行 */
+  &__tip.inline-chip-tip {
+    white-space: pre-wrap;
+    max-width: min(560px, 90vw);
+  }
+
+  &__activity-row {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 4px 4px;
+    border-radius: 4px;
+    font-size: 11px;
+    min-width: 0;
+
+    &:hover {
+      background: var(--bg-hover);
+    }
+  }
+
+  &__activity-time {
+    flex: 0 0 auto;
+    color: var(--text-muted);
+    font-size: 10px;
+    font-variant-numeric: tabular-nums;
+  }
+
+  &__activity-main {
+    flex: 1;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    color: var(--text-primary);
+    font-family: var(--font-mono);
+    font-size: 10px;
+  }
+
+  &__activity-tag {
+    flex: 0 0 auto;
+    padding: 0 5px;
+    border-radius: 4px;
+    border: 1px solid var(--border-primary);
+    background: var(--bg-tertiary);
+    color: var(--text-tertiary);
+    font-size: 9.5px;
+    line-height: 15px;
+    font-family: var(--font-mono);
+    white-space: nowrap;
+  }
+
+  &__error-list {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+  }
+
+  &__error-row {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    font-size: 11px;
+    min-width: 0;
+  }
+
+  &__error-name {
+    flex: 0 0 auto;
+    max-width: 130px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    color: var(--status-error);
+    font-family: var(--font-mono);
+    font-size: 10px;
+  }
+
+  &__error-bar {
+    flex: 1;
+    min-width: 30px;
+    height: 5px;
+    border-radius: 3px;
+    background: var(--bg-tertiary);
+    overflow: hidden;
+
+    > span {
+      display: block;
+      height: 100%;
+      border-radius: 3px;
+      background: var(--status-error);
+      opacity: 0.7;
+    }
+  }
+
+  &__status.is-running {
+    background: rgba(74, 158, 255, 0.14);
+    color: var(--status-info, #4a9eff);
+  }
+
+  /* ===== 轨迹页（列表行/空态复用 trajectory-dialog.less）===== */
+  &__traj-head {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 10px 12px 8px;
+    flex-shrink: 0;
+
+    > .codicon {
+      color: var(--text-secondary);
+    }
+  }
+
+  &__traj-body {
+    flex: 1;
+    min-height: 0;
+    overflow-y: auto;
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    padding: 0 12px 10px;
   }
 }

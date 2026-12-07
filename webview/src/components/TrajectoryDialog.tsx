@@ -1,5 +1,5 @@
 /**
- * 模型调用轨迹弹窗（会话顶栏「调用轨迹」按钮）
+ * 模型调用轨迹（上下文明细弹窗「轨迹」页；原会话顶栏的轨迹按钮已移除，内容搬入明细）
  *
  * 数据：getModelTrajectory（Kotlin 端 ModelIoTrajectoryReader 读 CLI 落盘的
  *       ~/.zcode/cli/{debug,rollout}/model-io-<sessionId>.jsonl——每次模型调用
@@ -9,8 +9,7 @@
  *       更早会话查不到文件——空态给出原因与探测路径，不猜"没调用过"。
  * 交互：刷新、点击行进二级详情弹窗；详情弹窗内置搜索（多关键词 AND，
  *       命中处 mark 高亮 + 计数 + 上/下导航滚动定位），详情内容自然撑开
- *       仅 body 一条滚动。
- * 壳复用全局 .modal-overlay/.modal-content（history-view.less）。
+ *       仅 body 一条滚动。明细页里只渲染列表，不再套一层列表弹窗。
  */
 
 import { createContext, useContext, useEffect, useMemo, useRef, useState } from 'react'
@@ -341,6 +340,18 @@ function TrajectoryDetailDialog({ record, onClose }: { record: TrajectoryRecord;
     [query],
   )
 
+  // Esc 关闭详情：叠在上下文明细之上，需先关最上层；搜索框内 Esc 交给输入框只清关键词
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key !== 'Escape') return
+      const el = e.target as HTMLElement | null
+      if (el && (el.tagName === 'INPUT' || el.tagName === 'TEXTAREA')) return
+      onClose()
+    }
+    document.addEventListener('keydown', onKey, true)
+    return () => document.removeEventListener('keydown', onKey, true)
+  }, [onClose])
+
   // 关键词/定位/内容变化后重数命中、标当前、滚动定位（mark 由 React 渲染，此处只做计数与导航态）
   useEffect(() => {
     const marks = bodyRef.current?.querySelectorAll('mark.traj-hit') ?? []
@@ -478,21 +489,33 @@ function TrajectoryDetailDialog({ record, onClose }: { record: TrajectoryRecord;
   )
 }
 
-export function TrajectoryDialog({ sessionId, onClose }: { sessionId: string | null; onClose: () => void }) {
+/**
+ * 轨迹列表面板：上下文明细弹窗的「轨迹」页（原会话顶栏「调用轨迹」弹窗的内容搬入）。
+ * 挂载即按会话懒加载 model-io；点行进入二级详情弹窗（复用原详情逻辑）。
+ */
+export function TrajectoryListPanel({ sessionId, onDetailOpenChange }: {
+  sessionId: string
+  /** 详情弹窗开合通知：外层据此让 Esc 先关详情、不连带关上下文明细 */
+  onDetailOpenChange?: (open: boolean) => void
+}) {
   const { t } = useTranslation()
   const trajectory = useStore((s) => s.trajectory)
   const trajectoryLoading = useStore((s) => s.trajectoryLoading)
   const trajectoryError = useStore((s) => s.trajectoryError)
   const loadTrajectory = useStore((s) => s.loadTrajectory)
 
-  // 当前查看详情的调用（二级弹窗，叠加在列表之上）
+  // 当前查看详情的调用（二级弹窗，叠加在明细弹窗之上）
   const [detail, setDetail] = useState<TrajectoryRecord | null>(null)
 
-  // 打开/切会话即加载（trajectory 属于别的会话视为未加载）
+  // 切到本页才加载（trajectory 属于别的会话视为未加载）
   useEffect(() => {
-    if (sessionId && trajectory?.sessionId !== sessionId) loadTrajectory(sessionId)
+    if (trajectory?.sessionId !== sessionId) loadTrajectory(sessionId)
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [sessionId])
+
+  useEffect(() => {
+    onDetailOpenChange?.(detail != null)
+  }, [detail, onDetailOpenChange])
 
   const records = useMemo(() => trajectory?.records ?? [], [trajectory])
 
@@ -507,86 +530,78 @@ export function TrajectoryDialog({ sessionId, onClose }: { sessionId: string | n
   }, [records])
 
   return (
-    <div className="modal-overlay" onClick={onClose} role="presentation">
-      <div className="modal-content traj-dialog" onClick={(e) => e.stopPropagation()}>
-        <div className="traj-dialog__header">
-          <span className="codicon codicon-circuit-board" />
-          <h3 className="traj-dialog__title">{t('trajectory.title')}</h3>
-          {records.length > 0 && (
-            <span className="traj-dialog__hint" title={t('trajectory.summaryTokens')}>
-              {trajectory && trajectory.totalCount > records.length
-                ? t('trajectory.summaryTruncated', { count: trajectory.totalCount, shown: records.length })
-                : t('trajectory.summaryCalls', { count: records.length })}
-              {summary.totalTokens > 0 && <> · {summary.totalTokens.toLocaleString()} tok</>}
-              {summary.models.length > 0 && <> · {summary.models.join(', ')}</>}
-            </span>
-          )}
-          <button
-            className="traj-dialog__icon-btn"
-            onClick={() => sessionId && loadTrajectory(sessionId)}
-            disabled={trajectoryLoading || !sessionId}
-            title={t('trajectory.refresh')}
-          >
-            <span className={cx('codicon', trajectoryLoading ? 'codicon-loading spin' : 'codicon-refresh')} />
-          </button>
-          <button className="traj-dialog__icon-btn" onClick={onClose} title={t('trajectory.close')}>
-            <span className="codicon codicon-close" />
-          </button>
-        </div>
-
-        <div className="traj-dialog__body">
-          {trajectoryLoading && records.length === 0 ? (
-            <div className="traj-dialog__empty">
-              <span className="codicon codicon-loading spin" /> {t('trajectory.loading')}
-            </div>
-          ) : trajectoryError ? (
-            <div className="traj-dialog__empty traj-dialog__empty--error">
-              <span className="codicon codicon-error" /> {t('trajectory.error')}
-              <pre>{trajectoryError}</pre>
-            </div>
-          ) : records.length === 0 ? (
-            <div className="traj-dialog__empty">
-              <span className="codicon codicon-circuit-board" />
-              {t('trajectory.empty')}
-              {sessionId && (
-                <>
-                  <div className="traj-dialog__empty-reason">
-                    {(trajectory?.sourceFiles?.length ?? 0) > 0
-                      ? t('trajectory.emptyNoRecord')
-                      : t('trajectory.emptyNoFile')}
-                  </div>
-                  <div className="traj-dialog__empty-paths">
-                    {((trajectory?.sourceFiles?.length ?? 0) > 0
-                      ? trajectory?.sourceFiles
-                      : expectedModelIoPaths(sessionId)
-                    )?.join('\n')}
-                  </div>
-                </>
-              )}
-            </div>
-          ) : (
-            <div className="traj-dialog__list">
-              {records.map((r) => (
-                <TrajectoryRow
-                  key={r.requestId + r.startedAt}
-                  record={r}
-                  onOpen={() => setDetail(r)}
-                />
-              ))}
-            </div>
-          )}
-          {trajectory?.truncated && records.length > 0 && (
-            <div className="traj-dialog__truncated">
-              {t('trajectory.truncatedNotice', {
-                shown: records.length,
-                total: trajectory.totalCount,
-                hidden: Math.max(0, trajectory.totalCount - records.length),
-              })}
-            </div>
-          )}
-        </div>
+    <section className="ctx-detail__card ctx-detail__card--flush ctx-detail__card--fill">
+      <div className="ctx-detail__traj-head">
+        <span className="codicon codicon-circuit-board" />
+        <span className="ctx-detail__card-title">{t('trajectory.title')}</span>
+        {records.length > 0 && (
+          <span className="traj-dialog__hint">
+            {trajectory && trajectory.totalCount > records.length
+              ? t('trajectory.summaryTruncated', { count: trajectory.totalCount, shown: records.length })
+              : t('trajectory.summaryCalls', { count: records.length })}
+            {summary.totalTokens > 0 && <> · {summary.totalTokens.toLocaleString()} tok</>}
+            {summary.models.length > 0 && <> · {summary.models.join(', ')}</>}
+          </span>
+        )}
+        <button
+          className="traj-dialog__icon-btn"
+          onClick={() => loadTrajectory(sessionId)}
+          disabled={trajectoryLoading}
+          title={t('trajectory.refresh')}
+        >
+          <span className={cx('codicon', trajectoryLoading ? 'codicon-loading spin' : 'codicon-refresh')} />
+        </button>
       </div>
+
+      <div className="ctx-detail__traj-body">
+        {trajectoryLoading && records.length === 0 ? (
+          <div className="traj-dialog__empty">
+            <span className="codicon codicon-loading spin" /> {t('trajectory.loading')}
+          </div>
+        ) : trajectoryError ? (
+          <div className="traj-dialog__empty traj-dialog__empty--error">
+            <span className="codicon codicon-error" /> {t('trajectory.error')}
+            <pre>{trajectoryError}</pre>
+          </div>
+        ) : records.length === 0 ? (
+          <div className="traj-dialog__empty">
+            <span className="codicon codicon-circuit-board" />
+            {t('trajectory.empty')}
+            <div className="traj-dialog__empty-reason">
+              {(trajectory?.sourceFiles?.length ?? 0) > 0
+                ? t('trajectory.emptyNoRecord')
+                : t('trajectory.emptyNoFile')}
+            </div>
+            <div className="traj-dialog__empty-paths">
+              {((trajectory?.sourceFiles?.length ?? 0) > 0
+                ? trajectory?.sourceFiles
+                : expectedModelIoPaths(sessionId)
+              )?.join('\n')}
+            </div>
+          </div>
+        ) : (
+          <div className="traj-dialog__list">
+            {records.map((r) => (
+              <TrajectoryRow
+                key={r.requestId + r.startedAt}
+                record={r}
+                onOpen={() => setDetail(r)}
+              />
+            ))}
+          </div>
+        )}
+        {trajectory?.truncated && records.length > 0 && (
+          <div className="traj-dialog__truncated">
+            {t('trajectory.truncatedNotice', {
+              shown: records.length,
+              total: trajectory.totalCount,
+              hidden: Math.max(0, trajectory.totalCount - records.length),
+            })}
+          </div>
+        )}
+      </div>
+
       {detail && <TrajectoryDetailDialog record={detail} onClose={() => setDetail(null)} />}
-    </div>
+    </section>
   )
 }

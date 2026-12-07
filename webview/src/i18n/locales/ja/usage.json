@@ -202,7 +202,10 @@
     "tabs": {
       "overview": "概要",
       "compaction": "圧縮履歴",
-      "turns": "ターン"
+      "turns": "ターン",
+      "composition": "構成",
+      "activity": "アクティビティ",
+      "trajectory": "軌跡"
     },
     "usage": {
       "title": "コンテキスト使用量",
@@ -252,7 +255,9 @@
       "summarized": "要約 {{count}} 件",
       "kept": "保持 {{count}} 件",
       "trigger": "トリガー {{trigger}}",
-      "threshold": "しきい値 {{tokens}}"
+      "threshold": "しきい値 {{tokens}}",
+      "autoCount": "自動",
+      "manualCount": "手動"
     },
     "turns": {
       "title": "ターン別使用量",
@@ -271,7 +276,96 @@
       "completed": "完了",
       "cancelled": "キャンセル",
       "errorStatus": "失敗",
-      "total": "全 {{count}} ターン"
+      "total": "全 {{count}} ターン",
+      "running": "実行中"
+    },
+    "kpi": {
+      "turns": "ターン",
+      "requests": "モデルリクエスト",
+      "toolCalls": "ツール呼び出し",
+      "totalTokens": "総トークン",
+      "cacheHit": "キャッシュ命中",
+      "avgTtft": "平均初回トークン"
+    },
+    "timing": {
+      "title": "所要時間の内訳",
+      "ttft": "初回トークン待ち",
+      "generation": "モデル生成",
+      "tools": "ツール実行",
+      "active": "アクティブ {{value}}",
+      "avgTtft": "平均初回 {{value}}",
+      "tps": "TPS {{value}} tok/s",
+      "empty": "所要時間データなし"
+    },
+    "models": {
+      "title": "モデル詳細",
+      "colModel": "モデル",
+      "colTokens": "トークン",
+      "colRequests": "リクエスト",
+      "colSpeed": "平均速度",
+      "colErrors": "エラー",
+      "empty": "モデル使用量なし"
+    },
+    "compositionExact": {
+      "title": "正確な構成（最新リクエスト）",
+      "note": "system とツール schema は model-io に記録された最新メインターンから取得。トークンは文字数からの推定",
+      "systemPrompt": "システムプロンプト",
+      "tools": "ツール定義",
+      "toolCount": "ツール {{count}} 個",
+      "share": "既知の原文は入力トークンの約 {{percent}}%",
+      "source": "リクエスト {{id}}",
+      "groupBuiltin": "組み込み",
+      "groupMcp": "MCP",
+      "groupPage": "ページ",
+      "loading": "正確な構成を読み込み中…",
+      "error": "正確な構成の読み込みに失敗",
+      "noRecord": "このセッションには model-io の記録がありません（旧セッション/ローテーション済み）。上記はプロトコル推定値です"
+    },
+    "activity": {
+      "commands": "コマンド実行",
+      "files": "ファイル操作",
+      "errors": "エラーと再試行",
+      "tools": "ツール品質",
+      "failed": "{{failed}} / {{total}} 失敗",
+      "colTime": "時刻",
+      "colCommand": "コマンド",
+      "colPath": "ファイル",
+      "colTool": "ツール",
+      "colStatus": "状態",
+      "colCalls": "呼び出し",
+      "colErrors": "エラー",
+      "colAvg": "平均",
+      "colP95": "P95",
+      "read": "読み込み",
+      "write": "書き込み",
+      "search": "検索",
+      "noCommands": "コマンド実行なし",
+      "noFiles": "ファイル操作なし",
+      "noErrors": "失敗リクエストなし",
+      "noTools": "ツールデータなし"
+    },
+    "compositionV4": {
+      "title": "コンテキスト構成",
+      "phaseRequest": "リクエスト実測",
+      "phasePreview": "プレビュー推定",
+      "providerInput": "プロバイダ入力 {{tokens}}",
+      "free": "残り {{tokens}}",
+      "loading": "コンテキスト構成を読み込み中…",
+      "unsupported": "この CLI バージョンは項目別構成に対応していません。以下はプロトコル推定です",
+      "unavailable": "このセッションの構成スナップショットがありません。以下はプロトコル推定です",
+      "categories": {
+        "messages": "会話メッセージと結果",
+        "systemToolSchemas": "組み込みツール定義",
+        "mcpToolSchemas": "MCP ツール定義",
+        "skills": "スキル注入",
+        "metaUserContext": "メタコンテキスト(ルール/記憶)",
+        "compactSummary": "圧縮サマリ",
+        "reminders": "リマインダー",
+        "toolPrompt": "ツールプロンプト",
+        "systemPrompt": "システムプロンプト",
+        "appToolSchemas": "ページツール定義",
+        "deferredToolSchemas": "遅延読み込みツール"
+      }
     }
   }
 }

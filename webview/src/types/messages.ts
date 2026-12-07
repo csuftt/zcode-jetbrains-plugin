@@ -703,6 +703,10 @@ export type JavaRequest =  | { op: 'askUserPendingState' }
   | { op: 'getSessionUsage'; sessionId: string }
   /** 逐轮用量（只读本地 db.sqlite turn_usage；上下文明细「逐轮」页）*/
   | { op: 'getTurnUsage'; sessionId: string; limit?: number }
+  /** 精确构成（只读 model-io 最近一次主回合请求的 system/tools 规模；上下文明细「构成」页）*/
+  | { op: 'getContextComposition'; sessionId: string }
+  /** v4 上下文组成（11 细类 + 条目；历史会话 resume 后可查，不依赖 model-io）*/
+  | { op: 'getContextCompositionV4'; sessionId: string; modelSelection?: { providerId: string; modelId: string; options?: { reasoningLevel?: string } } }
   | { op: 'getQuota' }
   /** 额度历史采样（用量页「额度趋势」；days 缺省 7，服务端夹在 1..60）*/
   | { op: 'getQuotaHistory'; days?: number }
@@ -1125,9 +1129,118 @@ export interface TurnUsageRow {
   generationMs?: number | null
 }
 
+export interface TurnUsageModelRow {
+  modelId: string
+  providerId?: string | null
+  requests: number
+  inputTokens: number
+  outputTokens: number
+  cacheReadTokens: number
+  cacheCreationTokens: number
+  reasoningTokens: number
+  errorCount: number
+  /** main_turn/completed 的生成输出与窗口（平均速度用）*/
+  generationOutputTokens: number
+  generationMs: number
+}
+
+export interface TurnUsageToolRow {
+  toolName: string
+  calls: number
+  errors: number
+  totalDurationMs: number
+  p50Ms?: number | null
+  p95Ms?: number | null
+}
+
+export interface TurnUsageErrorRow {
+  errorType: string
+  count: number
+}
+
+/** 会话级耗时三段（TTFT / 生成 / 工具执行）+ 活跃时长；tps=Σ输出÷Σ生成窗口 */
+export interface TurnUsageTiming {
+  ttftMs: number
+  genMs: number
+  toolMs: number
+  totalDurationMs: number
+  avgTtftMs?: number | null
+  tps?: number | null
+}
+
+export interface TurnUsageTotals {
+  turns: number
+  requests: number
+  modelErrors: number
+  toolCalls: number
+  toolErrors: number
+}
+
 export interface TurnUsageData {
   sessionId: string
   turns: TurnUsageRow[]
+  /** 按模型聚合（model_usage；旧库缺表/列时为空数组）*/
+  models?: TurnUsageModelRow[]
+  /** 按工具聚合（tool_usage；旧库缺表/列时为空数组）*/
+  tools?: TurnUsageToolRow[]
+  /** 模型错误分组（error_type）*/
+  errors?: TurnUsageErrorRow[]
+  timing?: TurnUsageTiming
+  totals?: TurnUsageTotals
+}
+
+/** model-io 精确构成：最近一次主回合请求的 system/tools 原文规模（不含正文）*/
+export interface ContextCompositionTool {
+  name: string
+  chars: number
+  /** builtin / mcp / page */
+  group: string
+}
+
+export interface ContextCompositionData {
+  requestId: string
+  modelId?: string | null
+  startedAt?: string | null
+  /** 该请求实际输入 token（按字符占比分摊估算时用）*/
+  inputTokens?: number | null
+  systemChars: number
+  toolCount: number
+  tools: ContextCompositionTool[]
+  sourceFile?: string | null
+}
+
+/** v4/conversation/contextComposition：CLI runtime 的上下文组成（11 细类 + 条目，token 估算）*/
+export interface ContextCompositionV4Item {
+  name: string
+  tokens: number
+}
+
+export interface ContextCompositionV4Category {
+  /** system_prompt / meta_user_context / skills / tool_prompt / system_tool_schemas /
+   *  mcp_tool_schemas / app_tool_schemas / deferred_tool_schemas / reminders /
+   *  compact_summary / messages */
+  id: string
+  tokens: number
+  chars: number
+  /** 按 token 降序，最多 50 条；只有名字与大小，不含正文 */
+  items?: ContextCompositionV4Item[]
+}
+
+export interface ContextCompositionV4Data {
+  sessionId: string
+  revision: number
+  /** request=最近一次请求实测；draft-preview=按当前会话/模型预演（冷恢复历史会话常见）*/
+  phase: 'request' | 'draft-preview'
+  measuredAt: number
+  model: { providerId: string; modelId: string; contextWindow: number | null }
+  tokenMethod: 'estimated'
+  estimatedTokens: number
+  /** 只在 phase=request：服务商报告的 input tokens */
+  providerInputTokens?: number | null
+  /** 只在 phase=request：与圆环 used 同口径的 input+output */
+  providerContextTokens?: number | null
+  freeTokens: number | null
+  categories: ContextCompositionV4Category[]
 }
 
 /** 插件市场条目展示信息（官方 marketplace listing 的可选投影）*/
@@ -1882,6 +1995,16 @@ export type JavaResponse =
   | { op: 'sessionUsageError'; sessionId: string; message: string }
   /** 逐轮用量（getTurnUsage 应答；error=库结构不符/读取失败，只在明细弹窗内提示）*/
   | { op: 'turnUsage'; sessionId: string; data?: TurnUsageData | null; error?: string; reason?: string }
+  /** 精确构成应答：data=null 表示该会话没有可用的 model-io 落盘（旧会话/已轮转）*/
+  | { op: 'contextComposition'; sessionId: string; data?: ContextCompositionData | null; error?: string }
+  /** v4 上下文组成应答：composition=null=会话不在内存/无模型；unsupported=true=老 CLI 无此方法 */
+  | {
+    op: 'contextCompositionV4'
+    sessionId: string
+    composition?: ContextCompositionV4Data | null
+    unsupported?: boolean
+    error?: string
+  }
   // providerId/providerName：monitor 三路 HTTP 实际取 key 的渠道（回退链不筛身份，
   // 可能落到非 coding-plan 渠道，用量页据此提示数据口径）
   | { op: 'quota'; data?: QuotaData | null; error?: string; providerId?: string; providerName?: string; providerKeyMasked?: string }

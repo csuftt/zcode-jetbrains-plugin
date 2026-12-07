@@ -11,7 +11,7 @@
  *   - 明细弹窗（splitOther）：7 类分开显示，配合说明/建议更像一个诊断面板。
  */
 
-import type { ContextBreakdownItem, ContextSource } from '@/types/messages'
+import type { ContextBreakdownItem, ContextCompositionV4Category, ContextCompositionV4Item, ContextSource } from '@/types/messages'
 
 export interface ContextCategoryMeta {
   source: ContextSource
@@ -98,4 +98,93 @@ export function contextCategoryInfoKeys(source: ContextSource | 'other'): { desc
     desc: `usage.context.catInfo.${id}.desc`,
     advice: `usage.context.catInfo.${id}.advice`,
   }
+}
+
+// ============ v4/conversation/contextComposition（11 细类 + 条目） ============
+
+/**
+ * 细类展示元数据：颜色对齐 statusbar Context 视图；coarse=投影回圆环 7 粗类
+ * （与协议 contextCompositionUsageSource 同规则：页面工具算内置、提醒算规则记忆、
+ * 压缩摘要算消息；延迟加载工具线格式不带 toolOrigin，按内置归类）。
+ */
+export const CONTEXT_COMPOSITION_V4_META: {
+  id: string
+  labelKey: string
+  color: string
+  coarse: ContextSource
+}[] = [
+  { id: 'messages', labelKey: 'usage.contextDetails.compositionV4.categories.messages', color: '#3b82f6', coarse: 'messages' },
+  { id: 'system_tool_schemas', labelKey: 'usage.contextDetails.compositionV4.categories.systemToolSchemas', color: '#10b981', coarse: 'system_tool_schemas' },
+  { id: 'mcp_tool_schemas', labelKey: 'usage.contextDetails.compositionV4.categories.mcpToolSchemas', color: '#06b6d4', coarse: 'mcp_tool_schemas' },
+  { id: 'skills', labelKey: 'usage.contextDetails.compositionV4.categories.skills', color: '#ec4899', coarse: 'skills' },
+  { id: 'meta_user_context', labelKey: 'usage.contextDetails.compositionV4.categories.metaUserContext', color: '#8b5cf6', coarse: 'meta_user_context' },
+  { id: 'compact_summary', labelKey: 'usage.contextDetails.compositionV4.categories.compactSummary', color: '#a78bfa', coarse: 'messages' },
+  { id: 'reminders', labelKey: 'usage.contextDetails.compositionV4.categories.reminders', color: '#f97316', coarse: 'meta_user_context' },
+  { id: 'tool_prompt', labelKey: 'usage.contextDetails.compositionV4.categories.toolPrompt', color: '#f59e0b', coarse: 'tool_prompt' },
+  { id: 'system_prompt', labelKey: 'usage.contextDetails.compositionV4.categories.systemPrompt', color: '#6366f1', coarse: 'system_prompt' },
+  { id: 'app_tool_schemas', labelKey: 'usage.contextDetails.compositionV4.categories.appToolSchemas', color: '#22c55e', coarse: 'system_tool_schemas' },
+  { id: 'deferred_tool_schemas', labelKey: 'usage.contextDetails.compositionV4.categories.deferredToolSchemas', color: '#14b8a6', coarse: 'system_tool_schemas' },
+]
+
+const V4_META_BY_ID = new Map(CONTEXT_COMPOSITION_V4_META.map((m) => [m.id, m]))
+
+export interface CompositionV4Row {
+  id: string
+  labelKey: string
+  color: string
+  tokens: number
+  chars: number
+  pct: number
+  items: ContextCompositionV4Item[]
+}
+
+export interface CompositionV4CoarseRow {
+  source: ContextSource
+  labelKey: string
+  color: string
+  tokens: number
+  pct: number
+}
+
+/** v4 细类 → 展示行（按 token 降序）+ 投影回 7 粗类（堆叠条/图例）*/
+export function aggregateCompositionV4(categories: ContextCompositionV4Category[] | null | undefined): {
+  total: number
+  fine: CompositionV4Row[]
+  coarse: CompositionV4CoarseRow[]
+} {
+  const valid = (categories ?? []).filter((c) => c && c.tokens > 0)
+  const total = valid.reduce((sum, c) => sum + c.tokens, 0)
+  const denom = total > 0 ? total : 1
+  const fine: CompositionV4Row[] = valid
+    .map((c) => {
+      const meta = V4_META_BY_ID.get(c.id)
+      return {
+        id: c.id,
+        labelKey: meta?.labelKey ?? c.id,
+        color: meta?.color ?? '#888888',
+        tokens: c.tokens,
+        chars: c.chars ?? 0,
+        pct: (c.tokens / denom) * 100,
+        items: c.items ?? [],
+      }
+    })
+    .sort((a, b) => b.tokens - a.tokens)
+
+  const byCoarse = new Map<ContextSource, number>()
+  for (const c of valid) {
+    const coarse = V4_META_BY_ID.get(c.id)?.coarse ?? 'meta_user_context'
+    byCoarse.set(coarse, (byCoarse.get(coarse) ?? 0) + c.tokens)
+  }
+  const coarse: CompositionV4CoarseRow[] = CONTEXT_CATEGORY_META
+    .map((meta) => ({
+      source: meta.source,
+      labelKey: meta.labelKey,
+      color: meta.color,
+      tokens: byCoarse.get(meta.source) ?? 0,
+      pct: ((byCoarse.get(meta.source) ?? 0) / denom) * 100,
+    }))
+    .filter((r) => r.tokens > 0)
+    .sort((a, b) => b.tokens - a.tokens)
+
+  return { total, fine, coarse }
 }

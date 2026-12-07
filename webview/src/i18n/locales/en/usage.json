@@ -203,7 +203,10 @@
     "tabs": {
       "overview": "Overview",
       "compaction": "Compactions",
-      "turns": "Turns"
+      "turns": "Turns",
+      "composition": "Composition",
+      "activity": "Activity",
+      "trajectory": "Trajectory"
     },
     "usage": {
       "title": "Context usage",
@@ -253,7 +256,9 @@
       "summarized": "{{count}} summarized",
       "kept": "{{count}} kept",
       "trigger": "Trigger {{trigger}}",
-      "threshold": "Threshold {{tokens}}"
+      "threshold": "Threshold {{tokens}}",
+      "autoCount": "Auto",
+      "manualCount": "Manual"
     },
     "turns": {
       "title": "Per-turn usage",
@@ -272,7 +277,96 @@
       "completed": "Done",
       "cancelled": "Cancelled",
       "errorStatus": "Failed",
-      "total": "{{count}} turns"
+      "total": "{{count}} turns",
+      "running": "Running"
+    },
+    "kpi": {
+      "turns": "Turns",
+      "requests": "Model requests",
+      "toolCalls": "Tool calls",
+      "totalTokens": "Total tokens",
+      "cacheHit": "Cache hit",
+      "avgTtft": "Avg TTFT"
+    },
+    "timing": {
+      "title": "Timing breakdown",
+      "ttft": "TTFT",
+      "generation": "Generation",
+      "tools": "Tool runs",
+      "active": "Active {{value}}",
+      "avgTtft": "Avg TTFT {{value}}",
+      "tps": "TPS {{value}} tok/s",
+      "empty": "No timing data"
+    },
+    "models": {
+      "title": "Models",
+      "colModel": "Model",
+      "colTokens": "Tokens",
+      "colRequests": "Requests",
+      "colSpeed": "Avg speed",
+      "colErrors": "Errors",
+      "empty": "No model usage"
+    },
+    "compositionExact": {
+      "title": "Exact composition (last request)",
+      "note": "System prompt & tool schemas come from the latest main-turn request in model-io; tokens are estimated from characters",
+      "systemPrompt": "System prompt",
+      "tools": "Tool schemas",
+      "toolCount": "{{count}} tools",
+      "share": "Known text is ≈ {{percent}}% of input tokens",
+      "source": "Request {{id}}",
+      "groupBuiltin": "Built-in",
+      "groupMcp": "MCP",
+      "groupPage": "Page",
+      "loading": "Loading exact composition…",
+      "error": "Failed to read exact composition",
+      "noRecord": "No model-io record for this session (old session or rotated); showing protocol estimates only"
+    },
+    "activity": {
+      "commands": "Commands",
+      "files": "File activity",
+      "errors": "Errors & retries",
+      "tools": "Tool quality",
+      "failed": "{{failed}} / {{total}} failed",
+      "colTime": "Time",
+      "colCommand": "Command",
+      "colPath": "File",
+      "colTool": "Tool",
+      "colStatus": "Status",
+      "colCalls": "Calls",
+      "colErrors": "Errors",
+      "colAvg": "Avg",
+      "colP95": "P95",
+      "read": "Read",
+      "write": "Write",
+      "search": "Search",
+      "noCommands": "No commands",
+      "noFiles": "No file activity",
+      "noErrors": "No failed requests",
+      "noTools": "No tool data"
+    },
+    "compositionV4": {
+      "title": "Context composition",
+      "phaseRequest": "Measured request",
+      "phasePreview": "Preview estimate",
+      "providerInput": "Provider input {{tokens}}",
+      "free": "Free {{tokens}}",
+      "loading": "Loading context composition…",
+      "unsupported": "This CLI version does not expose item-level composition; showing protocol estimates",
+      "unavailable": "No composition snapshot for this session; showing protocol estimates",
+      "categories": {
+        "messages": "Conversation messages",
+        "systemToolSchemas": "Built-in tool schemas",
+        "mcpToolSchemas": "MCP tool schemas",
+        "skills": "Skills injected",
+        "metaUserContext": "Meta context (rules/memory)",
+        "compactSummary": "Compact summary",
+        "reminders": "Reminders",
+        "toolPrompt": "Tool prompt",
+        "systemPrompt": "System prompt",
+        "appToolSchemas": "Page tool schemas",
+        "deferredToolSchemas": "Deferred tools"
+      }
     }
   }
 }

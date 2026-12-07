@@ -1598,6 +1598,76 @@ function mockResponse(req: JavaRequest): JavaResponse | null {
               generationMs: genMs,
             }
           }),
+          models: [
+            { modelId: 'GLM-5.3', providerId: 'builtin:bigmodel-coding-plan', requests: 42, inputTokens: 812000, outputTokens: 28400, cacheReadTokens: 742000, cacheCreationTokens: 3200, reasoningTokens: 6100, errorCount: 1, generationOutputTokens: 28400, generationMs: 198000 },
+            { modelId: 'deepseek-v4-flash', providerId: 'deepseek', requests: 18, inputTokens: 268000, outputTokens: 9400, cacheReadTokens: 231000, cacheCreationTokens: 900, reasoningTokens: 1200, errorCount: 2, generationOutputTokens: 9400, generationMs: 71000 },
+          ],
+          tools: [
+            { toolName: 'Read', calls: 36, errors: 0, totalDurationMs: 18400, p50Ms: 320, p95Ms: 1200 },
+            { toolName: 'Bash', calls: 22, errors: 2, totalDurationMs: 96200, p50Ms: 2800, p95Ms: 14200 },
+            { toolName: 'Edit', calls: 14, errors: 0, totalDurationMs: 5100, p50Ms: 260, p95Ms: 780 },
+            { toolName: 'Grep', calls: 9, errors: 0, totalDurationMs: 2200, p50Ms: 180, p95Ms: 520 },
+            { toolName: 'mcp__browser__snapshot', calls: 4, errors: 1, totalDurationMs: 6800, p50Ms: 1400, p95Ms: 2100 },
+          ],
+          errors: [
+            { errorType: 'unknown_error', count: 2 },
+            { errorType: 'rate_limited', count: 1 },
+          ],
+          timing: { ttftMs: 14800, genMs: 269000, toolMs: 128700, totalDurationMs: 478000, avgTtftMs: 1100, tps: 140.5 },
+          totals: { turns: 6, requests: 60, modelErrors: 3, toolCalls: 85, toolErrors: 3 },
+        },
+      }
+    case 'getContextComposition':
+      // mock：model-io 精确构成（system/tools 规模 + 工具分组；dev 可验构成页排行）
+      return {
+        op: 'contextComposition',
+        sessionId: req.sessionId,
+        data: {
+          requestId: 'req_mock_ctx',
+          modelId: 'GLM-5.3',
+          startedAt: new Date(Date.now() - 60_000).toISOString(),
+          inputTokens: 278937,
+          systemChars: 9240,
+          toolCount: 5,
+          tools: [
+            { name: 'mcp__browser__snapshot', chars: 14800, group: 'mcp' },
+            { name: 'mcp__knowledge__search', chars: 9200, group: 'mcp' },
+            { name: 'Bash', chars: 4100, group: 'builtin' },
+            { name: 'Read', chars: 2600, group: 'builtin' },
+            { name: 'browser_click', chars: 1800, group: 'page' },
+          ],
+          sourceFile: '~/.zcode/cli/rollout/model-io-mock.jsonl',
+        },
+      }
+    case 'getContextCompositionV4':
+      // mock：v4 上下文组成（11 细类 + 条目；dev 可验构成页的完整分类/条目明细）
+      return {
+        op: 'contextCompositionV4',
+        sessionId: req.sessionId,
+        composition: {
+          sessionId: req.sessionId,
+          revision: 3,
+          phase: 'request',
+          measuredAt: Date.now() - 60_000,
+          model: { providerId: 'bigmodel', modelId: 'GLM-5.3', contextWindow: 200000 },
+          tokenMethod: 'estimated',
+          estimatedTokens: 278_000,
+          providerInputTokens: 278_937,
+          providerContextTokens: 281_000,
+          freeTokens: 0,
+          categories: [
+            { id: 'system_prompt', tokens: 1200, chars: 4800, items: [{ name: 'system', tokens: 1200 }] },
+            { id: 'meta_user_context', tokens: 9000, chars: 36000, items: [{ name: 'AGENTS.md', tokens: 5000 }, { name: 'memories', tokens: 4000 }] },
+            { id: 'skills', tokens: 5952, chars: 23808, items: [{ name: 'web-gui-tester', tokens: 276 }, { name: 'skill-creator', tokens: 266 }, { name: 'hyper3d-3d', tokens: 263 }, { name: 'dynamic-workflows', tokens: 253 }] },
+            { id: 'tool_prompt', tokens: 800, chars: 3200, items: [{ name: 'tool_prompt', tokens: 800 }] },
+            { id: 'system_tool_schemas', tokens: 49605, chars: 198420, items: [{ name: 'Bash', tokens: 4200 }, { name: 'Read', tokens: 2600 }, { name: 'Edit', tokens: 2200 }, { name: 'Grep', tokens: 1800 }] },
+            { id: 'mcp_tool_schemas', tokens: 7366, chars: 29464, items: [{ name: 'mcp__plugin_hyper3d-3d_hyper3d_3d__submit_hyper3d_task', tokens: 2272 }, { name: 'mcp__plugin_video-generation_video_generation__generate_video', tokens: 1106 }, { name: 'mcp__node_repl__js', tokens: 947 }, { name: 'mcp__plugin_image-generation_image_generation__generate_image', tokens: 613 }] },
+            { id: 'app_tool_schemas', tokens: 500, chars: 2000, items: [{ name: 'app__browser_click', tokens: 500 }] },
+            { id: 'deferred_tool_schemas', tokens: 300, chars: 1200, items: [{ name: 'mcp__deferred__example', tokens: 300 }] },
+            { id: 'reminders', tokens: 1400, chars: 5600, items: [{ name: 'environment', tokens: 800 }, { name: 'session_context', tokens: 600 }] },
+            { id: 'compact_summary', tokens: 2000, chars: 8000, items: [{ name: 'compact_summary', tokens: 2000 }] },
+            { id: 'messages', tokens: 195000, chars: 780000, items: [{ name: 'user', tokens: 40000 }, { name: 'assistant', tokens: 60000 }, { name: 'tool', tokens: 95000 }] },
+          ],
         },
       }
     case 'modelFetchModels':

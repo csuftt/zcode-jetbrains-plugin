@@ -39,7 +39,6 @@ function renderHeader(wsBadge: { dir: string; isProject: boolean; colorIndex: nu
       onNewSession={() => {}}
       onNewTab={() => {}}
       onOpenBrowser={() => {}}
-      onOpenTrajectory={() => {}}
       onSearch={() => {}}
       onHistory={() => {}}
       onSettings={() => {}}

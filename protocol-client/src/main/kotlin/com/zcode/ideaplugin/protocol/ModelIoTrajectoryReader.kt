@@ -125,6 +125,34 @@ object ModelIoTrajectoryReader {
         val stack: String? = null,
     )
 
+    @Serializable
+    data class ContextToolSchema(
+        val name: String,
+        /** 该工具 schema 的 JSON 字符数（排序/占比用，不含敏感内容）*/
+        val chars: Long,
+        /** builtin / mcp / page */
+        val group: String,
+    )
+
+    /**
+     * 最近一次主回合请求的上下文原始规模（上下文明细「构成」页的精确值）
+     *
+     * 只取 system 与 tools 的原文长度：它们由客户端动态拼装、不进用量库，模型请求
+     * 落盘是唯一权威来源。消息正文的精确分类仍走协议 breakdown（不在此重复扫）。
+     */
+    @Serializable
+    data class ContextComposition(
+        val requestId: String,
+        val modelId: String? = null,
+        val startedAt: String? = null,
+        /** 该请求的实际输入 token（服务端 usage；前端按字符占比分摊估算）*/
+        val inputTokens: Long? = null,
+        val systemChars: Long = 0,
+        val toolCount: Int = 0,
+        val tools: List<ContextToolSchema> = emptyList(),
+        val sourceFile: String? = null,
+    )
+
     // ---------- 读取 ----------
 
     private const val TAIL_BYTES = 16L * 1024 * 1024 // 每文件读尾部 16MB（官方 32MB，插件取半减内存峰值）
@@ -137,6 +165,89 @@ object ModelIoTrajectoryReader {
     /** 读取某会话的模型调用轨迹（debug+rollout 双目录，时间序，最近 limit 条） */
     fun read(sessionId: String, limit: Int = DEFAULT_LIMIT): ModelTrajectory =
         readFrom(resolveCliRoots(), sessionId, limit)
+
+    /** 最近一次主回合请求的 system/tools 规模（上下文明细「构成」页）*/
+    fun readComposition(sessionId: String): ContextComposition? =
+        readCompositionFrom(resolveCliRoots(), sessionId)
+
+    /**
+     * 只扫文件尾部、从后往前找最近一条主回合 model-io 记录（不展开 delta）：
+     * body.system / body.tools 是每请求完整字段，delta 只影响 messages；本功能不需要
+     * messages 正文，因此不必走全量展开，开销远低于轨迹弹窗。
+     */
+    internal fun readCompositionFrom(cliRoots: List<File>, sessionId: String): ContextComposition? {
+        val sanitized = sanitizeSessionSegment(sessionId)
+        val fileName = "model-io-${sanitized.ifEmpty { "no-session" }}.jsonl"
+        var bestAt = -1L
+        var best: JsonObject? = null
+        var bestSource: String? = null
+        for (root in cliRoots) {
+            for (mode in listOf("debug", "rollout")) {
+                val f = File(File(root, mode), fileName)
+                if (!f.isFile) continue
+                val tail = readTailLines(f) ?: continue
+                for (line in tail.first.asReversed()) {
+                    val obj = runCatching { json.parseToJsonElement(line).jsonObject }.getOrNull() ?: continue
+                    if (str(obj["type"]) != "model_io") continue
+                    if (str(obj["sessionId"]) != sessionId) continue
+                    val request = obj(obj["request"]) ?: continue
+                    val body = obj(request["body"]) ?: continue
+                    if (body["system"] == null && body["tools"] == null) continue
+                    val querySource = str(obj["querySource"]) ?: inferQuerySourceFromRequest(request)
+                    val modelRole = str(obj(obj["model"])?.get("role"))
+                    if (querySource != null && querySource != "main_turn") continue
+                    if (querySource == null && (modelRole == "compact" || modelRole == "subagent")) continue
+                    val at = parseTime(str(obj["startedAt"]))
+                    if (at >= bestAt) {
+                        bestAt = at
+                        best = obj
+                        bestSource = f.absolutePath
+                    }
+                    break
+                }
+            }
+        }
+        val rec = best ?: return null
+        val request = obj(rec["request"]) ?: return null
+        val body = obj(request["body"]) ?: return null
+        val tools = arr(body["tools"])?.mapNotNull { t ->
+            val to = obj(t) ?: return@mapNotNull null
+            val fn = obj(to["function"])
+            val name = str(fn?.get("name")) ?: str(to["name"]) ?: "tool"
+            ContextToolSchema(
+                name = name,
+                chars = t.toString().length.toLong(),
+                group = classifyToolGroup(name),
+            )
+        }?.sortedByDescending { it.chars } ?: emptyList()
+        val usage = obj(obj(rec["response"])?.get("usage"))
+        return ContextComposition(
+            requestId = str(rec["requestId"]) ?: "",
+            modelId = str(obj(rec["model"])?.get("modelId")),
+            startedAt = str(rec["startedAt"]),
+            inputTokens = num(usage?.get("inputTokens")),
+            systemChars = textChars(body["system"]),
+            toolCount = tools.size,
+            tools = tools,
+            sourceFile = bestSource,
+        )
+    }
+
+    /** system 字段可能是字符串、字符串数组或 [{type,text}]；只累加文本长度 */
+    private fun textChars(e: JsonElement?): Long = when (e) {
+        null -> 0
+        is JsonPrimitive -> if (e.isString) e.content.length.toLong() else 0
+        is JsonArray -> e.sumOf { textChars(it) }
+        is JsonObject -> str(e["text"])?.length?.toLong() ?: textChars(e["content"])
+        else -> 0
+    }
+
+    /** 工具分组：MCP 前缀 / 页面交互工具 / 其余内置 */
+    private fun classifyToolGroup(name: String): String = when {
+        name.startsWith("mcp__") -> "mcp"
+        Regex("^(browser|computer|cua|playwright)[_-]", RegexOption.IGNORE_CASE).containsMatchIn(name) -> "page"
+        else -> "builtin"
+    }
 
     private fun resolveCliRoots(): List<File> = listOfNotNull(
         File(System.getProperty("user.home"), ".zcode/cli"),

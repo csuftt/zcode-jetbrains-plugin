@@ -1393,6 +1393,29 @@ class ZCodeProtocolClient private constructor(
         }
     }
 
+    /**
+     * v4/conversation/contextComposition — 当前会话上下文组成（11 细类 + 条目 token 估算）。
+     * existing-only：会话不在 CLI 内存时返回 null（历史会话打开=resume 后在内存里）；
+     * modelSelection 省略时用会话当前模型，历史会话无绑定模型时由前端传当前 UI 模型做预演；
+     * 老 CLI 不认识该方法抛 -32601（调用方按「当前版本不支持」降级）。
+     */
+    fun v4ConversationContextComposition(
+        sessionId: String,
+        modelSelection: JsonObject? = null,
+        timeoutMs: Long = 10000,
+    ): JsonObject? {
+        val r = request(
+            "v4/conversation/contextComposition",
+            buildJsonObject {
+                put("sessionId", sessionId)
+                modelSelection?.let { put("modelSelection", it) }
+            },
+            timeoutMs,
+        )
+        r["error"]?.let { throw ZCodeProtocolException.fromError(it) }
+        return (r["result"] as? JsonObject)?.get("composition") as? JsonObject
+    }
+
     /** 会话行分页读取（历史消息；返回 {rows, atSeq, atLogEpoch, hasMore}） */
     fun v4RowsRange(sessionId: String, connectionId: String, limit: Int = 200): JsonObject =
         request(
