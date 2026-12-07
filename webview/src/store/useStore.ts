@@ -16,7 +16,7 @@ import { create } from 'zustand'
 import { onMessage, onStreamEvent, onStreamBatch, sendToJava, initBridge, isInJcef, getWorkspacePath, getInitialSessionId, getTabWorkspacePath } from '@/ipc/bridge'
 import { parseGoalCommand } from '@/utils/goalCommand'
 import { extractTitleExcerpt } from '@/utils/titleExcerpt'
-import type { JavaResponse, SessionInfo, OpenTabInfo, ZCodeMessage, StreamEvent, ModelOption, ModelManageProvider, ProviderSaveDraft, ProviderModelMeta, TodoItem, AgentItem, FileChangeItem, QuotaData, QuotaHistorySample, ModelUsageData, ToolUsageData, UsageRange, AppUsageData, AppUsageRange, UsageByWorkspaceData, ContextBreakdownItem, ContextSource, SessionDebugSummary, SessionUsageData, ThoughtLevelInfo, SubagentActivity, SubagentInfo, ToolUpdatedPayload, MemoryFileInfo, MemoryDirInfo, MemorySearchHitInfo, SkillInfo, McpServerInfo, McpToolsState, PluginMetaInfo, McpLogEntry, TrajectoryRecord, EnvStatus, BrowserClearedSite, BrowserDataOverview, AgentDef, AgentDefInput, BuiltinAgentInfo, AgentModelSelection, ImageAttachmentInput, CurrentFileAttachmentInput, SendAttachmentInput, GoalState, AutoArchiveRecord, ToolPart, SlashCommand, MessagePart, TurnFileChangesMap, TurnFileChangeSummary, WorktreeMeta } from '@/types/messages'
+import type { JavaResponse, SessionInfo, OpenTabInfo, ZCodeMessage, StreamEvent, ModelOption, ModelManageProvider, ProviderSaveDraft, ProviderModelMeta, TodoItem, AgentItem, FileChangeItem, QuotaData, QuotaHistorySample, ModelUsageData, ToolUsageData, UsageRange, AppUsageData, AppUsageRange, UsageByWorkspaceData, ContextBreakdownItem, ContextSource, SessionDebugSummary, SessionUsageData, TurnUsageData, ThoughtLevelInfo, SubagentActivity, SubagentInfo, ToolUpdatedPayload, MemoryFileInfo, MemoryDirInfo, MemorySearchHitInfo, SkillInfo, McpServerInfo, McpToolsState, PluginMetaInfo, McpLogEntry, TrajectoryRecord, EnvStatus, BrowserClearedSite, BrowserDataOverview, AgentDef, AgentDefInput, BuiltinAgentInfo, AgentModelSelection, ImageAttachmentInput, CurrentFileAttachmentInput, SendAttachmentInput, GoalState, AutoArchiveRecord, ToolPart, SlashCommand, MessagePart, TurnFileChangesMap, TurnFileChangeSummary, WorktreeMeta } from '@/types/messages'
 import { applyStreamEvent, isSubagentToolEvent, applySubagentToolEvent, markActivityOutcome, finalizeActivitiesFromNotifications, asSubagentLifecycle, asGoalTargetPayload, looksLikeQuotaError, asSteerDrainedInputs, appendSteerUserMessages, appendMidTurnNotification } from '@/utils/streamReducer'
 import type { TurnErrorInfo, SubagentLifecyclePayload } from '@/utils/streamReducer'
 import { classifyQuotaError, bannerTriggerKey, providerLimitedMessage } from '@/utils/quotaWindows'
@@ -1073,8 +1073,9 @@ let lastCompletedTurn: { sid: string; turnId: string } | null = null
 /* ============ 上下文阈值自动压缩（utils/autoCompactConfig.ts，默认关闭） ============
  * 官方运行时的自动压缩阈值写死为「窗口 − 输出预留 − 13K」（1M 窗口约 95 万才触发）且无
  * 任何配置入口；这里在回合结束处补一道插件侧触发：占比达阈值 → 置压缩态（同 /compact
- * 即时反馈）→ v4/command compact（裸命令；回合刚结束的锁清算窗口内也立即起压缩回合，
- * diag-auto-compact-v4-command 实测）→ 排队消息压到压缩回合结束、沿用延迟 flush。
+ * 即时反馈）→ 延迟一小拍发 v4/command compact（回合结束的锁清算窗口内发出的命令会被
+ * 判忙入队、可能永不晋升成僵尸——缺陷IQ 2026-12-07，旧「7ms 发也直跑」结论仅对旧 CLI
+ * 成立）→ 排队消息压到压缩回合结束、沿用延迟 flush。
  * 只在回合边界判定，不打断进行中的回合；后台任务/子代理在跑、目标模式续跑、编辑重放、
  * 模型切换在途时不触发，留给下一个回合结束。 */
 /** 自动压缩发出后的跟踪。turnId：null=还没见到压缩回合起跑（超时未起跑即恢复常态，
@@ -1096,6 +1097,14 @@ const AUTO_COMPACT_REGROWTH_RATIO = 1.2
  *  压缩指示与排队消息压住逻辑全部失效。超时且服务端仍报无活动回合才恢复常态。 */
 const AUTO_COMPACT_ARMED_TIMEOUT_MS = 30_000
 const AUTO_COMPACT_RECHECK_DELAY_MS = 3000
+/** 压缩命令发出前的等待：turn.completed 到服务端清掉上一回合的 busy 标志之间有
+ *  约 100ms 清算窗口（0.18.3 实测），撞进去的 compact 会被判忙入队，而排队的
+ *  compact 可能永不晋升并锁死该会话后续一切压缩（缺陷IQ 2026-12-07，服务端
+ *  session_input 落 status=admitted 僵尸行）。等清算结束再发，走空闲直跑路径。 */
+const AUTO_COMPACT_SEND_DELAY_MS = 300
+let autoCompactSendTimer: ReturnType<typeof setTimeout> | null = null
+/** compactOperationLock 被拒后等 usage 回包分类提示的会话（黄条，见 usage 处理） */
+let autoCompactLockProbeSid: string | null = null
 /** 回合结束后补判定时器：turn 结束瞬间 contextUsage 可能还是本回合最后一次轮询的
  *  旧值（最终 tokens 在 300ms 后的 loadUsage 才回），等一轮用量刷新后再判一次。
  *  只判一次，不打断随后由 flushQueue 开启的新回合。 */
@@ -1168,13 +1177,22 @@ function maybeAutoCompact(sid: string): boolean {
     compacting: true,
     lastNotice: autoCompactNotice,
   })
-  sendToJava({ op: 'compactContext', sessionId: sid })
+  // 压缩态即时置上，命令延后 AUTO_COMPACT_SEND_DELAY_MS 再发（躲服务端回合清算窗口，
+  // 见常量注释）；等待期里被撤（abort 清定时器）或已有压缩回合起跑就不发
+  autoCompactSendTimer = setTimeout(() => {
+    autoCompactSendTimer = null
+    if (autoCompactTurn?.sid !== sid || autoCompactTurn.turnId !== null) return
+    sendToJava({ op: 'compactContext', sessionId: sid })
+  }, AUTO_COMPACT_SEND_DELAY_MS)
   return true
 }
 
 /** 自动压缩没能起来（受理被拒，或迟迟未见压缩回合起跑）：恢复回合结束后的常态——
- *  清压缩态、队列照常发出、原因上错误条 */
-function abortAutoCompact(sid: string, reason: string): void {
+ *  清压缩态、队列照常发出、原因上错误条（reason=null 只恢复不上条，提示由调用方
+ *  异步补，如压缩锁分类） */
+function abortAutoCompact(sid: string, reason: string | null): void {
+  if (autoCompactSendTimer) clearTimeout(autoCompactSendTimer)
+  autoCompactSendTimer = null
   autoCompactTurn = null
   clearAutoCompactNotice()
   if (sid !== useStore.getState().currentSessionId) return
@@ -1186,7 +1204,7 @@ function abortAutoCompact(sid: string, reason: string): void {
   })
   // 队列照常发出（发出即开新回合并清错误条），失败原因在其后落到错误条
   useStore.getState().flushQueue()
-  useStore.setState({ lastError: reason })
+  if (reason !== null) useStore.setState({ lastError: reason })
 }
 
 /** 两条流路径的回合事件处调用：记下自动压缩回合的 id；它结束 → 登记用量回检 */
@@ -1194,7 +1212,16 @@ function trackAutoCompactTurnEvent(sid: string, type: string, turnId: string | n
   const armed = autoCompactTurn
   if (!armed || armed.sid !== sid) return
   if (type === 'turn.started') {
-    if (armed.turnId === null) armed.turnId = turnId || ''
+    if (armed.turnId === null) {
+      if (autoCompactSendTimer !== null) {
+        // 压缩命令还没发出就有别的回合起跑（steer 注入/后台唤醒/别处发送）：此刻再发
+        // 必撞服务端忙判定被入队（缺陷IQ 的僵尸队列路径）。撤回这次触发、恢复常态，
+        // 留给该回合结束时再判（队列照常随 abort 发出）
+        abortAutoCompact(sid, null)
+        return
+      }
+      armed.turnId = turnId || ''
+    }
   } else if (type === 'turn.completed' || type === 'turn.failed' || type === 'turn.cancelled') {
     autoCompactTurn = null
     clearAutoCompactNotice()
@@ -1247,8 +1274,11 @@ export function resetTurnEndGuardsForTest(): void {
   autoCompactRecheckCount = 0
   autoCompactFloor = null
   autoCompactNotice = null
+  autoCompactLockProbeSid = null
   if (autoCompactRetryTimer) clearTimeout(autoCompactRetryTimer)
   autoCompactRetryTimer = null
+  if (autoCompactSendTimer) clearTimeout(autoCompactSendTimer)
+  autoCompactSendTimer = null
 }
 /* ============ 模型连通性检测排队（issue #61） ============
  * 服务端普通请求严格串行（官方 transport.ts：每个请求等上一个执行完才开始，只有停止/
@@ -2079,6 +2109,10 @@ interface StoreState {
   usageByWorkspace: UsageByWorkspaceData | null
   usageByWorkspaceError: string | null
   usageByWorkspaceLoading: boolean
+  // 逐轮用量（只读本地 db.sqlite；上下文明细「逐轮」页，按会话懒加载）
+  turnUsage: TurnUsageData | null
+  turnUsageError: string | null
+  turnUsageLoading: boolean
 
   // AskUserQuestion 弹窗（deadlineMs = Java 侧应答超时时刻，弹窗倒计时用；旧链路可缺省。
   // askedAt = 事件到达时刻：永远等待模式（无 deadlineMs）下 header 的「已等待」正计时起点）
@@ -2268,6 +2302,8 @@ interface StoreState {
   loadSessionDebug: () => void
   /** 拉取当前会话累计 token（圆环弹层「本会话用量」）*/
   loadSessionUsage: () => void
+  /** 拉取逐轮用量（上下文明细「逐轮」页；缺省用当前会话，limit 服务端夹 1..500）*/
+  loadTurnUsage: (sessionId?: string, limit?: number) => void
   /** 拉取额度（设置视图 + 圆环 popover 用）*/
   loadQuota: () => void
   /** 拉取额度历史采样（用量页「额度趋势」；days 缺省 7，上限 60）*/
@@ -2784,6 +2820,9 @@ export const useStore = create<StoreState>((set, get) => ({
   usageByWorkspace: null,
   usageByWorkspaceError: null,
   usageByWorkspaceLoading: false,
+  turnUsage: null,
+  turnUsageError: null,
+  turnUsageLoading: false,
 
   init: () => {
     if (bridgeInitialized) return
@@ -4156,6 +4195,13 @@ export const useStore = create<StoreState>((set, get) => ({
     if (!sid) return
     set({ sessionUsageLoading: true })
     sendToJava({ op: 'getSessionUsage', sessionId: sid })
+  },
+
+  loadTurnUsage: (sessionId, limit = 100) => {
+    const sid = sessionId ?? get().currentSessionId
+    if (!sid) return
+    set({ turnUsageLoading: true, turnUsageError: null })
+    sendToJava({ op: 'getTurnUsage', sessionId: sid, limit })
   },
 
   loadQuota: () => {
@@ -6039,8 +6085,17 @@ export function handleResponse(
       // 回合结束后的常态（队列照常发出）。压缩回合已在跑的迟到失败不动状态
       if (msg.accepted || !msg.error) break
       if (autoCompactTurn?.sid !== msg.sessionId || autoCompactTurn.turnId !== null) break
-      diagWarn(`auto compact rejected: ${msg.error}`)
-      abortAutoCompact(msg.sessionId, i18n.t('chat.compaction.autoFailed', { reason: msg.error }))
+      diagWarn(`auto compact rejected: ${msg.error}${msg.reasonCode ? ` (${msg.reasonCode})` : ''}`)
+      if (msg.reasonCode === 'compactOperationLock') {
+        // 已有压缩在跑或排队。0.18.3 的排队压缩可能永不晋升并锁死后续一切压缩（缺陷IQ
+        // 僵尸队列），不是可重试错误：先恢复常态，再读一次 usage 按 activeTurnKind 分类
+        // ——compact=真有压缩在跑（别处触发），否则疑似僵尸锁、提示重启会话可解
+        abortAutoCompact(msg.sessionId, null)
+        autoCompactLockProbeSid = msg.sessionId
+        useStore.getState().loadUsage()
+      } else {
+        abortAutoCompact(msg.sessionId, i18n.t('chat.compaction.autoFailed', { reason: msg.error }))
+      }
       break
     }
 
@@ -7177,6 +7232,16 @@ export function handleResponse(
       // 上下文阈值自动压缩跟踪（起跑超时恢复 / 压后用量回检）：退化读数不参与判定
       const autoUsageSid = msg.sessionId ?? get().currentSessionId
       if (autoUsageSid && !degraded) trackAutoCompactUsage(autoUsageSid, msg)
+      // compactOperationLock 被拒的分类收口（黄条，非错误）：activeTurnKind=compact →
+      // 真有压缩在跑；否则无压缩却占着锁（疑似僵尸队列），提示重启会话可解
+      if (autoCompactLockProbeSid !== null && autoCompactLockProbeSid === autoUsageSid) {
+        autoCompactLockProbeSid = null
+        useStore.setState({
+          lastNotice: msg.activeTurnKind === 'compact'
+            ? i18n.t('chat.compaction.autoLockRunning')
+            : i18n.t('chat.compaction.autoLockStuck'),
+        })
+      }
       // 压缩态权威同步（session/read → runtime.activeTurnKind，5s 轮询通道）：
       // 覆盖 autocompact（send 未识别）与异常残留
       if (msg.activeTurnKind === undefined) {
@@ -7268,6 +7333,24 @@ export function handleResponse(
       if (msg.sessionId !== get().currentSessionId) break
       console.warn('[store] session usage query failed:', msg.message)
       set({ sessionUsageLoading: false })
+      break
+    }
+
+    case 'turnUsage': {
+      // 切会话后旧应答丢弃（同 usage/sessionDebug）；明细弹窗只读本地库，失败在页内提示
+      if (msg.sessionId !== get().currentSessionId) break
+      if (msg.error) {
+        const text = msg.reason === 'schemaMismatch'
+          ? i18n.t('usage.contextDetails.turns.schemaMismatch')
+          : msg.error
+        set({ turnUsage: null, turnUsageError: text, turnUsageLoading: false })
+        break
+      }
+      if (msg.data) {
+        set({ turnUsage: msg.data, turnUsageError: null, turnUsageLoading: false })
+      } else {
+        set({ turnUsage: null, turnUsageError: null, turnUsageLoading: false })
+      }
       break
     }
 

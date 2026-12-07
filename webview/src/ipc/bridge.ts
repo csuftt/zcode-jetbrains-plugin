@@ -1514,8 +1514,39 @@ function mockResponse(req: JavaRequest): JavaResponse | null {
         pluginInstalled: true,
       }
     case 'getUsage':
-      // mock：27.9% 上下文使用率（与真实场景接近）
-      return { op: 'usage', sessionId: req.sessionId, used: 278937, size: 1000000, hitRate: 0.988 }
+      // mock：27.9% 上下文使用率（与真实场景接近）；带 7 类构成供弹层/明细预览
+      return {
+        op: 'usage',
+        sessionId: req.sessionId,
+        used: 278937,
+        size: 1000000,
+        hitRate: 0.988,
+        breakdown: [
+          { source: 'messages', chars: 620000 },
+          { source: 'system_tool_schemas', chars: 180000 },
+          { source: 'mcp_tool_schemas', chars: 90000 },
+          { source: 'skills', chars: 30000 },
+          { source: 'system_prompt', chars: 50000 },
+          { source: 'tool_prompt', chars: 20000 },
+          { source: 'meta_user_context', chars: 8000 },
+        ],
+      }
+    case 'getSessionDebug':
+      // mock：生成速度/缓存聚合（圆环弹层 TPS、本会话平均命中、明细缓存卡）
+      return {
+        op: 'sessionDebug',
+        sessionId: req.sessionId,
+        rounds: [
+          { requestIndex: 0, requestId: 'r0', recordedAt: Date.now() - 60_000, usage: { inputTokens: 240000, outputTokens: 1200, totalTokens: 241200, reasoningTokens: 200, cachedInputTokens: 220000 }, hitRate: 0.92, generationDurationMs: 9000, tokensPerSecond: 133.3 },
+          { requestIndex: 1, requestId: 'r1', recordedAt: Date.now() - 30_000, usage: { inputTokens: 248000, outputTokens: 900, totalTokens: 248900, reasoningTokens: 120, cachedInputTokens: 232000 }, hitRate: 0.94, generationDurationMs: 7000, tokensPerSecond: 128.6 },
+        ],
+        cache: {
+          hitRateRequestCount: 2,
+          totalInputTokens: 488000,
+          totalCacheReadTokens: 452000,
+          hitRate: 0.926,
+        },
+      }
     case 'getSessionUsage':
       // mock：当前会话累计 token（圆环弹层「本会话用量」）
       return {
@@ -1531,6 +1562,42 @@ function mockResponse(req: JavaRequest): JavaResponse | null {
           cacheReadTokens: 198000,
           modelRequestCount: 46,
           modelErrorCount: 1,
+        },
+      }
+    case 'getTurnUsage':
+      // mock：逐轮用量（上下文明细「逐轮」页可验状态/TTFT/耗时/TPS/重试/工具错误）
+      return {
+        op: 'turnUsage',
+        sessionId: req.sessionId,
+        data: {
+          sessionId: req.sessionId,
+          turns: Array.from({ length: 6 }, (_, i) => {
+            const output = 1200 + i * 380
+            const genMs = 9000 + i * 1100
+            const status = i === 0 ? 'cancelled' : i === 3 ? 'error' : 'completed'
+            return {
+              turnId: `turn_mock_${i}`,
+              userMessageId: `msg_mock_user_${i}`,
+              status,
+              startedAt: Date.now() - (i + 1) * 23 * 60_000,
+              completedAt: Date.now() - (i + 1) * 23 * 60_000 + genMs + 6000,
+              durationMs: genMs + 6000 + i * 4000,
+              timeToFirstTokenMs: 800 + i * 260,
+              modelRequestCount: 6 + i * 3,
+              modelRetryCount: i === 3 ? 2 : 0,
+              toolCallCount: 4 + i * 2,
+              toolErrorCount: i === 3 ? 1 : 0,
+              inputTokens: 32000 + i * 18000,
+              outputTokens: output,
+              reasoningTokens: Math.round(output * 0.2),
+              cacheCreationTokens: 800 + i * 200,
+              cacheReadTokens: 24000 + i * 12000,
+              totalTokens: 32000 + i * 18000 + output,
+              errorType: i === 3 ? 'unknown_error' : null,
+              generationOutputTokens: output,
+              generationMs: genMs,
+            }
+          }),
         },
       }
     case 'modelFetchModels':

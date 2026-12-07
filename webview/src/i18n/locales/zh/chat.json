@@ -149,6 +149,8 @@
     "viewSummary": "查看压缩摘要",
     "autoStarted": "上下文已用 {{percent}}%，达到自动压缩阈值，正在压缩…",
     "autoFailed": "自动压缩失败：{{reason}}",
+    "autoLockRunning": "已有上下文压缩在进行中，本次自动压缩已跳过",
+    "autoLockStuck": "自动压缩未执行：压缩锁被占用且当前没有压缩在运行，可能是排队的压缩卡住；重启该会话（或 IDE）后可恢复",
     "autoNotStarted": "自动压缩未能启动，已恢复为可继续对话",
     "autoStillAbove": "压缩后上下文仍占 {{percent}}%，达到自动压缩阈值；该会话暂不再自动压缩，建议调高阈值"
   },

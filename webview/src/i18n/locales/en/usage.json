@@ -94,23 +94,73 @@
     "titleUsage": "Context usage",
     "used": "Used",
     "waitingData": "Waiting for session data…",
-    "compactThreshold": "auto-compact at {{percent}}%",
     "titleBreakdown": "Context breakdown",
     "noBreakdown": "No breakdown yet (shown after chatting)",
     "hitRate": "Cache hit rate",
+    "avgHitRate": "Session avg hit",
+    "avgHitRateRequests": " · {{count}} reqs",
     "glmQuota": "GLM quota remaining",
     "quotaLoading": "Loading quota…",
     "noQuota": "No quota data",
-    "doubleClickHint": "Double-click the ring to compact the context",
+    "compactNow": "Compact context",
+    "details": "Context details",
+    "pin": "Pin popover",
+    "unpin": "Unpin",
+    "pinHint": "Click the ring to pin · double-click to compact",
     "compactConfirmTitle": "Compact context",
     "compactConfirmMessage": "This sends /compact to summarize the conversation and free up context space. If a turn is running, it will be queued and sent after the turn ends.",
+    "autoCompact": {
+      "title": "Auto-compact",
+      "thresholdLabel": "Auto-compact threshold (%)",
+      "decrease": "Decrease threshold",
+      "increase": "Increase threshold",
+      "effective": "≈ {{tokens}}",
+      "hint": "Calculated against the full window and triggered at turn end; it won't loop while still above the threshold",
+      "overThreshold": "Above the threshold — will compact at turn end"
+    },
     "categories": {
       "messages": "Messages",
       "systemTools": "System tools",
       "skills": "Skills",
       "systemPrompt": "System prompt",
       "mcpTools": "MCP tools",
+      "toolPrompt": "Tool prompt",
+      "metaUserContext": "Rules & memory",
       "other": "Other"
+    },
+    "catInfo": {
+      "messages": {
+        "desc": "Chat turns, tool outputs (Read/Grep/Bash results) and prior compaction summaries.",
+        "advice": "When high, use Compact context below or start a new chat."
+      },
+      "system_tool_schemas": {
+        "desc": "Parameter schemas for built-in and app tools; fixed per-request overhead.",
+        "advice": "No action needed; the share shrinks as the window grows."
+      },
+      "skills": {
+        "desc": "Catalog summaries (names and trigger descriptions) of loaded skills, not full skill files.",
+        "advice": "Usually small; trimming unused local skills helps a little."
+      },
+      "system_prompt": {
+        "desc": "Built-in ZCode instructions, safety boundaries and workflow guidelines.",
+        "advice": "Fixed built-in text; stable and needs no adjustment."
+      },
+      "mcp_tool_schemas": {
+        "desc": "Tool names and parameter schemas exposed by enabled MCP servers.",
+        "advice": "Disable MCP servers you don't need for this task in settings."
+      },
+      "tool_prompt": {
+        "desc": "Dedicated guidance for choosing and invoking tools.",
+        "advice": "Injected with the tool configuration; usually small."
+      },
+      "meta_user_context": {
+        "desc": "AGENTS.md rules, memory index, environment info and system reminders.",
+        "advice": "If large, your global or project AGENTS.md is probably verbose; trim the rules."
+      },
+      "other": {
+        "desc": "Rules & memory (AGENTS.md/memory index) plus tool prompts and other small items.",
+        "advice": "If large, check whether AGENTS.md is too verbose."
+      }
     }
   },
   "session": {
@@ -144,5 +194,85 @@
     "refresh": "Refresh quota",
     "dismiss": "Dismiss",
     "dismissAria": "Dismiss quota banner"
+  },
+  "contextDetails": {
+    "title": "Context details",
+    "subtitle": "Context composition, compaction history and per-turn usage for this session",
+    "subtitleModel": "This session · {{model}}",
+    "close": "Close",
+    "tabs": {
+      "overview": "Overview",
+      "compaction": "Compactions",
+      "turns": "Turns"
+    },
+    "usage": {
+      "title": "Context usage",
+      "threshold": "Auto-compact threshold {{percent}}% (≈ {{tokens}})"
+    },
+    "composition": {
+      "title": "Composition",
+      "note": "Estimated by character share",
+      "empty": "No breakdown yet (shown after chatting)"
+    },
+    "cache": {
+      "title": "Cache hits",
+      "avg": "Session average",
+      "last": "This turn",
+      "read": "Cache read",
+      "write": "Cache write",
+      "requests": "{{count}} reqs"
+    },
+    "split": {
+      "title": "Token split",
+      "cacheRead": "Cache read",
+      "cacheWrite": "Cache write",
+      "bareInput": "Bare input",
+      "reasoning": "Reasoning",
+      "answers": "Answers",
+      "empty": "No usage data"
+    },
+    "session": {
+      "title": "Session total",
+      "total": "Total tokens",
+      "io": "Input / Output",
+      "reasoning": "Reasoning tokens",
+      "cache": "Cache read / write",
+      "requests": "Requests / Errors",
+      "cost": "Cost (server-priced)",
+      "loading": "Loading usage…"
+    },
+    "compaction": {
+      "title": "Compaction history",
+      "count": "Compactions",
+      "avgReduction": "Avg reduction",
+      "last": "Latest",
+      "empty": "No compactions in this session",
+      "auto": "Auto",
+      "manual": "Manual",
+      "willRetrigger": "May compact again next turn",
+      "summarized": "{{count}} summarized",
+      "kept": "{{count}} kept",
+      "trigger": "Trigger {{trigger}}",
+      "threshold": "Threshold {{tokens}}"
+    },
+    "turns": {
+      "title": "Per-turn usage",
+      "loading": "Loading per-turn usage…",
+      "schemaMismatch": "The usage database schema doesn't match this CLI; per-turn usage is unavailable",
+      "empty": "No turns yet",
+      "streamingNote": "The current turn is running and will appear here when it finishes",
+      "time": "Time",
+      "status": "Status",
+      "tokens": "Input / Output",
+      "ttft": "TTFT",
+      "duration": "Duration",
+      "tps": "Speed",
+      "requests": "Reqs / Retries",
+      "tools": "Tools / Errors",
+      "completed": "Done",
+      "cancelled": "Cancelled",
+      "errorStatus": "Failed",
+      "total": "{{count}} turns"
+    }
   }
 }

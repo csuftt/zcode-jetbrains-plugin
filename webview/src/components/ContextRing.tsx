@@ -5,46 +5,50 @@
  *   - 背景灰圈 + 进度弧（strokeDasharray/strokeDashoffset），rotate(-90deg) 起点在顶部
  *   - 按百分比阈值变色：<70% 正常 / 70-90% 橙 / >90% 红
  *
- * hover 富 popover（createPortal + fixed，避免父级 overflow:hidden 裁剪 —— 坑 #10）：
- *   - 上下文用量（进度 + 已用/总量）
- *   - 上下文构成（model_complete 的 contextUsageBreakdown：消息/系统工具/技能/… 占比 + 缓存命中率）
- *   - GLM 额度概要（仅当前模型属于 GLM 套餐时显示），懒加载（5min 缓存 TTL）
+ * 交互（2026-12-07 弹层 2.0）：
+ *   - hover 预览：进入圆环打开；移出后 180ms 收起（给「圆环→弹层」留过桥时间）
+ *   - 点击固定：点击圆环把弹层钉住，鼠标移出/弹层失焦都不收；Esc/点外部/再点圆环关闭
+ *   - 双击仍保留为压缩快捷方式（显式按钮为主入口）
  *
- * 数据：contextUsage（session/read）、contextBreakdown（model_complete 事件）、quota（HTTP quota/limit）
+ * 内容：
+ *   - 上下文用量（进度 + 标记自动压缩阈值线 + 已用/总量）
+ *   - 自动压缩阈值内联调整（开关 + 步进/输入，直接写 utils/autoCompactConfig）
+ *   - 上下文构成（7 类中占比极小的两类合并「其他」；每类估算 token + 可展开说明/建议）
+ *   - 缓存命中（本轮 + 本会话平均）、生成速度、本会话累计、GLM 额度
+ *   - 底部动作：压缩上下文（二次确认）/ 上下文明细（明细弹窗）
+ *
+ * 数据：contextUsage（session/read）、contextBreakdown（model_complete 事件）、
+ *       sessionDebug（TPS/缓存聚合）、sessionUsage（会话累计）、quota（HTTP quota/limit）
  */
 
-import { useRef, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { useTranslation } from 'react-i18next'
 import { useStore, isBigmodelProvider, isQuotaInFlight } from '@/store/useStore'
 import { fmtTokens, limitTitle, fmtResetTimeCompact, fmtTime } from '@/utils/format'
-import { readAutoCompactConfig } from '@/utils/autoCompactConfig'
+import {
+  AUTO_COMPACT_PERCENT_MAX,
+  AUTO_COMPACT_PERCENT_MIN,
+  clampAutoCompactPercent,
+  readAutoCompactConfig,
+  writeAutoCompactConfig,
+} from '@/utils/autoCompactConfig'
+import { aggregateContextBreakdown, contextCategoryInfoKeys } from '@/utils/contextCategories'
 import { quotaWindowRows, remainingPercent, formatRemainPct, WINDOW_LABEL_I18N } from '@/utils/quotaWindows'
 import type { QuotaWindowKey } from '@/utils/quotaWindows'
 import { lastTpsRound, weightedAvgTps } from '@/utils/tps'
-import type { ContextBreakdownItem, ContextSource } from '@/types/messages'
+import type { ContextSource } from '@/types/messages'
 import { ConfirmDialog } from './ConfirmDialog'
+import { ContextDetailsDialog } from './ContextDetailsDialog'
 import '../styles/input-box.less'
 
-const POP_W = 320
-
-/** 分类展示元数据（顺序即显示顺序；label 为 i18n key，渲染时经 t() 转文案）*/
-const BREAKDOWN_META: { source: ContextSource; label: string; color: string }[] = [
-  { source: 'messages', label: 'usage.context.categories.messages', color: '#4a9eff' },
-  { source: 'system_tool_schemas', label: 'usage.context.categories.systemTools', color: '#b478f0' },
-  { source: 'skills', label: 'usage.context.categories.skills', color: '#2bb3a3' },
-  { source: 'system_prompt', label: 'usage.context.categories.systemPrompt', color: '#e09850' },
-  { source: 'mcp_tool_schemas', label: 'usage.context.categories.mcpTools', color: '#4caf50' },
-]
-/** 合并为"其他"的 source（占比通常极小）*/
-const OTHER_SOURCES: ContextSource[] = ['meta_user_context', 'tool_prompt']
-const OTHER_COLOR = '#888888'
-/** "其他"分类的 i18n key */
-const OTHER_LABEL = 'usage.context.categories.other'
+const POP_W = 340
+/** hover 预览收起延迟：给鼠标从圆环挪进弹层留过桥时间 */
+const CLOSE_DELAY_MS = 180
 
 /** 上下文圆环配色（2026-10-08 用户从四方案预览中选定 B，基环透明度两轮微调后定 30%）：
  *  基环 = 青绿 30% 透明底（替代原灰底——灰色在顶栏彩色图标间突兀），常态弧 = 青绿实色
- *  （与下方 BREAKDOWN_META 的 skills 分类同族色）；>70% 黄 / >90% 红警示档不变。
+ *  （与下方分类明细的 skills 分类同族色）；>70% 黄 / >90% 红警示档不变。
  *  预览页 docs/internal/probe/context-ring-color-preview.html（本地 8471 服务） */
 const RING_TRACK_COLOR = 'rgba(43,179,163,0.30)'
 const RING_NORMAL_COLOR = '#2bb3a3'
@@ -60,35 +64,12 @@ const QUOTA_WINDOW_COLORS: Record<QuotaWindowKey | 'other', string> = {
   other: '#e09850',
 }
 
-interface CategoryRow {
-  label: string
-  color: string
-  chars: number
-  pct: number
-}
-
-/** 把 breakdown 数组聚合成显示用的分类行（label 为 i18n key，含"其他"合并，按占比降序过滤 0 值）*/
-function aggregateBreakdown(items: ContextBreakdownItem[]): CategoryRow[] {
-  const total = items.reduce((sum, it) => sum + it.chars, 0) || 1
-  const bySource = new Map<ContextSource, number>()
-  for (const it of items) {
-    bySource.set(it.source, (bySource.get(it.source) ?? 0) + it.chars)
-  }
-  const rows: CategoryRow[] = BREAKDOWN_META.filter((m) => bySource.has(m.source)).map((m) => {
-    const chars = bySource.get(m.source) ?? 0
-    return { label: m.label, color: m.color, chars, pct: (chars / total) * 100 }
-  })
-  // 其他：合并 meta_user_context + tool_prompt
-  const otherChars = OTHER_SOURCES.reduce((sum, s) => sum + (bySource.get(s) ?? 0), 0)
-  if (otherChars > 0) rows.push({ label: OTHER_LABEL, color: OTHER_COLOR, chars: otherChars, pct: (otherChars / total) * 100 })
-  return rows
-}
-
 export function ContextRing() {
   const { t } = useTranslation()
   const ctx = useStore((s) => s.contextUsage)
   const breakdown = useStore((s) => s.contextBreakdown)
   const currentModel = useStore((s) => s.currentModel)
+  const currentSessionId = useStore((s) => s.currentSessionId)
   const quota = useStore((s) => s.quota)
   const quotaLoading = useStore((s) => s.quotaLoading)
   const quotaFetchedAt = useStore((s) => s.quotaFetchedAt)
@@ -102,9 +83,18 @@ export function ContextRing() {
   const sendMessage = useStore((s) => s.sendMessage)
 
   const [hovered, setHovered] = useState(false)
-  const [pos, setPos] = useState<{ left: number; bottom: number } | null>(null)
+  const [pinned, setPinned] = useState(false)
+  const [pos, setPos] = useState<{ left: number; bottom: number; maxHeight: number } | null>(null)
   const [confirmCompact, setConfirmCompact] = useState(false)
+  const [detailsOpen, setDetailsOpen] = useState(false)
+  const [autoCompact, setAutoCompact] = useState(readAutoCompactConfig)
+  const [thresholdInput, setThresholdInput] = useState(() => String(readAutoCompactConfig().thresholdPercent))
+  const [expandedCat, setExpandedCat] = useState<string | null>(null)
   const ringRef = useRef<HTMLDivElement>(null)
+  const popRef = useRef<HTMLDivElement>(null)
+  const closeTimer = useRef<number | null>(null)
+
+  const open = hovered || pinned
 
   // 无数据时显示空环占位（不隐藏，新会话也能看到圆环，数据来了自动更新）
   const hasData = ctx && ctx.size > 0
@@ -122,8 +112,12 @@ export function ContextRing() {
   const isGlmPlan = isBigmodelProvider(currentModel?.providerId)
 
   // 分类明细聚合（v1：session/read 的 runtime.breakdown；NEW 代：主回合完成事件的
-  // contextUsageBreakdown，见 applyContextBreakdownEvent）
-  const categoryRows = breakdown && breakdown.length > 0 ? aggregateBreakdown(breakdown) : []
+  // contextUsageBreakdown，见 applyContextBreakdownEvent）。弹层合并「其他」保持紧凑。
+  const categoryRows = aggregateContextBreakdown(breakdown, {
+    usedTokens: ctx?.used ?? null,
+    splitOther: false,
+  })
+  const expandedRow = expandedCat ? categoryRows.find((r) => r.source === expandedCat) : null
 
   // 额度窗口行（三标准窗 + 兜底行），弹窗额度区渲染唯一输入
   const quotaRows = quotaWindowRows(quota?.limits)
@@ -136,17 +130,47 @@ export function ContextRing() {
   // 单行而非独立区块：弹窗纵向已很长，独立区块（标题+3行+明细）真机反馈过长
   const hasTps = tpsLast != null || tpsAvg != null
 
+  // 本会话平均缓存命中（sessionDebug.cache 是请求级聚合；无数据显示「—」）
+  const sessionHitRate = sessionDebug?.cache?.hitRate
+  const sessionHitRequests = sessionDebug?.cache?.hitRateRequestCount
+
   // 会话累计只有真消费过才显示（新会话/旧 CLI 全 0 不占弹层）
   const hasSessionUsage =
     sessionUsage != null && (sessionUsage.totalTokens > 0 || sessionUsage.modelRequestCount > 0)
 
-  // 上下文阈值自动压缩（utils/autoCompactConfig）：开启时在「已用」行尾弱化带出阈值
-  // （用户 2026-11-25 反馈），未开启/无数据不显示；调用时取值，设置页改完下次渲染即生效
-  const autoCompact = readAutoCompactConfig()
+  // 自动压缩：百分比阈值 → 有效 token 阈值（与顶部百分比同口径，按标称窗口算）
+  const thresholdTokens = hasData ? Math.round((ctx!.size * autoCompact.thresholdPercent) / 100) : null
+  const overThreshold = !!hasData && autoCompact.enabled && percentage >= autoCompact.thresholdPercent
 
-  const onEnter = () => {
-    setHovered(true)
-    // 生成速度懒加载：每次 hover 拉一次（单请求 RPC，官方客户端常态 1s 轮询，
+  const clearCloseTimer = () => {
+    if (closeTimer.current != null) {
+      window.clearTimeout(closeTimer.current)
+      closeTimer.current = null
+    }
+  }
+
+  const syncAutoCompact = () => {
+    const cfg = readAutoCompactConfig()
+    setAutoCompact(cfg)
+    setThresholdInput(String(cfg.thresholdPercent))
+  }
+
+  const reposition = useCallback(() => {
+    const rect = ringRef.current?.getBoundingClientRect()
+    if (!rect) return
+    let left = rect.left + rect.width / 2 - POP_W / 2
+    left = Math.max(8, Math.min(left, window.innerWidth - POP_W - 8))
+    // 弹层锚在圆环正上方：高度上限取圆环上缘到视口顶的距离，超了内部滚动，
+    // 避免展开构成说明/自动压缩控件后顶部被窗口裁掉。
+    setPos({
+      left,
+      bottom: window.innerHeight - rect.top + 6,
+      maxHeight: Math.max(200, rect.top - 8),
+    })
+  }, [])
+
+  const prefetch = () => {
+    // 生成速度懒加载：每次打开拉一次（单请求 RPC，官方客户端常态 1s 轮询，
     // hover 触发量可忽略）；streaming 期间 WaitingIndicator 的 2s 轮询会让本区跟着活
     loadSessionDebug()
     // 本会话累计 token（session/usage）：与 TPS 同频懒加载，失败静默保留旧值
@@ -157,22 +181,123 @@ export function ContextRing() {
       const stale = !quota || Date.now() - quotaFetchedAt > 5 * 60 * 1000
       if (stale && !isQuotaInFlight()) loadQuota()
     }
-    const rect = ringRef.current?.getBoundingClientRect()
-    if (rect) {
-      let left = rect.left + rect.width / 2 - POP_W / 2
-      left = Math.max(8, Math.min(left, window.innerWidth - POP_W - 8))
-      setPos({ left, bottom: window.innerHeight - rect.top + 6 })
+  }
+
+  const openPreview = () => {
+    clearCloseTimer()
+    syncAutoCompact()
+    reposition()
+    setHovered(true)
+    prefetch()
+  }
+
+  const scheduleClose = () => {
+    if (pinned) return
+    clearCloseTimer()
+    closeTimer.current = window.setTimeout(() => {
+      closeTimer.current = null
+      setHovered(false)
+    }, CLOSE_DELAY_MS)
+  }
+
+  const closeAll = () => {
+    clearCloseTimer()
+    setPinned(false)
+    setHovered(false)
+    setExpandedCat(null)
+  }
+
+  const onRingClick = (e: { stopPropagation: () => void }) => {
+    e.stopPropagation()
+    clearCloseTimer()
+    const next = !pinned
+    setPinned(next)
+    if (next) {
+      syncAutoCompact()
+      reposition()
+      setHovered(true)
+      prefetch()
     }
   }
 
+  // Esc / 点外部关闭（弹层内交互不关闭；明细弹窗的遮罩点击不连坐）
+  useEffect(() => {
+    if (!open) return
+    const onDocDown = (e: MouseEvent) => {
+      const target = e.target as Node | null
+      if (!target) return
+      if (ringRef.current?.contains(target) || popRef.current?.contains(target)) return
+      if ((target as Element).closest?.('.modal-overlay')) return
+      closeAll()
+    }
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') closeAll()
+    }
+    const onResize = () => reposition()
+    document.addEventListener('mousedown', onDocDown)
+    document.addEventListener('keydown', onKey)
+    window.addEventListener('resize', onResize)
+    return () => {
+      document.removeEventListener('mousedown', onDocDown)
+      document.removeEventListener('keydown', onKey)
+      window.removeEventListener('resize', onResize)
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [open, pinned, reposition])
+
+  // 卸载清收起定时器
+  useEffect(() => () => clearCloseTimer(), [])
+
   // 双击 = 压缩上下文：确认后发 /compact（与输入框发出完全同路，回合进行中由
-  // sendMessage 自动入队）。尚无上下文数据（新会话未对话）时双击不响应
+  // sendMessage 自动入队）。尚无上下文数据（新会话未对话）时双击不响应。
+  // 点击固定也走 click：双击会先触发两次 click（pin 状态回到原点），这里强制收起。
   const onDoubleClick = () => {
     // Chromium 双击默认产生词选区，可能落到相邻「智能」按钮文字上，清掉
     window.getSelection()?.removeAllRanges()
+    closeAll()
     if (!hasData) return
-    setHovered(false)
     setConfirmCompact(true)
+  }
+
+  const openCompactConfirm = () => {
+    closeAll()
+    if (!hasData) return
+    setConfirmCompact(true)
+  }
+
+  const openDetails = () => {
+    closeAll()
+    setDetailsOpen(true)
+  }
+
+  const updateAutoCompact = (patch: Partial<typeof autoCompact>) => {
+    const next = { ...autoCompact, ...patch }
+    setAutoCompact(next)
+    setThresholdInput(String(next.thresholdPercent))
+    writeAutoCompactConfig(next)
+  }
+
+  const setThreshold = (value: number) => {
+    const next = clampAutoCompactPercent(value)
+    setAutoCompact((prev) => {
+      const cfg = { ...prev, thresholdPercent: next }
+      writeAutoCompactConfig(cfg)
+      return cfg
+    })
+    setThresholdInput(String(next))
+  }
+
+  const commitThresholdInput = () => {
+    const value = Number(thresholdInput)
+    if (!Number.isFinite(value)) {
+      setThresholdInput(String(autoCompact.thresholdPercent))
+      return
+    }
+    setThreshold(value)
+  }
+
+  const toggleCategory = (source: ContextSource | 'other') => {
+    setExpandedCat((prev) => (prev === source ? null : source))
   }
 
   const size = 14
@@ -185,12 +310,23 @@ export function ContextRing() {
   return (
     <>
       <div
-        className="context-ring"
+        className={`context-ring${pinned ? ' context-ring--pinned' : ''}`}
         ref={ringRef}
-        onMouseEnter={onEnter}
-        onMouseLeave={() => setHovered(false)}
+        onMouseEnter={openPreview}
+        onMouseLeave={scheduleClose}
+        onClick={onRingClick}
         onDoubleClick={onDoubleClick}
-        data-tip={t('usage.context.titleUsage')}
+        role="button"
+        tabIndex={0}
+        aria-label={t('usage.context.titleUsage')}
+        aria-haspopup="dialog"
+        aria-expanded={open}
+        onKeyDown={(e) => {
+          if (e.key === 'Enter' || e.key === ' ') {
+            e.preventDefault()
+            onRingClick(e)
+          }
+        }}
       >
         <svg width={size} height={size} viewBox={`0 0 ${size} ${size}`} style={{ transform: 'rotate(-90deg)' }}>
           <circle cx={center} cy={center} r={radius} fill="none" stroke={RING_TRACK_COLOR} strokeWidth={stroke} />
@@ -209,27 +345,113 @@ export function ContextRing() {
         </svg>
       </div>
 
-      {hovered && pos &&
+      {open && pos &&
         createPortal(
-          <div className="ctx-popover" style={{ position: 'fixed', left: pos.left, bottom: pos.bottom, width: POP_W }}>
+          <div
+            className={`ctx-popover${pinned ? ' ctx-popover--pinned' : ''}`}
+            ref={popRef}
+            style={{ position: 'fixed', left: pos.left, bottom: pos.bottom, width: POP_W, maxHeight: pos.maxHeight }}
+            onMouseEnter={() => clearCloseTimer()}
+            onMouseLeave={scheduleClose}
+          >
             {/* 上下文用量 */}
             <div className="ctx-popover__section">
-              <div className="ctx-popover__title">{t('usage.context.titleUsage')}</div>
+              <div className="ctx-popover__title-row">
+                <span className="ctx-popover__title">{t('usage.context.titleUsage')}</span>
+                <button
+                  type="button"
+                  className={`ctx-popover__pin${pinned ? ' is-pinned' : ''}`}
+                  onClick={(e) => {
+                    e.stopPropagation()
+                    setPinned((v) => !v)
+                  }}
+                  aria-pressed={pinned}
+                  aria-label={pinned ? t('usage.context.unpin') : t('usage.context.pin')}
+                >
+                  <span className={`codicon ${pinned ? 'codicon-pinned' : 'codicon-pin'}`} />
+                </button>
+              </div>
               <div className="ctx-popover__bar">
                 <div className="ctx-popover__bar-fill" style={{ width: `${percentage}%`, background: color }} />
+                {autoCompact.enabled && (
+                  <span
+                    className="ctx-popover__bar-marker"
+                    style={{ left: `${Math.min(100, Math.max(0, autoCompact.thresholdPercent))}%` }}
+                  />
+                )}
               </div>
               <div className="ctx-popover__row">
                 <span>{t('usage.context.used')}</span>
                 <span className="ctx-popover__num">
                   {hasData ? `${fmtTokens(ctx!.used)} / ${fmtTokens(ctx!.size)} (${percentage.toFixed(1)}%)` : t('usage.context.waitingData')}
-                  {hasData && autoCompact.enabled && (
-                    <span className="ctx-popover__num-suffix">
-                      {' · '}
-                      {t('usage.context.compactThreshold', { percent: autoCompact.thresholdPercent })}
-                    </span>
-                  )}
                 </span>
               </div>
+            </div>
+
+            {/* 自动压缩阈值：标题/开关/步进/有效 token 同一行；写 utils/autoCompactConfig（与设置页同源）*/}
+            <div className="ctx-popover__section">
+              <div className="ctx-popover__row ctx-popover__ac-line">
+                <span className="ctx-popover__label">{t('usage.context.autoCompact.title')}</span>
+                <button
+                  type="button"
+                  role="switch"
+                  aria-checked={autoCompact.enabled}
+                  className={`ctx-popover__switch${autoCompact.enabled ? ' is-on' : ''}`}
+                  onClick={() => updateAutoCompact({ enabled: !autoCompact.enabled })}
+                  aria-label={t('usage.context.autoCompact.title')}
+                >
+                  <span className="ctx-popover__switch-thumb" />
+                </button>
+                {autoCompact.enabled && (
+                  <>
+                    <span className="ctx-popover__ac-inline">
+                      <button
+                        type="button"
+                        className="ctx-popover__step"
+                        onClick={() => setThreshold(autoCompact.thresholdPercent - 5)}
+                        aria-label={t('usage.context.autoCompact.decrease')}
+                      >
+                        −
+                      </button>
+                      <input
+                        type="number"
+                        className="ctx-popover__ac-input"
+                        min={AUTO_COMPACT_PERCENT_MIN}
+                        max={AUTO_COMPACT_PERCENT_MAX}
+                        value={thresholdInput}
+                        onChange={(e) => setThresholdInput(e.target.value)}
+                        onBlur={commitThresholdInput}
+                        onKeyDown={(e) => {
+                          if (e.key === 'Enter') e.currentTarget.blur()
+                        }}
+                        aria-label={t('usage.context.autoCompact.thresholdLabel')}
+                      />
+                      <span className="ctx-popover__ac-unit">%</span>
+                      <button
+                        type="button"
+                        className="ctx-popover__step"
+                        onClick={() => setThreshold(autoCompact.thresholdPercent + 5)}
+                        aria-label={t('usage.context.autoCompact.increase')}
+                      >
+                        +
+                      </button>
+                    </span>
+                    <span className="ctx-popover__ac-tokens">
+                      {thresholdTokens != null
+                        ? t('usage.context.autoCompact.effective', { tokens: fmtTokens(thresholdTokens) })
+                        : ''}
+                    </span>
+                  </>
+                )}
+              </div>
+              {autoCompact.enabled && (
+                <>
+                  <div className="ctx-popover__ac-hint">{t('usage.context.autoCompact.hint')}</div>
+                  {overThreshold && (
+                    <div className="ctx-popover__warn">{t('usage.context.autoCompact.overThreshold')}</div>
+                  )}
+                </>
+              )}
             </div>
 
             {/* 上下文构成（v1：session/read runtime.breakdown；NEW 代：主回合完成事件
@@ -237,16 +459,45 @@ export function ContextRing() {
             <div className="ctx-popover__section">
               <div className="ctx-popover__title">{t('usage.context.titleBreakdown')}</div>
               {categoryRows.length > 0 ? (
-                categoryRows.map((row, i) => (
-                  <div className="ctx-popover__row ctx-popover__cat" key={i}>
-                    <span className="ctx-popover__dot" style={{ background: row.color }} />
-                    <span className="ctx-popover__label">{t(row.label)}</span>
-                    <span className="ctx-popover__bar-mini">
-                      <span style={{ width: `${Math.max(2, row.pct)}%`, background: row.color }} />
-                    </span>
-                    <span className="ctx-popover__num">{row.pct.toFixed(1)}%</span>
-                  </div>
-                ))
+                <>
+                  {categoryRows.map((row) => (
+                    <div
+                      className={`ctx-popover__row ctx-popover__cat${expandedCat === row.source ? ' is-open' : ''}`}
+                      key={row.source}
+                      role="button"
+                      tabIndex={0}
+                      onClick={() => toggleCategory(row.source)}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter' || e.key === ' ') {
+                          e.preventDefault()
+                          toggleCategory(row.source)
+                        }
+                      }}
+                    >
+                      <span className="ctx-popover__dot" style={{ background: row.color }} />
+                      <span className="ctx-popover__label">{t(row.labelKey)}</span>
+                      <span className="ctx-popover__bar-mini">
+                        <span style={{ width: `${Math.max(2, row.pct)}%`, background: row.color }} />
+                      </span>
+                      <span className="ctx-popover__cat-num">
+                        {row.pct.toFixed(1)}%{row.tokens != null && (
+                          <span className="ctx-popover__cat-tokens">
+                            ≈{fmtTokens(row.tokens)}
+                          </span>
+                        )}
+                      </span>
+                      <span className="codicon codicon-info ctx-popover__cat-info-icon" />
+                    </div>
+                  ))}
+                  {expandedRow && (
+                    <div className="ctx-popover__cat-info">
+                      <div>{t(contextCategoryInfoKeys(expandedRow.source).desc)}</div>
+                      <div className="ctx-popover__cat-advice">
+                        {t(contextCategoryInfoKeys(expandedRow.source).advice)}
+                      </div>
+                    </div>
+                  )}
+                </>
               ) : (
                 <div className="ctx-popover__muted">{t('usage.context.noBreakdown')}</div>
               )}
@@ -258,6 +509,20 @@ export function ContextRing() {
                   {hasData && ctx!.hitRate != null ? `${(ctx!.hitRate * 100).toFixed(1)}%` : '—'}
                 </span>
               </div>
+              {/* 本会话平均命中率：session/debug cache 聚合（请求级，非仅当前 turn）*/}
+              {sessionHitRate != null && (
+                <div className="ctx-popover__row">
+                  <span className="ctx-popover__label">{t('usage.context.avgHitRate')}</span>
+                  <span className="ctx-popover__num">
+                    {(sessionHitRate * 100).toFixed(1)}%
+                    {sessionHitRequests != null && (
+                      <span className="ctx-popover__num-suffix">
+                        {t('usage.context.avgHitRateRequests', { count: sessionHitRequests })}
+                      </span>
+                    )}
+                  </span>
+                </div>
+              )}
               {/* 生成速度（session/debug 真值，官方开发者工具面板同源）；单请求耗时明细
                   不进弹窗保长度；会话累计在下方独立区块 */}
               {hasTps && (
@@ -316,13 +581,20 @@ export function ContextRing() {
                 MCP 额度独立接口不在 quota/limit 返回内，不展示 */}
             {isGlmPlan && (
               <div className="ctx-popover__section">
-                <div className="ctx-popover__title">
-                  {t('usage.context.glmQuota')}
-                  {quota?.level ? (
-                    <span className="ctx-popover__quota-badge">
-                      {quota.level.charAt(0).toUpperCase() + quota.level.slice(1).toLowerCase()}
+                <div className="ctx-popover__title ctx-popover__quota-head">
+                  <span className="ctx-popover__quota-title">
+                    {t('usage.context.glmQuota')}
+                    {quota?.level ? (
+                      <span className="ctx-popover__quota-badge">
+                        {quota.level.charAt(0).toUpperCase() + quota.level.slice(1).toLowerCase()}
+                      </span>
+                    ) : null}
+                  </span>
+                  {quotaFetchedAt > 0 && (
+                    <span className="ctx-popover__refresh">
+                      {t('usage.quota.lastRefresh', { time: fmtTime(quotaFetchedAt) })}
                     </span>
-                  ) : null}
+                  )}
                 </div>
                 {quotaRows.length ? (
                   <div className="ctx-popover__quota-grid">
@@ -356,14 +628,32 @@ export function ContextRing() {
                 ) : (
                   <div className="ctx-popover__muted">{t('usage.context.noQuota')}</div>
                 )}
-                {quotaFetchedAt > 0 && (
-                  <div className="ctx-popover__refresh">{t('usage.quota.lastRefresh', { time: fmtTime(quotaFetchedAt) })}</div>
-                )}
               </div>
             )}
 
-            {/* 双击压缩提示（悬浮栏常驻提示位）*/}
-            <div className="ctx-popover__hint">{t('usage.context.doubleClickHint')}</div>
+            {/* 底部动作：与 statusbar 参考一致——等宽描边、图标+文字；按钮高度压到 28px */}
+            <div className="ctx-popover__actions">
+              <button
+                type="button"
+                className="ctx-popover__btn"
+                onClick={openDetails}
+                disabled={!currentSessionId}
+              >
+                <span className="codicon codicon-clock" />
+                <span>{t('usage.context.details')}</span>
+              </button>
+              <button
+                type="button"
+                className="ctx-popover__btn ctx-popover__btn--accent"
+                onClick={openCompactConfirm}
+                disabled={!hasData}
+              >
+                <span className="codicon codicon-collapse-all" />
+                <span>{t('usage.context.compactNow')}</span>
+              </button>
+            </div>
+
+            <div className="ctx-popover__hint">{t('usage.context.pinHint')}</div>
           </div>,
           document.body,
         )}
@@ -378,6 +668,10 @@ export function ContextRing() {
           }}
           onCancel={() => setConfirmCompact(false)}
         />
+      )}
+
+      {detailsOpen && currentSessionId && (
+        <ContextDetailsDialog sessionId={currentSessionId} onClose={() => setDetailsOpen(false)} />
       )}
     </>
   )

@@ -168,6 +168,12 @@ export interface TimelinePart {
   preCompactTokenCount?: number
   postCompactTokenCount?: number
   truePostCompactTokenCount?: number
+  /** context_compaction：触发方式（auto/manual）与边界 id（与 compaction part 合并去重用）*/
+  trigger?: string
+  phase?: string
+  compactReason?: string
+  boundaryId?: string
+  summaryMessageId?: string
   /** model_change：切换前后模型（服务端实测字段为 modelId 小写 d，modelID 为老类型定义笔误保留兼容；
    * providerID 大写 D 为 2026-09-14 db.sqlite 实测字段——供应商变化时渲染要带上供应名，
    * 本地合成卡写入时沿用同名字段保持两源一致）*/
@@ -195,11 +201,25 @@ export interface CompactionPart {
   type: 'compaction'
   auto?: boolean
   trigger?: string
+  phase?: string
+  compactReason?: string
+  boundaryId?: string
   /** 摘要消息上的完整边界对象（被摘要消息数等）*/
   compactBoundary?: {
+    boundaryId?: string
     summarizedMessageCount?: number
     keptMessageCount?: number
     summarySource?: string
+    trigger?: string
+    phase?: string
+    compactReason?: string
+    preCompactTokenCount?: number
+    postCompactTokenCount?: number
+    truePostCompactTokenCount?: number
+    /** 自动压缩阈值（token，服务端判定口径）*/
+    autoCompactThreshold?: number
+    /** 服务端判定：按当前阈值下轮是否还会压缩 */
+    willRetriggerNextTurn?: boolean
     [key: string]: unknown
   }
   [key: string]: unknown
@@ -681,6 +701,8 @@ export type JavaRequest =  | { op: 'askUserPendingState' }
   | { op: 'getSessionDebug'; sessionId: string }
   /** 当前会话累计 token（session/usage；圆环弹层「本会话用量」）*/
   | { op: 'getSessionUsage'; sessionId: string }
+  /** 逐轮用量（只读本地 db.sqlite turn_usage；上下文明细「逐轮」页）*/
+  | { op: 'getTurnUsage'; sessionId: string; limit?: number }
   | { op: 'getQuota' }
   /** 额度历史采样（用量页「额度趋势」；days 缺省 7，服务端夹在 1..60）*/
   | { op: 'getQuotaHistory'; days?: number }
@@ -1067,6 +1089,45 @@ export interface SessionUsageData {
   cacheReadTokens: number
   modelRequestCount: number
   modelErrorCount: number
+}
+
+/**
+ * 逐轮用量（本地 db.sqlite turn_usage + model_usage 只读聚合，上下文明细「逐轮」页）。
+ *
+ * 口径：
+ *   - 输入/输出/思考/缓存等来自 turn_usage（一轮内全部模型请求累计）；
+ *   - generationOutputTokens / generationMs 来自 model_usage 的 main_turn/completed 行，
+ *     TPS = generationOutputTokens ÷ (generationMs/1000)，不含工具等待时间（官方同口径）。
+ */
+export interface TurnUsageRow {
+  turnId: string
+  userMessageId?: string | null
+  status?: string | null
+  startedAt?: number | null
+  completedAt?: number | null
+  durationMs?: number | null
+  /** 本轮首 token 等待（毫秒）*/
+  timeToFirstTokenMs?: number | null
+  modelRequestCount?: number | null
+  modelRetryCount?: number | null
+  toolCallCount?: number | null
+  toolErrorCount?: number | null
+  inputTokens?: number | null
+  outputTokens?: number | null
+  reasoningTokens?: number | null
+  cacheCreationTokens?: number | null
+  cacheReadTokens?: number | null
+  totalTokens?: number | null
+  errorType?: string | null
+  /** 生成窗口内的输出 token（TPS 分子）*/
+  generationOutputTokens?: number | null
+  /** 生成窗口累计毫秒（扣除首 token 等待；TPS 分母）*/
+  generationMs?: number | null
+}
+
+export interface TurnUsageData {
+  sessionId: string
+  turns: TurnUsageRow[]
 }
 
 /** 插件市场条目展示信息（官方 marketplace listing 的可选投影）*/
@@ -1651,8 +1712,8 @@ export type JavaResponse =
   /** cancelSteer 应答：removed=true 已撤销（清 chip + 队列条目回插）；false=已注入落位（queue.itemMissing），提示不可撤 */
   | { op: 'cancelSteer'; sessionId: string; queueItemId: string; removed: boolean; error?: string }
   /** compactContext 应答：accepted=true 压缩回合已起（UI 由 turn.started/turn.completed 驱动）；
-   *  false=受理失败（清压缩态 + 队列照常发出 + 错误条） */
-  | { op: 'contextCompact'; sessionId: string; accepted: boolean; error?: string }
+   *  false=受理失败（清压缩态 + 队列照常发出 + 错误条；compactOperationLock 走黄条分类提示） */
+  | { op: 'contextCompact'; sessionId: string; accepted: boolean; error?: string; reasonCode?: string }
   /** promoteQueuedInput 应答（缺陷FD 兜底）：发送被服务端静默降级进队列后的促发结果。
    *  ok=true 已促发执行；ok=false 时 removed=true 条目已取消（前端回插本地队列重发）/
    *  removed=false 条目已不存在（已落位或他方促发中，前端不重发）/ 缺省=促发与删除都失败 */
@@ -1819,6 +1880,8 @@ export type JavaResponse =
   /** 当前会话累计 token（session/usage）；error 时静默保留旧值 */
   | { op: 'sessionUsage'; sessionId: string; data?: SessionUsageData; error?: string }
   | { op: 'sessionUsageError'; sessionId: string; message: string }
+  /** 逐轮用量（getTurnUsage 应答；error=库结构不符/读取失败，只在明细弹窗内提示）*/
+  | { op: 'turnUsage'; sessionId: string; data?: TurnUsageData | null; error?: string; reason?: string }
   // providerId/providerName：monitor 三路 HTTP 实际取 key 的渠道（回退链不筛身份，
   // 可能落到非 coding-plan 渠道，用量页据此提示数据口径）
   | { op: 'quota'; data?: QuotaData | null; error?: string; providerId?: string; providerName?: string; providerKeyMasked?: string }

@@ -93,23 +93,73 @@
     "titleUsage": "コンテキスト使用量",
     "used": "使用量",
     "waitingData": "セッションデータを待機中…",
-    "compactThreshold": "自動圧縮しきい値 {{percent}}%",
     "titleBreakdown": "コンテキスト内訳",
     "noBreakdown": "内訳データなし（対話後に表示されます）",
     "hitRate": "キャッシュ命中率",
+    "avgHitRate": "セッション平均命中",
+    "avgHitRateRequests": " · {{count}} リクエスト",
     "glmQuota": "GLM 利用枠残り",
     "quotaLoading": "利用枠を読み込み中…",
     "noQuota": "利用枠データなし",
-    "doubleClickHint": "リングをダブルクリックするとコンテキストを圧縮します",
+    "compactNow": "コンテキストを圧縮",
+    "details": "コンテキスト詳細",
+    "pin": "ポップオーバーを固定",
+    "unpin": "固定を解除",
+    "pinHint": "リングをクリックで固定 · ダブルクリックで圧縮",
     "compactConfirmTitle": "コンテキストを圧縮",
     "compactConfirmMessage": "/compact コマンドを送信して会話履歴を要約し、コンテキスト領域を解放します。ターン実行中の場合はキューに追加され、ターン終了後に送信されます。",
+    "autoCompact": {
+      "title": "自動圧縮",
+      "thresholdLabel": "自動圧縮しきい値（%）",
+      "decrease": "しきい値を下げる",
+      "increase": "しきい値を上げる",
+      "effective": "≈ {{tokens}}",
+      "hint": "ウィンドウ全体に対する比率で計算し、ターン終了時に作動します。圧縮後も高い場合は繰り返しません",
+      "overThreshold": "しきい値を超えています。ターン終了時に自動圧縮します"
+    },
     "categories": {
       "messages": "メッセージ",
       "systemTools": "システムツール",
       "skills": "スキル",
       "systemPrompt": "システムプロンプト",
       "mcpTools": "MCP ツール",
+      "toolPrompt": "ツールプロンプト",
+      "metaUserContext": "ルールとメモリ",
       "other": "その他"
+    },
+    "catInfo": {
+      "messages": {
+        "desc": "対話本文、ツール結果（Read/Grep/Bash の戻り値）、過去の圧縮要約。",
+        "advice": "割合が高い場合は下の「コンテキストを圧縮」を使うか、新しいセッションを開いてください。"
+      },
+      "system_tool_schemas": {
+        "desc": "組み込みツールとページツールのパラメータ Schema。毎リクエストの固定オーバーヘッド。",
+        "advice": "手動対応は不要です。ウィンドウが大きいほど割合は下がります。"
+      },
+      "skills": {
+        "desc": "読み込んだスキルの目次要約（名前とトリガー説明）で、全文ではありません。",
+        "advice": "通常は小さいです。未使用のローカルスキルを整理すると少し下がります。"
+      },
+      "system_prompt": {
+        "desc": "ZCode 組み込みの基本指示、安全境界、ワークフロー規範。",
+        "advice": "公式の固定テキストで安定しています。調整不要です。"
+      },
+      "mcp_tool_schemas": {
+        "desc": "有効な MCP サーバーが公開するツール名とパラメータ説明。",
+        "advice": "割合が高い場合は、このタスクに不要な MCP サーバーを設定で無効にしてください。"
+      },
+      "tool_prompt": {
+        "desc": "ツールの選択と呼び出しを導く専用説明。",
+        "advice": "ツール設定と一緒に自動注入されるため、通常は小さめです。"
+      },
+      "meta_user_context": {
+        "desc": "AGENTS.md のルール、メモリ索引、環境情報、システムリマインダーなど。",
+        "advice": "大きい場合はグローバル/プロジェクトの AGENTS.md が長すぎる可能性があります。"
+      },
+      "other": {
+        "desc": "ルールとメモリ（AGENTS.md/メモリ索引）、ツールプロンプトなどの小項目の合算。",
+        "advice": "大きい場合は AGENTS.md の長さを確認してください。"
+      }
     }
   },
   "session": {
@@ -143,5 +193,85 @@
     "refresh": "利用枠を更新",
     "dismiss": "閉じる",
     "dismissAria": "利用枠通知を閉じる"
+  },
+  "contextDetails": {
+    "title": "コンテキスト詳細",
+    "subtitle": "このセッションのコンテキスト構成・圧縮履歴・ターン別使用量",
+    "subtitleModel": "このセッション · {{model}}",
+    "close": "閉じる",
+    "tabs": {
+      "overview": "概要",
+      "compaction": "圧縮履歴",
+      "turns": "ターン"
+    },
+    "usage": {
+      "title": "コンテキスト使用量",
+      "threshold": "自動圧縮しきい値 {{percent}}%（≈ {{tokens}}）"
+    },
+    "composition": {
+      "title": "構成内訳",
+      "note": "文字数比率で按分した推定値",
+      "empty": "内訳データなし（対話後に表示されます）"
+    },
+    "cache": {
+      "title": "キャッシュ命中",
+      "avg": "セッション平均",
+      "last": "今回のターン",
+      "read": "キャッシュ読み込み",
+      "write": "キャッシュ書き込み",
+      "requests": "{{count}} リクエスト"
+    },
+    "split": {
+      "title": "トークン内訳",
+      "cacheRead": "キャッシュ読み込み",
+      "cacheWrite": "キャッシュ書き込み",
+      "bareInput": "未命中入力",
+      "reasoning": "モデル思考",
+      "answers": "モデル応答",
+      "empty": "使用量データなし"
+    },
+    "session": {
+      "title": "セッション累計",
+      "total": "総トークン",
+      "io": "入力 / 出力",
+      "reasoning": "思考トークン",
+      "cache": "キャッシュ読 / 書",
+      "requests": "リクエスト / エラー",
+      "cost": "費用（サーバー計算）",
+      "loading": "使用量を読み込み中…"
+    },
+    "compaction": {
+      "title": "圧縮履歴",
+      "count": "圧縮回数",
+      "avgReduction": "平均削減",
+      "last": "最新",
+      "empty": "このセッションには圧縮履歴がありません",
+      "auto": "自動",
+      "manual": "手動",
+      "willRetrigger": "次ターンで再圧縮の可能性",
+      "summarized": "要約 {{count}} 件",
+      "kept": "保持 {{count}} 件",
+      "trigger": "トリガー {{trigger}}",
+      "threshold": "しきい値 {{tokens}}"
+    },
+    "turns": {
+      "title": "ターン別使用量",
+      "loading": "ターン別使用量を読み込み中…",
+      "schemaMismatch": "使用量データベースの構造が現在の CLI と一致しないため、ターン別使用量を読み込めません",
+      "empty": "ターン記録はまだありません",
+      "streamingNote": "現在のターンは実行中です。終了後にここへ表示されます",
+      "time": "時刻",
+      "status": "状態",
+      "tokens": "入力 / 出力",
+      "ttft": "初回トークン",
+      "duration": "所要時間",
+      "tps": "速度",
+      "requests": "リクエスト / 再試行",
+      "tools": "ツール / エラー",
+      "completed": "完了",
+      "cancelled": "キャンセル",
+      "errorStatus": "失敗",
+      "total": "全 {{count}} ターン"
+    }
   }
 }

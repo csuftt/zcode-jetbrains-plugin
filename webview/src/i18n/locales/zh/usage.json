@@ -94,23 +94,73 @@
     "titleUsage": "上下文用量",
     "used": "已用",
     "waitingData": "等待会话数据…",
-    "compactThreshold": "压缩阈值 {{percent}}%",
     "titleBreakdown": "上下文构成",
     "noBreakdown": "暂无构成明细（对话后将显示）",
     "hitRate": "缓存命中",
+    "avgHitRate": "本会话平均命中",
+    "avgHitRateRequests": " · {{count}} 次请求",
     "glmQuota": "GLM 额度剩余",
     "quotaLoading": "额度加载中…",
     "noQuota": "暂无额度数据",
-    "doubleClickHint": "双击圆环可压缩上下文",
+    "compactNow": "压缩上下文",
+    "details": "上下文明细",
+    "pin": "固定弹层",
+    "unpin": "取消固定",
+    "pinHint": "点击圆环固定 · 双击压缩上下文",
     "compactConfirmTitle": "压缩上下文",
     "compactConfirmMessage": "将发送 /compact 命令压缩对话历史、释放上下文空间。对话进行中将自动加入队列，回合结束后发送。",
+    "autoCompact": {
+      "title": "自动压缩",
+      "thresholdLabel": "自动压缩阈值百分比",
+      "decrease": "降低阈值",
+      "increase": "提高阈值",
+      "effective": "≈ {{tokens}}",
+      "hint": "按窗口总量计算，回合结束时触发；压后仍高于阈值不会反复压缩",
+      "overThreshold": "当前已超过阈值，回合结束将自动压缩"
+    },
     "categories": {
       "messages": "消息",
       "systemTools": "系统工具",
       "skills": "技能",
       "systemPrompt": "系统提示词",
       "mcpTools": "MCP 工具",
+      "toolPrompt": "工具提示词",
+      "metaUserContext": "规则与记忆",
       "other": "其他"
+    },
+    "catInfo": {
+      "messages": {
+        "desc": "对话正文、工具结果（Read/Grep/Bash 等返回）与历史压缩摘要。",
+        "advice": "占比过高时点下方「压缩上下文」，或新开会话继续。"
+      },
+      "system_tool_schemas": {
+        "desc": "内置工具与页面工具的参数 Schema，每轮请求固定开销。",
+        "advice": "无需手动干预；窗口越大占比越低。"
+      },
+      "skills": {
+        "desc": "已加载技能的目录摘要（名称与触发描述），不是技能全文。",
+        "advice": "通常很小；精简未使用的本地技能可略微降低。"
+      },
+      "system_prompt": {
+        "desc": "ZCode 内置的基础指令、安全边界与工作流规范。",
+        "advice": "官方固定指令，占用稳定，无需调整。"
+      },
+      "mcp_tool_schemas": {
+        "desc": "已启用 MCP 服务暴露的工具名称与参数说明。",
+        "advice": "占比过高时，在设置中关闭当前任务不需要的 MCP 服务。"
+      },
+      "tool_prompt": {
+        "desc": "指导模型选择与调用工具的专项说明。",
+        "advice": "随工具配置自动注入，一般占比较小。"
+      },
+      "meta_user_context": {
+        "desc": "AGENTS.md 规则、记忆索引、环境信息与系统提醒等。",
+        "advice": "若偏大，通常是全局或项目 AGENTS.md 过长，可精简规则。"
+      },
+      "other": {
+        "desc": "规则与记忆（AGENTS.md/记忆索引）及工具提示词等小项合并。",
+        "advice": "若偏大，优先检查 AGENTS.md 是否过长。"
+      }
     }
   },
   "session": {
@@ -144,5 +194,85 @@
     "refresh": "刷新额度",
     "dismiss": "关闭",
     "dismissAria": "关闭额度提示"
+  },
+  "contextDetails": {
+    "title": "上下文明细",
+    "subtitle": "当前会话的上下文构成、压缩记录与逐轮用量",
+    "subtitleModel": "当前会话 · {{model}}",
+    "close": "关闭",
+    "tabs": {
+      "overview": "概览",
+      "compaction": "压缩记录",
+      "turns": "逐轮"
+    },
+    "usage": {
+      "title": "上下文用量",
+      "threshold": "自动压缩阈值 {{percent}}%（≈ {{tokens}}）"
+    },
+    "composition": {
+      "title": "构成明细",
+      "note": "按字符占比分摊，数值为估算",
+      "empty": "暂无构成明细（对话后将显示）"
+    },
+    "cache": {
+      "title": "缓存命中",
+      "avg": "本会话平均",
+      "last": "本轮",
+      "read": "缓存读取",
+      "write": "缓存写入",
+      "requests": "{{count}} 次请求"
+    },
+    "split": {
+      "title": "Token 拆分",
+      "cacheRead": "缓存读取",
+      "cacheWrite": "缓存写入",
+      "bareInput": "未命中输入",
+      "reasoning": "模型思考",
+      "answers": "模型回复",
+      "empty": "暂无用量数据"
+    },
+    "session": {
+      "title": "会话累计",
+      "total": "总 Token",
+      "io": "输入 / 输出",
+      "reasoning": "思考 Token",
+      "cache": "缓存读 / 写",
+      "requests": "请求 / 错误",
+      "cost": "费用（服务端计价）",
+      "loading": "用量加载中…"
+    },
+    "compaction": {
+      "title": "压缩记录",
+      "count": "压缩次数",
+      "avgReduction": "平均缩减",
+      "last": "最近一次",
+      "empty": "本会话没有压缩记录",
+      "auto": "自动",
+      "manual": "手动",
+      "willRetrigger": "下轮可能再压缩",
+      "summarized": "摘要 {{count}} 条",
+      "kept": "保留 {{count}} 条",
+      "trigger": "触发 {{trigger}}",
+      "threshold": "阈值 {{tokens}}"
+    },
+    "turns": {
+      "title": "逐轮用量",
+      "loading": "正在读取逐轮用量…",
+      "schemaMismatch": "用量库结构与当前 CLI 不符，暂时无法读取逐轮用量",
+      "empty": "暂无逐轮记录",
+      "streamingNote": "当前回合进行中，结束后才会出现在这里",
+      "time": "时间",
+      "status": "状态",
+      "tokens": "输入 / 输出",
+      "ttft": "首字",
+      "duration": "耗时",
+      "tps": "速度",
+      "requests": "请求 / 重试",
+      "tools": "工具 / 错误",
+      "completed": "完成",
+      "cancelled": "已取消",
+      "errorStatus": "失败",
+      "total": "共 {{count}} 轮"
+    }
   }
 }

@@ -80,6 +80,9 @@ class ZCodeProtocolClient private constructor(
     /** 按工作区聚合用量（只读 cli 库；官方 usage/stats 无工作区维度）*/
     val usageByWorkspace = UsageByWorkspaceStore(nodePath, cliDbPath)
 
+    /** 逐轮用量（只读 cli 库 turn_usage/model_usage；上下文明细「逐轮」页）*/
+    val turnUsage = TurnUsageStore(nodePath, cliDbPath)
+
     /**
      * 归档/软删会话排除集合（tasks-index 与 ZCode 客户端同源，task_id=会话 id）。
      * IDE 历史列表与手机远程各列表出口共用：session/list 只认 db.sqlite 的旧

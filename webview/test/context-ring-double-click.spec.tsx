@@ -1,16 +1,12 @@
 /**
- * 上下文圆环双击压缩测试（0.3.8 新功能）
+ * 上下文圆环交互测试（0.3.8 双击压缩 + 2026-12-07 弹层 2.0）
  *
- * 交互链路：双击 ContextRing → ConfirmDialog 确认 → sendMessage('/compact')。
- * 发送与输入框完全同路：streaming 中由 store 自动入队、/compact 前缀触发 compacting 态。
- *
- * 断言：
- *   1. 双击圆环 → 弹确认框（标题「压缩上下文」）
- *   2. 确认 → sendMessage('/compact') 恰好一次
- *   3. 取消 → 不发送
- *   4. 无上下文数据（新会话未对话）→ 双击不响应
- *   5. hover popover 含「双击圆环可压缩上下文」常驻提示行
- *   6. 自动压缩开启时「已用」行尾带阈值后缀（未开启/无数据不显示）
+ * 覆盖：
+ *   1. 双击圆环 → 确认框 → sendMessage('/compact')；取消不发送；无数据不响应
+ *   2. 点击固定：mouseLeave 不收，Esc/点外部关闭
+ *   3. 弹层内自动压缩开关/阈值调整写 utils/autoCompactConfig（与设置页同源）
+ *   4. 弹层动作：压缩按钮（二次确认）/「上下文明细」打开明细弹窗
+ *   5. 本会话平均缓存命中、分项估算 token 渲染
  */
 // @vitest-environment jsdom
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
@@ -18,6 +14,7 @@ import { render, screen, fireEvent, cleanup } from '@testing-library/react'
 
 vi.mock('@/ipc/bridge', () => ({
   sendToJava: vi.fn(),
+  isInJcef: () => false,
 }))
 
 import '@/i18n/config'
@@ -42,19 +39,38 @@ Object.defineProperty(window, 'localStorage', { configurable: true, value: lsMoc
 beforeEach(() => {
   sendSpy.mockClear()
   storage.clear()
-  useStore.setState({ sendMessage: sendSpy as typeof realSendMessage })
+  useStore.setState({
+    sendMessage: sendSpy as typeof realSendMessage,
+    contextUsage: { used: 50000, size: 190000, hitRate: 0.8 },
+    contextBreakdown: [
+      { source: 'messages', chars: 600 },
+      { source: 'system_tool_schemas', chars: 200 },
+      { source: 'mcp_tool_schemas', chars: 100 },
+    ],
+    sessionDebug: {
+      rounds: [],
+      cache: { hitRateRequestCount: 12, totalInputTokens: 100000, totalCacheReadTokens: 88000, hitRate: 0.88 },
+    },
+  })
 })
 
 afterEach(() => {
   cleanup()
-  useStore.setState({ sendMessage: realSendMessage, contextUsage: null, sessionUsage: null, sessionUsageLoading: false })
+  useStore.setState({
+    sendMessage: realSendMessage,
+    contextUsage: null,
+    contextBreakdown: null,
+    sessionDebug: null,
+    sessionUsage: null,
+    sessionUsageLoading: false,
+  })
 })
 
 const ring = () => document.querySelector('.context-ring') as HTMLElement
+const popover = () => document.querySelector('.ctx-popover') as HTMLElement | null
 
-describe('上下文圆环双击压缩', () => {
+describe('双击压缩（保留快捷方式）', () => {
   it('双击弹出确认框', () => {
-    useStore.setState({ contextUsage: { used: 50000, size: 190000, hitRate: 0.8 } })
     render(<ContextRing />)
     fireEvent.doubleClick(ring())
     expect(screen.getByText('压缩上下文')).toBeTruthy()
@@ -62,7 +78,6 @@ describe('上下文圆环双击压缩', () => {
   })
 
   it('确认后发 /compact（与输入框同路，回合中由 store 自动入队）', () => {
-    useStore.setState({ contextUsage: { used: 50000, size: 190000, hitRate: 0.8 } })
     render(<ContextRing />)
     fireEvent.doubleClick(ring())
     fireEvent.click(screen.getByRole('button', { name: '确定' }))
@@ -71,7 +86,6 @@ describe('上下文圆环双击压缩', () => {
   })
 
   it('取消不发送', () => {
-    useStore.setState({ contextUsage: { used: 50000, size: 190000, hitRate: 0.8 } })
     render(<ContextRing />)
     fireEvent.doubleClick(ring())
     fireEvent.click(screen.getByRole('button', { name: '取消' }))
@@ -85,82 +99,109 @@ describe('上下文圆环双击压缩', () => {
     expect(screen.queryByText('压缩上下文')).toBeNull()
     expect(sendSpy).not.toHaveBeenCalled()
   })
+})
 
-  it('hover popover 含双击压缩提示行', () => {
-    useStore.setState({ contextUsage: { used: 50000, size: 190000, hitRate: 0.8 } })
+describe('点击固定弹层', () => {
+  it('点击圆环固定后鼠标移出不收起，Esc 关闭', () => {
     render(<ContextRing />)
-    fireEvent.mouseEnter(ring())
-    expect(screen.getByText('双击圆环可压缩上下文')).toBeTruthy()
+    fireEvent.click(ring())
+    expect(popover()).toBeTruthy()
+    fireEvent.mouseLeave(ring())
+    expect(popover()).toBeTruthy()
+    fireEvent.keyDown(document, { key: 'Escape' })
+    expect(popover()).toBeNull()
+  })
+
+  it('固定后点外部关闭', () => {
+    render(<ContextRing />)
+    fireEvent.click(ring())
+    fireEvent.mouseDown(document.body)
+    expect(popover()).toBeNull()
+  })
+
+  it('弹层内点击不关闭', () => {
+    render(<ContextRing />)
+    fireEvent.click(ring())
+    fireEvent.mouseDown(popover()!)
+    expect(popover()).toBeTruthy()
+  })
+
+  it('pin 按钮可取消固定（hover 仍在时保持打开，移出后收起）', () => {
+    render(<ContextRing />)
+    fireEvent.click(ring())
+    fireEvent.click(screen.getByLabelText('取消固定'))
+    expect(popover()).toBeTruthy()
+    fireEvent.mouseLeave(ring())
+    expect(popover()).toBeTruthy() // hover 还在弹层上，等 mouseLeave 才收
   })
 })
 
-describe('已用行尾的自动压缩阈值后缀', () => {
-  const suffix = () => document.querySelector('.ctx-popover__num-suffix')?.textContent ?? null
+describe('弹层内自动压缩阈值', () => {
+  const input = () => screen.queryByLabelText('自动压缩阈值百分比') as HTMLInputElement | null
+  const saved = () => JSON.parse(storage.get('zcode.autoCompact.config') ?? '{}')
 
-  it('开启时显示阈值（默认 60%）', () => {
-    storage.set('zcode.autoCompact.config', JSON.stringify({ enabled: true, thresholdPercent: 60 }))
-    useStore.setState({ contextUsage: { used: 50000, size: 190000, hitRate: 0.8 } })
+  it('默认关闭：不显示步进/输入', () => {
     render(<ContextRing />)
     fireEvent.mouseEnter(ring())
-    expect(suffix()).toContain('压缩阈值 60%')
+    expect(input()).toBeNull()
   })
 
-  it('未开启不显示', () => {
-    useStore.setState({ contextUsage: { used: 50000, size: 190000, hitRate: 0.8 } })
+  it('开启后显示阈值输入；修改写回配置', () => {
+    storage.set('zcode.autoCompact.config', JSON.stringify({ enabled: true, thresholdPercent: 60 }))
     render(<ContextRing />)
     fireEvent.mouseEnter(ring())
-    expect(suffix()).toBeNull()
+    expect(input()?.value).toBe('60')
+    fireEvent.change(input()!, { target: { value: '45' } })
+    fireEvent.blur(input()!)
+    expect(saved().enabled).toBe(true)
+    expect(saved().thresholdPercent).toBe(45)
   })
 
-  it('无数据不显示（等待会话数据时不带后缀）', () => {
-    storage.set('zcode.autoCompact.config', JSON.stringify({ enabled: true, thresholdPercent: 60 }))
-    useStore.setState({ contextUsage: null })
+  it('开关点击写回 enabled', () => {
     render(<ContextRing />)
     fireEvent.mouseEnter(ring())
-    expect(suffix()).toBeNull()
-    expect(screen.getByText('等待会话数据…')).toBeTruthy()
+    const toggle = screen.getByRole('switch', { name: '自动压缩' })
+    fireEvent.click(toggle)
+    expect(saved().enabled).toBe(true)
+    expect(input()?.value).toBe('60')
+  })
+
+  it('低于/高于范围的值被钳到 10..90', () => {
+    storage.set('zcode.autoCompact.config', JSON.stringify({ enabled: true, thresholdPercent: 60 }))
+    render(<ContextRing />)
+    fireEvent.mouseEnter(ring())
+    fireEvent.change(input()!, { target: { value: '5' } })
+    fireEvent.blur(input()!)
+    expect(saved().thresholdPercent).toBe(10)
   })
 })
 
-describe('本会话用量', () => {
-  const usage = {
-    sessionId: 's1',
-    totalTokens: 285600,
-    inputTokens: 271200,
-    outputTokens: 14400,
-    reasoningTokens: 3200,
-    cacheCreationTokens: 1200,
-    cacheReadTokens: 198000,
-    modelRequestCount: 46,
-    modelErrorCount: 1,
-  }
-
-  it('hover 显示会话累计 token 与请求/错误数', () => {
-    useStore.setState({
-      contextUsage: { used: 50000, size: 190000, hitRate: 0.8 },
-      sessionUsage: usage,
-      sessionUsageLoading: false,
-    })
+describe('弹层内容与动作', () => {
+  it('显示本会话平均缓存命中与分项估算 token', () => {
     render(<ContextRing />)
     fireEvent.mouseEnter(ring())
-    expect(screen.getByText('本会话用量')).toBeTruthy()
-    // 每行一组数据（不再有「本轮」重复区块；缓存读/思考 2026-12-02 移除——用户反馈意义不大）
-    for (const label of ['Token 总量', '输入 / 输出', '请求 / 错误']) {
-      expect(screen.getByText(label)).toBeTruthy()
-    }
-    expect(screen.queryByText('缓存读 / 思考')).toBeNull()
-    expect(screen.getByText(/46\s*\/\s*1/)).toBeTruthy()
-    expect(screen.queryByText('本轮')).toBeNull()
+    expect(screen.getByText('本会话平均命中')).toBeTruthy()
+    expect(screen.getByText('88.0%')).toBeTruthy()
+    // 构成行：3 行都渲染估算 token 后缀（具体单位随语言，只断言存在）
+    expect(document.querySelectorAll('.ctx-popover__cat-tokens').length).toBe(3)
   })
 
-  it('加载中且无数据时显示加载占位', () => {
-    useStore.setState({
-      contextUsage: { used: 50000, size: 190000, hitRate: 0.8 },
-      sessionUsage: null,
-      sessionUsageLoading: true,
-    })
+  it('「压缩上下文」按钮打开确认框并发送', () => {
     render(<ContextRing />)
     fireEvent.mouseEnter(ring())
-    expect(screen.getByText('用量加载中…')).toBeTruthy()
+    fireEvent.click(screen.getByRole('button', { name: '压缩上下文' }))
+    expect(screen.getByText(/\/compact/)).toBeTruthy()
+    fireEvent.click(screen.getByRole('button', { name: '确定' }))
+    expect(sendSpy).toHaveBeenCalledWith('/compact')
+  })
+
+  it('「上下文明细」打开明细弹窗', () => {
+    useStore.setState({ currentSessionId: 's1' })
+    render(<ContextRing />)
+    fireEvent.mouseEnter(ring())
+    fireEvent.click(screen.getByRole('button', { name: '上下文明细' }))
+    expect(screen.getByRole('heading', { name: '上下文明细' })).toBeTruthy()
+    cleanup()
+    useStore.setState({ currentSessionId: null })
   })
 })

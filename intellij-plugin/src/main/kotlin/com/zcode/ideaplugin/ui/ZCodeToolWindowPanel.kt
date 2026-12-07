@@ -51,6 +51,7 @@ import com.zcode.ideaplugin.protocol.ZCodeProtocolClient
 import com.zcode.ideaplugin.protocol.ZCodeProtocolException
 import com.zcode.ideaplugin.protocol.SessionStat
 import com.zcode.ideaplugin.protocol.UsageByWorkspaceStore
+import com.zcode.ideaplugin.protocol.TurnUsageStore
 import com.zcode.ideaplugin.viz.VizScreenCapture
 import com.zcode.ideaplugin.viz.VisualizeFileRegistry
 import com.zcode.ideaplugin.protocol.model.AttachmentInput
@@ -1533,6 +1534,7 @@ if (!window.__ZCODE_LOG_HOOK__) {
                         "getQuotaHistory" -> handleGetQuotaHistory(msg)
                         "getAppUsage" -> handleGetAppUsage(msg)
                         "getUsageByWorkspace" -> handleGetUsageByWorkspace(msg)
+                        "getTurnUsage" -> handleGetTurnUsage(msg)
                         "getModelUsage" -> handleGetModelUsage(msg)
                         "getToolUsage" -> handleGetToolUsage(msg)
                         "openFile" -> handleOpenFile(msg)
@@ -6612,6 +6614,71 @@ if (!window.__ZCODE_LOG_HOOK__) {
         }
     }
 
+    /**
+     * op=getTurnUsage — 逐轮用量（只读本地 db.sqlite 的 turn_usage/model_usage）。
+     *
+     * 上下文明细「逐轮」页按会话懒加载；limit 服务端夹 1..500。库不存在/旧 CLI 没有
+     * turn_usage 表返回空 turns（不是错误）；表在但缺必需列回 schemaMismatch，前端
+     * 在页内提示，不影响概览/压缩记录。
+     * 应答形状与前端 types/messages.ts 的 TurnUsageData 一致，数据包在 data 里。
+     */
+    private fun handleGetTurnUsage(msg: JsonObject): JsonObject {
+        val sessionId = msg["sessionId"]?.jsonPrimitive?.contentOrNull
+            ?: return usageErrorResponse("turnUsage", "missing sessionId")
+        if (sessionId.isBlank()) return usageErrorResponse("turnUsage", "missing sessionId")
+        val limit = msg["limit"]?.jsonPrimitive?.contentOrNull?.toIntOrNull() ?: 100
+        return try {
+            val snap = project.zCodeService().getClient().turnUsage.query(sessionId, limit)
+            buildJsonObject {
+                put("op", "turnUsage")
+                put("sessionId", sessionId)
+                put(
+                    "data",
+                    buildJsonObject {
+                        put("sessionId", snap.sessionId)
+                        put(
+                            "turns",
+                            buildJsonArray {
+                                snap.turns.forEach { r ->
+                                    add(
+                                        buildJsonObject {
+                                            put("turnId", r.turnId)
+                                            r.userMessageId?.let { put("userMessageId", it) }
+                                            r.status?.let { put("status", it) }
+                                            r.startedAt?.let { put("startedAt", it) }
+                                            r.completedAt?.let { put("completedAt", it) }
+                                            r.durationMs?.let { put("durationMs", it) }
+                                            r.timeToFirstTokenMs?.let { put("timeToFirstTokenMs", it) }
+                                            put("modelRequestCount", r.modelRequestCount)
+                                            put("modelRetryCount", r.modelRetryCount)
+                                            put("toolCallCount", r.toolCallCount)
+                                            put("toolErrorCount", r.toolErrorCount)
+                                            put("inputTokens", r.inputTokens)
+                                            put("outputTokens", r.outputTokens)
+                                            put("reasoningTokens", r.reasoningTokens)
+                                            put("cacheCreationTokens", r.cacheCreationTokens)
+                                            put("cacheReadTokens", r.cacheReadTokens)
+                                            put("totalTokens", r.totalTokens)
+                                            r.errorType?.let { put("errorType", it) }
+                                            put("generationOutputTokens", r.generationOutputTokens)
+                                            put("generationMs", r.generationMs)
+                                        },
+                                    )
+                                }
+                            },
+                        )
+                    },
+                )
+            }
+        } catch (e: TurnUsageStore.UnavailableException) {
+            log.info("turnUsage unavailable: ${e.message}")
+            usageErrorResponse("turnUsage", e.message ?: "schemaMismatch", reason = "schemaMismatch")
+        } catch (e: Exception) {
+            log.warn("turnUsage failed: ${e.message}")
+            usageErrorResponse("turnUsage", "逐轮用量查询异常: ${e.message}")
+        }
+    }
+
     /** op=getModelUsage — 查询模型用量曲线（startTime/endTime: yyyy-MM-dd HH:mm:ss）*/
     private fun handleGetModelUsage(msg: JsonObject): JsonObject {
         val (creds, err) = loadQuotaCredentials()
@@ -9016,8 +9083,9 @@ if (!window.__ZCODE_LOG_HOOK__) {
                 val reasonCode = result["reasonCode"]?.jsonPrimitive?.contentOrNull
                 val reason = result["message"]?.jsonPrimitive?.contentOrNull ?: status ?: "rejected"
                 log.info("context auto compact rejected sessionId=$sessionId status=$status reasonCode=$reasonCode")
-                // 带原因码的拒绝是确定性结论，重试无意义
-                if (reasonCode != null) return contextCompactFailure(sessionId, reason)
+                // 带原因码的拒绝是确定性结论，重试无意义；reasonCode 透传给前端分类
+                // （compactOperationLock 需读 activeTurnKind 区分真压缩在跑/僵尸锁）
+                if (reasonCode != null) return contextCompactFailure(sessionId, reason, reasonCode)
                 lastError = reason
             } catch (e: Exception) {
                 lastError = "${e.message}"
@@ -9028,11 +9096,12 @@ if (!window.__ZCODE_LOG_HOOK__) {
         return contextCompactFailure(sessionId, lastError)
     }
 
-    private fun contextCompactFailure(sessionId: String, error: String): JsonObject = buildJsonObject {
+    private fun contextCompactFailure(sessionId: String, error: String, reasonCode: String? = null): JsonObject = buildJsonObject {
         put("op", "contextCompact")
         put("sessionId", sessionId)
         put("accepted", false)
         put("error", error)
+        if (reasonCode != null) put("reasonCode", reasonCode)
     }
 
     /**

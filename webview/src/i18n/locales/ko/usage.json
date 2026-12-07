@@ -93,23 +93,73 @@
     "titleUsage": "컨텍스트 사용량",
     "used": "사용됨",
     "waitingData": "세션 데이터 대기 중…",
-    "compactThreshold": "자동 압축 임계값 {{percent}}%",
     "titleBreakdown": "컨텍스트 구성",
     "noBreakdown": "구성 상세 없음(대화 후 표시됨)",
     "hitRate": "캐시 적중률",
+    "avgHitRate": "세션 평균 적중",
+    "avgHitRateRequests": " · 요청 {{count}}회",
     "glmQuota": "GLM 잔여 할당량",
     "quotaLoading": "할당량 불러오는 중…",
     "noQuota": "할당량 데이터 없음",
-    "doubleClickHint": "링을 더블클릭하면 컨텍스트를 압축합니다",
+    "compactNow": "컨텍스트 압축",
+    "details": "컨텍스트 상세",
+    "pin": "팝오버 고정",
+    "unpin": "고정 해제",
+    "pinHint": "링 클릭으로 고정 · 더블클릭으로 압축",
     "compactConfirmTitle": "컨텍스트 압축",
     "compactConfirmMessage": "/compact 명령을 전송하여 대화 기록을 요약하고 컨텍스트 공간을 확보합니다. 턴이 진행 중이면 자동으로 대기열에 추가되어 턴이 끝난 후 전송됩니다.",
+    "autoCompact": {
+      "title": "자동 압축",
+      "thresholdLabel": "자동 압축 임계값(%)",
+      "decrease": "임계값 낮추기",
+      "increase": "임계값 높이기",
+      "effective": "≈ {{tokens}}",
+      "hint": "전체 윈도 기준으로 계산하며 턴 종료 시 작동합니다. 압축 후에도 임계값을 넘으면 반복하지 않습니다",
+      "overThreshold": "현재 임계값을 초과했습니다. 턴 종료 시 자동 압축합니다"
+    },
     "categories": {
       "messages": "메시지",
       "systemTools": "시스템 도구",
       "skills": "스킬",
       "systemPrompt": "시스템 프롬프트",
       "mcpTools": "MCP 도구",
+      "toolPrompt": "도구 프롬프트",
+      "metaUserContext": "규칙 및 메모리",
       "other": "기타"
+    },
+    "catInfo": {
+      "messages": {
+        "desc": "대화 본문, 도구 결과(Read/Grep/Bash 반환값), 이전 압축 요약.",
+        "advice": "비율이 높으면 아래의 「컨텍스트 압축」을 사용하거나 새 세션을 시작하세요."
+      },
+      "system_tool_schemas": {
+        "desc": "내장 도구와 페이지 도구의 파라미터 Schema. 요청마다 고정 오버헤드.",
+        "advice": "수동 조정은 필요 없습니다. 윈도가 클수록 비율은 낮아집니다."
+      },
+      "skills": {
+        "desc": "로드된 스킬의 목록 요약(이름과 트리거 설명)이며 전체 파일이 아닙니다.",
+        "advice": "보통 작습니다. 사용하지 않는 로컬 스킬을 정리하면 조금 줄어듭니다."
+      },
+      "system_prompt": {
+        "desc": "ZCode 내장 기본 지시, 안전 경계, 워크플로 규범.",
+        "advice": "공식 고정 텍스트라 안정적이며 조정할 필요가 없습니다."
+      },
+      "mcp_tool_schemas": {
+        "desc": "활성화된 MCP 서버가 노출하는 도구 이름과 파라미터 설명.",
+        "advice": "비율이 높으면 이 작업에 필요 없는 MCP 서버를 설정에서 끄세요."
+      },
+      "tool_prompt": {
+        "desc": "도구 선택과 호출을 안내하는 전용 설명.",
+        "advice": "도구 설정과 함께 자동 주입되며 보통 비율이 작습니다."
+      },
+      "meta_user_context": {
+        "desc": "AGENTS.md 규칙, 메모리 인덱스, 환경 정보, 시스템 리마인더 등.",
+        "advice": "크다면 전역/프로젝트 AGENTS.md가 너무 길 수 있으니 규칙을 줄이세요."
+      },
+      "other": {
+        "desc": "규칙과 메모리(AGENTS.md/메모리 인덱스), 도구 프롬프트 등 작은 항목의 합산.",
+        "advice": "크다면 AGENTS.md가 너무 긴지 확인하세요."
+      }
     }
   },
   "session": {
@@ -143,5 +193,85 @@
     "refresh": "할당량 새로 고침",
     "dismiss": "닫기",
     "dismissAria": "할당량 알림 닫기"
+  },
+  "contextDetails": {
+    "title": "컨텍스트 상세",
+    "subtitle": "현재 세션의 컨텍스트 구성, 압축 기록, 턴별 사용량",
+    "subtitleModel": "현재 세션 · {{model}}",
+    "close": "닫기",
+    "tabs": {
+      "overview": "개요",
+      "compaction": "압축 기록",
+      "turns": "턴"
+    },
+    "usage": {
+      "title": "컨텍스트 사용량",
+      "threshold": "자동 압축 임계값 {{percent}}%(≈ {{tokens}})"
+    },
+    "composition": {
+      "title": "구성 상세",
+      "note": "문자 비율로 분배한 추정값",
+      "empty": "구성 상세 없음(대화 후 표시됨)"
+    },
+    "cache": {
+      "title": "캐시 적중",
+      "avg": "세션 평균",
+      "last": "이번 턴",
+      "read": "캐시 읽기",
+      "write": "캐시 쓰기",
+      "requests": "요청 {{count}}회"
+    },
+    "split": {
+      "title": "토큰 분할",
+      "cacheRead": "캐시 읽기",
+      "cacheWrite": "캐시 쓰기",
+      "bareInput": "미적중 입력",
+      "reasoning": "모델 사고",
+      "answers": "모델 응답",
+      "empty": "사용량 데이터 없음"
+    },
+    "session": {
+      "title": "세션 누적",
+      "total": "총 토큰",
+      "io": "입력 / 출력",
+      "reasoning": "사고 토큰",
+      "cache": "캐시 읽기 / 쓰기",
+      "requests": "요청 / 오류",
+      "cost": "비용(서버 계산)",
+      "loading": "사용량 불러오는 중…"
+    },
+    "compaction": {
+      "title": "압축 기록",
+      "count": "압축 횟수",
+      "avgReduction": "평균 감소",
+      "last": "최근",
+      "empty": "이 세션에는 압축 기록이 없습니다",
+      "auto": "자동",
+      "manual": "수동",
+      "willRetrigger": "다음 턴에 다시 압축될 수 있음",
+      "summarized": "요약 {{count}}건",
+      "kept": "유지 {{count}}건",
+      "trigger": "트리거 {{trigger}}",
+      "threshold": "임계값 {{tokens}}"
+    },
+    "turns": {
+      "title": "턴별 사용량",
+      "loading": "턴별 사용량 불러오는 중…",
+      "schemaMismatch": "사용량 데이터베이스 구조가 현재 CLI와 맞지 않아 턴별 사용량을 읽을 수 없습니다",
+      "empty": "턴 기록이 아직 없습니다",
+      "streamingNote": "현재 턴이 진행 중이며, 종료 후 여기에 표시됩니다",
+      "time": "시간",
+      "status": "상태",
+      "tokens": "입력 / 출력",
+      "ttft": "첫 토큰",
+      "duration": "소요 시간",
+      "tps": "속도",
+      "requests": "요청 / 재시도",
+      "tools": "도구 / 오류",
+      "completed": "완료",
+      "cancelled": "취소됨",
+      "errorStatus": "실패",
+      "total": "총 {{count}}턴"
+    }
   }
 }

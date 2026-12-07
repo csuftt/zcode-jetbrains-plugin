@@ -3,17 +3,20 @@
  *
  * 断言：
  *   1. 纯判定 autoCompactDuePercent：开关关闭/用量未知/未达阈值/低于压后下限 → null
- *   2. 回合结束占比达阈值 → 置压缩态 + 发 compactContext，排队消息不抢发（批量路径）
+ *   2. 回合结束占比达阈值 → 置压缩态 + 发 compactContext，排队消息不抢发（批量路径）；
+ *      命令延迟 300ms 发出（躲服务端回合清算窗口，缺陷IQ 僵尸队列）
  *   3. 压缩回合 turn.started 不建流式消息；turn.completed → 清压缩态，排队消息等快照落地后
  *      才发出（单推路径）
  *   4. 压缩回合结束不连着再触发
  *   5. 压后仍达阈值（两次采样确认）→ 提示 + 记压后下限，后续回合结束不再触发
- *   6. 受理被拒 → 恢复常态、队列照常发出、错误条
+ *   6. 受理被拒 → 恢复常态、队列照常发出、错误条；compactOperationLock 被拒按
+ *      activeTurnKind 分类黄条提示（真在压=跳过 / 无压缩在跑=疑似僵尸锁提示重启）
  *   7. 受理后迟迟未见压缩回合起跑 → 超时恢复
  *   8. 开关关闭 → 回合结束照常发出排队消息，不发压缩命令
  *   9. 后台任务在跑 → 不触发
- *  10. 后台任务已结束（endedAt 保留）→ 仍触发
- *  11. 回合结束时的旧用量读数随后升到阈值 → 1.5s 补判定触发
+ * 10. 后台任务已结束（endedAt 保留）→ 仍触发
+ * 11. 回合结束时的旧用量读数随后升到阈值 → 1.5s 补判定触发
+ * 12. 命令发出等待期有别的回合起跑 → 撤回本次触发，不发压缩命令
  */
 import { describe, it, expect, vi, beforeEach } from 'vitest'
 
@@ -157,16 +160,19 @@ describe('autoCompactDuePercent（纯判定）', () => {
 })
 
 describe('回合结束触发（批量路径）', () => {
-  it('占比达阈值 → 置压缩态 + 发 compactContext，排队消息不抢发', () => {
+  it('占比达阈值 → 置压缩态，命令延迟一拍发出；排队消息不抢发', () => {
     resetToRunning({ queuedMessages: [{ id: 'q1', text: '压缩完继续这个问题', queuedAt: 1 }] })
     pushBatch(ev('turn.completed', 'turn_t1'))
-    vi.advanceTimersByTime(50)
-    const st = useStore.getState()
-    expect(compactRequests()).toHaveLength(1)
-    expect(compactRequests()[0].sessionId).toBe(SID)
+    let st = useStore.getState()
+    // 压缩态即时置上（UI 立即反馈），命令未发：躲服务端回合清算窗口（缺陷IQ）
     expect(st.compacting).toBe(true)
     expect(st.streaming).toBe(true)
     expect(st.lastNotice).toBe(i18n.t('chat.compaction.autoStarted', { percent: 70 }))
+    expect(compactRequests()).toHaveLength(0)
+    vi.advanceTimersByTime(300)
+    st = useStore.getState()
+    expect(compactRequests()).toHaveLength(1)
+    expect(compactRequests()[0].sessionId).toBe(SID)
     // 排队消息留给压缩回合结束后的延迟 flush
     expect(sendRequests()).toHaveLength(0)
     expect(st.queuedMessages).toHaveLength(1)
@@ -191,25 +197,27 @@ describe('回合结束触发（批量路径）', () => {
   it('后台任务已结束（endedAt 保留）→ 仍触发（缺陷：已结束任务永久挡住压缩）', () => {
     resetToRunning({ backgroundTasks: { call_1: { id: 'exec_1', startedAt: 1, endedAt: 2 } } })
     pushBatch(ev('turn.completed', 'turn_t1'))
+    vi.advanceTimersByTime(300)
     expect(compactRequests()).toHaveLength(1)
     expect(useStore.getState().compacting).toBe(true)
   })
 
-  it('回合结束读数是旧值、随后 usage 升到阈值 → 1.5s 补判定触发', () => {
+  it('回合结束读数是旧值、随后 usage 升到阈值 → 1.5s 补判定触发（含发出延迟）', () => {
     resetToRunning({ contextUsage: { used: 500_000, size: SIZE, hitRate: null } })
     pushBatch(ev('turn.completed', 'turn_t1'))
     expect(compactRequests()).toHaveLength(0)
     pushUsage(700_000)
-    vi.advanceTimersByTime(1500)
+    vi.advanceTimersByTime(1800)
     expect(compactRequests()).toHaveLength(1)
   })
 })
 
 describe('自动压缩回合的生命周期（单推路径）', () => {
-  /** 回合结束触发自动压缩，并把排队消息留到压缩之后 */
+  /** 回合结束触发自动压缩（命令延迟 300ms 后已发出），并把排队消息留到压缩之后 */
   function triggerWithQueued(): void {
     resetToRunning({ queuedMessages: [{ id: 'q1', text: '压缩完继续这个问题', queuedAt: 1 }] })
     pushEvent('turn.completed', 'turn_t1')
+    vi.advanceTimersByTime(300)
     expect(compactRequests()).toHaveLength(1)
   }
 
@@ -241,6 +249,7 @@ describe('自动压缩回合的生命周期（单推路径）', () => {
   it('压缩回合结束不连着再触发', () => {
     resetToRunning()
     pushEvent('turn.completed', 'turn_t1')
+    vi.advanceTimersByTime(300)
     expect(compactRequests()).toHaveLength(1)
     pushEvent('turn.started', COMPACT_TURN, { turnNumber: 2 })
     pushEvent('turn.completed', COMPACT_TURN)
@@ -251,6 +260,7 @@ describe('自动压缩回合的生命周期（单推路径）', () => {
   it('压后仍达阈值：两次采样确认后提示并记下限，后续回合结束不再触发', () => {
     resetToRunning()
     pushEvent('turn.completed', 'turn_t1')
+    vi.advanceTimersByTime(300)
     pushEvent('turn.started', COMPACT_TURN, { turnNumber: 2 })
     pushEvent('turn.completed', COMPACT_TURN)
 
@@ -276,6 +286,7 @@ describe('自动压缩回合的生命周期（单推路径）', () => {
   it('压后回落到阈值以下 → 回检结束，后续照常', () => {
     resetToRunning()
     pushEvent('turn.completed', 'turn_t1')
+    vi.advanceTimersByTime(300)
     pushEvent('turn.started', COMPACT_TURN, { turnNumber: 2 })
     pushEvent('turn.completed', COMPACT_TURN)
     vi.advanceTimersByTime(400)
@@ -309,6 +320,7 @@ describe('自动压缩回合的生命周期（单推路径）', () => {
   it('受理后迟迟未见压缩回合起跑 → 超时恢复', () => {
     resetToRunning()
     pushEvent('turn.completed', 'turn_t1')
+    vi.advanceTimersByTime(300)
     messageHandler!({ op: 'contextCompact', sessionId: SID, accepted: true })
 
     // 流式轮询的用量样本：服务端一直报无活动回合；未到超时不动
@@ -327,9 +339,51 @@ describe('自动压缩回合的生命周期（单推路径）', () => {
   it('压缩回合已在跑时的迟到失败应答不动状态', () => {
     resetToRunning()
     pushEvent('turn.completed', 'turn_t1')
+    vi.advanceTimersByTime(300)
     pushEvent('turn.started', COMPACT_TURN, { turnNumber: 2 })
     messageHandler!({ op: 'contextCompact', sessionId: SID, accepted: false, error: 'late' })
     expect(useStore.getState().compacting).toBe(true)
     expect(useStore.getState().lastError).toBeNull()
+  })
+
+  it('compactOperationLock 被拒且真有压缩在跑 → 黄条跳过提示，不上错误条', () => {
+    triggerWithQueued()
+    messageHandler!({ op: 'contextCompact', sessionId: SID, accepted: false, error: 'Compact is already running or queued', reasonCode: 'compactOperationLock' })
+    let st = useStore.getState()
+    expect(st.compacting).toBe(false)
+    // 恢复常态、队列照常发出，且不是错误（分类提示等 usage 回包）
+    expect(sendRequests().some((r) => r.text === '压缩完继续这个问题')).toBe(true)
+    expect(st.lastError).toBeNull()
+    // 探针读回：activeTurnKind=compact → 已有压缩在跑（别处触发）的宽心黄条
+    pushUsage(700_000, { activeTurnKind: 'compact', activeTurnId: 'turn_other_compact' })
+    st = useStore.getState()
+    expect(st.lastNotice).toBe(i18n.t('chat.compaction.autoLockRunning'))
+    expect(st.lastError).toBeNull()
+  })
+
+  it('compactOperationLock 被拒且无压缩在跑 → 黄条提示重启可解（僵尸锁，缺陷IQ）', () => {
+    triggerWithQueued()
+    messageHandler!({ op: 'contextCompact', sessionId: SID, accepted: false, error: 'Compact is already running or queued', reasonCode: 'compactOperationLock' })
+    expect(useStore.getState().lastError).toBeNull()
+    // 探针读回：无 activeTurnKind（服务端报无活动回合）→ 占着锁却没有压缩在跑
+    pushUsage(700_000)
+    const st = useStore.getState()
+    expect(st.lastNotice).toBe(i18n.t('chat.compaction.autoLockStuck'))
+    expect(st.lastError).toBeNull()
+  })
+
+  it('命令发出等待期有别的回合起跑 → 撤回本次触发，不发压缩命令', () => {
+    resetToRunning({ queuedMessages: [{ id: 'q1', text: '压缩完继续这个问题', queuedAt: 1 }] })
+    pushEvent('turn.completed', 'turn_t1')
+    expect(useStore.getState().compacting).toBe(true)
+    // 300ms 窗口内 steer 注入/后台唤醒等起了新回合：此刻再发必被服务端判忙入队
+    pushEvent('turn.started', 'turn_foreign', { turnNumber: 2 })
+    const st = useStore.getState()
+    expect(st.compacting).toBe(false)
+    expect(st.lastNotice).toBeNull() // 「正在压缩…」随撤回收起
+    // 排队消息照常随撤回发出（外层 turn.started 置回流式态）
+    expect(sendRequests().some((r) => r.text === '压缩完继续这个问题')).toBe(true)
+    vi.advanceTimersByTime(400)
+    expect(compactRequests()).toHaveLength(0)
   })
 })
