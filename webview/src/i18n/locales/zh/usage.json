@@ -329,6 +329,8 @@
       "title": "逐轮用量",
       "loading": "正在读取逐轮用量…",
       "schemaMismatch": "用量库结构与当前 CLI 不符，暂时无法读取逐轮用量",
+      "timeout": "逐轮用量查询超时，请稍后重试",
+      "failed": "逐轮用量读取失败",
       "empty": "暂无逐轮记录",
       "streamingNote": "当前回合进行中，结束后才会出现在这里",
       "time": "时间",
@@ -353,6 +355,7 @@
       "free": "剩余 {{tokens}}",
       "loading": "正在读取上下文组成…",
       "unsupported": "当前 CLI 版本不提供条目级组成，以下为协议估算",
+      "error": "上下文组成读取失败",
       "unavailable": "当前会话未加载组成快照，以下为协议估算",
       "categories": {
         "messages": "对话消息与结果",

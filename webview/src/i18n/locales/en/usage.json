@@ -264,6 +264,8 @@
       "title": "Per-turn usage",
       "loading": "Loading per-turn usage…",
       "schemaMismatch": "The usage database schema doesn't match this CLI; per-turn usage is unavailable",
+      "timeout": "Timed out reading per-turn usage; try again later",
+      "failed": "Failed to read per-turn usage",
       "empty": "No turns yet",
       "streamingNote": "The current turn is running and will appear here when it finishes",
       "time": "Time",
@@ -353,6 +355,7 @@
       "free": "Free {{tokens}}",
       "loading": "Loading context composition…",
       "unsupported": "This CLI version does not expose item-level composition; showing protocol estimates",
+      "error": "Failed to read context composition",
       "unavailable": "No composition snapshot for this session; showing protocol estimates",
       "categories": {
         "messages": "Conversation messages",

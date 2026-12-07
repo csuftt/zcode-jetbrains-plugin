@@ -1996,7 +1996,7 @@ export type JavaResponse =
   /** 逐轮用量（getTurnUsage 应答；error=库结构不符/读取失败，只在明细弹窗内提示）*/
   | { op: 'turnUsage'; sessionId: string; data?: TurnUsageData | null; error?: string; reason?: string }
   /** 精确构成应答：data=null 表示该会话没有可用的 model-io 落盘（旧会话/已轮转）*/
-  | { op: 'contextComposition'; sessionId: string; data?: ContextCompositionData | null; error?: string }
+  | { op: 'contextComposition'; sessionId: string; data?: ContextCompositionData | null; error?: string; reason?: string }
   /** v4 上下文组成应答：composition=null=会话不在内存/无模型；unsupported=true=老 CLI 无此方法 */
   | {
     op: 'contextCompositionV4'
@@ -2004,6 +2004,7 @@ export type JavaResponse =
     composition?: ContextCompositionV4Data | null
     unsupported?: boolean
     error?: string
+    reason?: string
   }
   // providerId/providerName：monitor 三路 HTTP 实际取 key 的渠道（回退链不筛身份，
   // 可能落到非 coding-plan 渠道，用量页据此提示数据口径）

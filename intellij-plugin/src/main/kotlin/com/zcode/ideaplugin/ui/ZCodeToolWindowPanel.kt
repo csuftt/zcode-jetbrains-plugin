@@ -6747,10 +6747,13 @@ if (!window.__ZCODE_LOG_HOOK__) {
             }
         } catch (e: TurnUsageStore.UnavailableException) {
             log.info("turnUsage unavailable: ${e.message}")
-            usageErrorResponse("turnUsage", e.message ?: "schemaMismatch", reason = "schemaMismatch")
+            usageErrorResponse("turnUsage", "schemaMismatch", reason = "schemaMismatch")
+        } catch (e: TurnUsageStore.TimeoutException) {
+            log.warn("turnUsage timed out")
+            usageErrorResponse("turnUsage", "timeout", reason = "timeout")
         } catch (e: Exception) {
             log.warn("turnUsage failed: ${e.message}")
-            usageErrorResponse("turnUsage", "逐轮用量查询异常: ${e.message}")
+            usageErrorResponse("turnUsage", "failed", reason = "failed")
         }
     }
 
@@ -6804,7 +6807,7 @@ if (!window.__ZCODE_LOG_HOOK__) {
             }
         } catch (e: Exception) {
             log.warn("contextComposition failed: ${e.message}")
-            usageErrorResponse("contextComposition", "上下文精确构成读取异常: ${e.message}")
+            usageErrorResponse("contextComposition", "context composition query failed", reason = "failed")
         }
     }
 
@@ -6848,7 +6851,8 @@ if (!window.__ZCODE_LOG_HOOK__) {
                 buildJsonObject {
                     put("op", "contextCompositionV4")
                     put("sessionId", sessionId)
-                    put("error", "上下文组成查询失败: ${e.message}")
+                    put("error", "context composition query failed")
+                    put("reason", "failed")
                 }
             }
         } catch (e: Exception) {
@@ -6856,7 +6860,8 @@ if (!window.__ZCODE_LOG_HOOK__) {
             buildJsonObject {
                 put("op", "contextCompositionV4")
                 put("sessionId", sessionId)
-                put("error", "上下文组成查询异常: ${e.message}")
+                put("error", "context composition query failed")
+                put("reason", "failed")
             }
         }
     }

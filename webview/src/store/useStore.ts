@@ -7400,9 +7400,15 @@ export function handleResponse(
       // 错误应答可能不带 sessionId（usageErrorResponse），不能因此丢掉——否则 loading 永不结束
       if (msg.sessionId && msg.sessionId !== get().currentSessionId) break
       if (msg.error) {
-        const text = msg.reason === 'schemaMismatch'
-          ? i18n.t('usage.contextDetails.turns.schemaMismatch')
-          : msg.error
+        // reason 是机器可读原因，文案走 i18n；未知 reason 保留原始 message（诊断兜底）
+        const key = msg.reason === 'schemaMismatch'
+          ? 'usage.contextDetails.turns.schemaMismatch'
+          : msg.reason === 'timeout'
+            ? 'usage.contextDetails.turns.timeout'
+            : msg.reason === 'failed'
+              ? 'usage.contextDetails.turns.failed'
+              : null
+        const text = key ? i18n.t(key) : msg.error
         set({ turnUsage: null, turnUsageError: text, turnUsageLoading: false })
         break
       }
@@ -7429,9 +7435,12 @@ export function handleResponse(
       // 切会话后旧应答丢弃；composition=null（会话不在内存/无模型）或 unsupported=true（老 CLI）
       // 时前端回退协议 breakdown + model-io 卡
       if (msg.sessionId && msg.sessionId !== get().currentSessionId) break
+      const errorText = msg.error
+        ? (msg.reason === 'failed' ? i18n.t('usage.contextDetails.compositionV4.error') : msg.error)
+        : null
       set({
         contextCompositionV4: msg.composition ?? null,
-        contextCompositionV4Error: msg.error ?? null,
+        contextCompositionV4Error: errorText,
         contextCompositionV4Loading: false,
         contextCompositionV4Unsupported: !!msg.unsupported,
       })

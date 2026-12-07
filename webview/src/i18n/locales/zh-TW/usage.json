@@ -263,6 +263,8 @@
       "title": "逐輪用量",
       "loading": "正在讀取逐輪用量…",
       "schemaMismatch": "用量庫結構與目前 CLI 不符，暫時無法讀取逐輪用量",
+      "timeout": "逐輪用量查詢逾時，請稍後重試",
+      "failed": "逐輪用量讀取失敗",
       "empty": "暫無逐輪記錄",
       "streamingNote": "目前回合進行中，結束後才會出現在這裡",
       "time": "時間",
@@ -352,6 +354,7 @@
       "free": "剩餘 {{tokens}}",
       "loading": "正在讀取上下文組成…",
       "unsupported": "目前 CLI 版本不提供條目級組成，以下為協議估算",
+      "error": "上下文組成讀取失敗",
       "unavailable": "目前會話未載入組成快照，以下為協議估算",
       "categories": {
         "messages": "對話訊息與結果",

@@ -118,6 +118,9 @@ class TurnUsageStore(
      *  英文诊断；用户文案由宿主按此类型渲染（0.4.4 文案上移规则） */
     class UnavailableException : RuntimeException("usage database schema mismatch")
 
+    /** 子进程超时；UI 按 reason=timeout 渲染本地化文案（异常文案只进日志） */
+    class TimeoutException : RuntimeException("turn usage query timed out")
+
     // 读缓存：库指纹（主库+WAL 的 mtime:size）+ 会话/limit → 快照，TTL 内复用。
     // 一轮结束会写库/改 WAL，指纹变化即绕过缓存；指纹不变时 5s 内不重复起 node 进程。
     @Volatile
@@ -243,10 +246,15 @@ class TurnUsageStore(
         pb.environment()["ZCODE_USAGE_DB"] = dbPath.toString()
         pb.environment()["ZCODE_SESSION_ID"] = sessionId
         pb.environment()["ZCODE_TURN_LIMIT"] = limit.toString()
-        val r = SubprocessUtil.runForOutput(pb, 15, "逐轮用量查询超时")
+        val r = try {
+            SubprocessUtil.runForOutput(pb, 15, "turn usage query timed out")
+        } catch (e: IllegalStateException) {
+            // SubprocessUtil 对超时统一抛 IllegalStateException；收敛成可判类型给 UI 映射
+            throw TimeoutException()
+        }
         if (r.exitValue == 2) throw UnavailableException()
         if (r.exitValue != 0) {
-            throw IllegalStateException("逐轮用量查询失败: ${r.err.ifBlank { r.out }}")
+            throw IllegalStateException("turn usage query failed: ${r.err.ifBlank { r.out }}")
         }
         return r.out
     }
