@@ -7712,7 +7712,7 @@ if (!window.__ZCODE_LOG_HOOK__) {
         var picked: VirtualFile? = null
         ApplicationManager.getApplication().invokeAndWait {
             val descriptor = FileChooserDescriptorFactory.createSingleFileDescriptor("zip")
-                .withTitle("导入宠物 ZIP")
+                .withTitle(com.zcode.ideaplugin.ZCodeBundle.message("pet.importZip.chooserTitle"))
             picked = FileChooser.chooseFile(descriptor, project, null)
         }
         val vf = picked ?: run {
