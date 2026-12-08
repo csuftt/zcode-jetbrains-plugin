@@ -189,6 +189,43 @@ class OfficialMcpAuthTest {
         assertEquals(OfficialMcpAuth.REASON_ORIGIN_UNTRUSTED, r.reason)
     }
 
+    // ============ v4 命令端点（consumer=plugin-command，裸名 pluginId）============
+
+    @Test
+    fun replyPluginCommandAcceptsBarePluginId() {
+        // zcode.cjs 4.2.0 命令端点发裸名（zcode-site，无市场后缀）；origin 相等即可，套餐可选
+        val r = reply(id = "zcode-site", consumer = "plugin-command", entries = creds())
+        assertTrue(r.ok)
+        assertEquals("Bearer jwt-1", r.headers["Authorization"])
+        assertNull(r.headers["X-Bigmodel-Authorization"])
+    }
+
+    @Test
+    fun replyPluginCommandAcceptsSuffixedPluginId() {
+        val r = reply(consumer = "plugin-command", entries = creds())
+        assertTrue(r.ok)
+    }
+
+    @Test
+    fun replyMcpServerStillRejectsBarePluginId() {
+        // mcp-server 路径 4.2.0 仍发完整市场 id，裸名继续拒
+        val r = reply(id = "zcode-site", entries = creds("oauth:zai_cn:access_token" to "plan-1"))
+        assertFalse(r.ok)
+        assertEquals(OfficialMcpAuth.REASON_ORIGIN_UNTRUSTED, r.reason)
+    }
+
+    @Test
+    fun replyPluginCommandOriginMismatchStillUntrusted() {
+        val r = reply(
+            id = "zcode-site",
+            consumer = "plugin-command",
+            targetOrigin = "https://evil.example.com",
+            entries = creds(),
+        )
+        assertFalse(r.ok)
+        assertEquals(OfficialMcpAuth.REASON_ORIGIN_UNTRUSTED, r.reason)
+    }
+
     // ============ params 解析与应答 JSON ============
 
     @Test

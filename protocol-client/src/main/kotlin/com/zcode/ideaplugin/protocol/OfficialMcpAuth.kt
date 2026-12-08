@@ -22,6 +22,11 @@ import java.net.URI
  *   `official_auth_plan_required` / `official_mcp_origin_untrusted`。
  * - CLI 侧已做一次 targetOrigin 信任校验（必须等于它解析出的服务 origin）；宿主侧再校一次
  *   （origin 相等 + 插件来自官方市场），身份头不会流向第三方 origin。
+ * - 4.x 契约分化（zcode.cjs 4.2.0 实证）：命令端点（consumer=plugin-command，zcode-site
+ *   部署等）发裸名 pluginId——路由表 OFFICIAL_COMMAND_ROUTES 本身就是官方白名单，官方 v4
+ *   宿主侧信任判定只看 origin、pluginId 不参与（entrypoint.ts trustedOrigins 注释）；
+ *   mcp-server 路径仍发完整市场 id，严查不变。2026-12-08 曾因裸名被拒，sites 部署在
+ *   插件宿主会话恒报 2007（桌面客户端同请求可过）。
  *
  * 身份材料来源（桌面 resolveOfficialMcpCredentials / buildOfficialMcpAuthHeaders 同源）：
  * - `Authorization: Bearer <credentials.zcodejwttoken>`
@@ -145,7 +150,11 @@ object OfficialMcpAuth {
     ): Reply {
         val expected = normalizeOrigin(officialOrigin) ?: return Reply(false, reason = REASON_ORIGIN_UNTRUSTED)
         if (normalizeOrigin(targetOrigin) != expected) return Reply(false, reason = REASON_ORIGIN_UNTRUSTED)
-        if (!isOfficialPluginId(pluginId)) return Reply(false, reason = REASON_ORIGIN_UNTRUSTED)
+        // plugin-command（v4 命令端点）发裸名 pluginId，路由表本身是官方白名单，只校 origin；
+        // mcp-server 仍发完整市场 id，严查不变。
+        if (consumer != "plugin-command" && !isOfficialPluginId(pluginId)) {
+            return Reply(false, reason = REASON_ORIGIN_UNTRUSTED)
+        }
 
         val jwt = entries["zcodejwttoken"]?.trim().orEmpty()
         if (jwt.isEmpty()) return Reply(false, reason = REASON_UNAVAILABLE)
