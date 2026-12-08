@@ -637,7 +637,8 @@ export function ContextDetailsDialog({ sessionId, onClose }: Props) {
               </section>
 
               {compositionV4ForSession ? (
-                <section className="ctx-detail__card">
+                <>
+                  <section className="ctx-detail__card">
                   <div className="ctx-detail__card-head">
                     <span className="ctx-detail__card-title">{t('usage.contextDetails.compositionV4.title')}</span>
                     <span className="ctx-detail__num">
@@ -675,6 +676,13 @@ export function ContextDetailsDialog({ sessionId, onClose }: Props) {
                       </div>
                     </>
                   )}
+                  </section>
+
+                  {/* 细类明细独立成卡（与上方色条/图例分开，用户 2026-12-08 反馈太挤） */}
+                  <section className="ctx-detail__card">
+                    <div className="ctx-detail__card-head">
+                      <span className="ctx-detail__card-title">{t('usage.contextDetails.composition.title')}</span>
+                    </div>
 
                   <div className="ctx-detail__cats">
                     {compositionV4Rows.fine.map((row) => (
@@ -724,6 +732,7 @@ export function ContextDetailsDialog({ sessionId, onClose }: Props) {
                     </span>
                   </div>
                 </section>
+                </>
               ) : (
                 <>
                   <section className="ctx-detail__card">

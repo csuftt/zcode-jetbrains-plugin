@@ -321,6 +321,8 @@ describe('构成', () => {
     renderDialog()
     fireEvent.click(screen.getByRole('tab', { name: '构成' }))
     expect(screen.getByText('上下文组成')).toBeTruthy()
+    // 细类行独立成卡，标题沿用「构成明细」
+    expect(screen.getByText('构成明细')).toBeTruthy()
     expect(screen.getByText('请求实测')).toBeTruthy()
     expect(screen.getByText('对话消息与结果')).toBeTruthy()
     expect(screen.getByText('内置工具定义')).toBeTruthy()
