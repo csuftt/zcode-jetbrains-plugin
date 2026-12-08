@@ -33,12 +33,14 @@ class SessionReadParamsTest {
     lateinit var tempDir: Path
 
     /** [supportsContentProfile]=false 模拟旧版 cjs（脚本里没有枚举标记）；[rejectOnce] 模拟探测漏网；
-     *  [modelRefJs] = 应答 settings.model.current 的 JS 字面量（默认 null = 会话未选模型/旧 CLI 无该字段） */
+     *  [modelRefJs] = 应答 settings.model.current 的 JS 字面量（默认 null = 会话未选模型/旧 CLI 无该字段）；
+     *  [messagesJs] = 应答 messages 数组的 JS 字面量（压缩 timeline 信号扫描用） */
     private fun newFakeServerJs(
         echoFile: String,
         supportsContentProfile: Boolean,
         rejectOnce: Boolean,
         modelRefJs: String = "null",
+        messagesJs: String = "[]",
     ): String {
         val marker = if (supportsContentProfile) "enum([\"full\",\"index\"])" else "no-content-profile-key"
         return """
@@ -66,6 +68,7 @@ class SessionReadParamsTest {
                     process.stdout.write(JSON.stringify({ id: m.id, result: {
                         settings: { mode: { current: 'build' }, thoughtLevel: { current: 'high' }, model: { current: $modelRefJs } },
                         runtime: { contextUsage: { used: 123456 } },
+                        messages: $messagesJs,
                         session: { target: { objective: 'goal-x' } },
                         goalStats: { toolCallCount: 7 },
                     } }) + '\n');
@@ -82,8 +85,9 @@ class SessionReadParamsTest {
         supportsContentProfile: Boolean,
         rejectOnce: Boolean = false,
         modelRefJs: String = "null",
+        messagesJs: String = "[]",
     ): Path = tempDir.resolve(name).also {
-        it.writeText(newFakeServerJs(echoFile.toString().replace('\\', '/'), supportsContentProfile, rejectOnce, modelRefJs))
+        it.writeText(newFakeServerJs(echoFile.toString().replace('\\', '/'), supportsContentProfile, rejectOnce, modelRefJs, messagesJs))
     }
 
     private fun start(script: Path): ZCodeProtocolClient = ZCodeProtocolClient.start(
@@ -195,5 +199,53 @@ class SessionReadParamsTest {
         assertEquals("index", params[0]["contentProfile"]?.jsonPrimitive?.content, "首发按探测结果带上")
         assertFalse(params[1].containsKey("contentProfile"), "被拒后裁键重发")
         assertFalse(params[2].containsKey("contentProfile"), "降级在进程内保持")
+    }
+
+    @Test
+    fun `contextUsageWithModel 扫描尾窗 marker timeline：started 视为压缩中`() {
+        val echoFile = tempDir.resolve("echo-compact-started.jsonl")
+        val messagesJs = """[
+            { info: { role: 'assistant' }, parts: [
+                { type: 'text', text: 'hi' },
+                { type: 'timeline', timelineType: 'context_compaction', status: 'started',
+                  trigger: 'auto', phase: 'mid_turn', preCompactTokenCount: 382798 }
+            ] }
+        ]"""
+        val script = writeScript("fake-compact-started.mjs", echoFile, supportsContentProfile = true, messagesJs = messagesJs)
+        start(script).use { client ->
+            val read = client.contextUsageWithModel("sess_fake", light = true)
+            assertEquals("started", read.compact?.status)
+            assertEquals(true, read.compact?.inFlight)
+            assertEquals("auto", read.compact?.trigger)
+            assertEquals("mid_turn", read.compact?.phase)
+        }
+    }
+
+    @Test
+    fun `contextUsageWithModel 尾窗无压缩 part 时信号为 null（不误判）`() {
+        val echoFile = tempDir.resolve("echo-compact-none.jsonl")
+        val script = writeScript("fake-compact-none.mjs", echoFile, supportsContentProfile = true)
+        start(script).use { client ->
+            assertNull(client.contextUsageWithModel("sess_fake", light = true).compact)
+        }
+    }
+
+    @Test
+    fun `compress part 的 metadata timelineStatus 也认（4x compaction wire）`() {
+        val echoFile = tempDir.resolve("echo-compact-meta.jsonl")
+        val messagesJs = """[
+            { info: { role: 'assistant' }, parts: [] },
+            { info: { role: 'assistant' }, parts: [
+                { type: 'compaction', auto: true,
+                  metadata: { timelineStatus: 'completed', trigger: 'auto', phase: 'mid_turn',
+                              boundaryId: 'compact_x', preCompactTokenCount: 1000 } }
+            ] }
+        ]"""
+        val script = writeScript("fake-compact-meta.mjs", echoFile, supportsContentProfile = true, messagesJs = messagesJs)
+        start(script).use { client ->
+            val read = client.contextUsageWithModel("sess_fake", light = true)
+            assertEquals("completed", read.compact?.status)
+            assertEquals(false, read.compact?.inFlight)
+        }
     }
 }

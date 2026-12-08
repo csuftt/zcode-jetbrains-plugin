@@ -7301,18 +7301,34 @@ export function handleResponse(
             : i18n.t('chat.compaction.autoLockStuck'),
         })
       }
-      // 压缩态权威同步（session/read → runtime.activeTurnKind，5s 轮询通道）：
-      // 覆盖 autocompact（send 未识别）与异常残留
+      // 压缩态权威同步（session/read → runtime.activeTurnKind + marker timeline 状态，
+      // 5s 轮询通道）：覆盖 autocompact（send 未识别）与异常残留。
+      // compactStatus：mid_turn 自动压缩期间 activeTurnKind 仍是 regular（回合类型
+      // 不变），事件流完全静默——只有 marker part 的 started/retrying 能证明在压缩，
+      // 没有它用户只看到长时间无输出、以为卡死（2026-12-08 真机）。
+      const compactInFlight = msg.compactStatus === 'started' || msg.compactStatus === 'retrying'
+      // 滞后读数防护对压缩信号同样生效：响应里的 activeTurnId 是客户端刚处理完的
+      // 回合 = 该读数产生于回合结束之前，不能在 turn.completed 之后把压缩态复活
+      // （否则下一个 turn.started 被压缩守卫吞掉，delta 无处落地 → 只转圈）
+      const lastDone = lastCompletedTurn
+      const usageSid = msg.sessionId ?? get().currentSessionId
+      const staleSignal = msg.activeTurnId != null
+        && usageSid === lastDone?.sid && msg.activeTurnId === lastDone.turnId
       if (msg.activeTurnKind === undefined) {
         // 字段缺失 = 服务端已无活动回合（滞后窗口里字段是"仍在"而非缺失，实测
         // eventSeq=816 落后时 activeTurnKind 仍报 compact）。仅当本轮压缩曾被
         // 服务端确认过才清除——防 turn.completed 丢失后 compacting 卡 true、看门狗
         // 被豁免的永久转圈盲区；未确认过（旧 CLI 不上报字段）维持不动作
-        if (get().compacting && compactingServerConfirmed) set({ compacting: false })
-        compactingServerConfirmed = false
+        if (compactInFlight && !staleSignal) {
+          compactingServerConfirmed = true
+          if (!get().compacting) set({ compacting: true })
+        } else if (get().compacting && compactingServerConfirmed) {
+          set({ compacting: false })
+        }
+        if (!(compactInFlight && !staleSignal)) compactingServerConfirmed = false
         serverActiveTurnId = null
       } else {
-        const compacting = msg.activeTurnKind === 'compact'
+        const compacting = msg.activeTurnKind === 'compact' || compactInFlight
         // 滞后读数复活防护：服务端 runtime 清算异步于 turn.completed 下发（实测
         // eventSeq 816<820，滞后 ~1.3s），回合结束重拉批的 getUsage 可能仍报
         // 「已完成那轮」的 activeTurnKind=compact——按 activeTurnId 与客户端最近
@@ -7320,10 +7336,7 @@ export function handleResponse(
         // true 并连锁毒化下一回合（turn.started 被压缩守卫吞掉、delta 无处落地
         // → 只转圈，2026-08-24 缺陷）。真实的新压缩回合（autocompact 紧接上一
         // 回合结束）带新 turnId，不受影响
-        const lastDone = lastCompletedTurn
-        const usageSid = msg.sessionId ?? get().currentSessionId
-        const staleCompact = compacting && msg.activeTurnId != null
-          && usageSid === lastDone?.sid && msg.activeTurnId === lastDone.turnId
+        const staleCompact = compacting && staleSignal
         compactingServerConfirmed = compacting && !staleCompact
         if (!staleCompact && get().compacting !== compacting) {
           set({ compacting })

@@ -4412,11 +4412,31 @@ class ZCodeProtocolClient private constructor(
      * 按它解析才与「本会话实际在跑的模型」一致——webview 的 zcode.currentModel 是全局
      * 单值（最后一次手动选模），多会话并行时拿它算别的会话会把分母套成另一个模型的窗口。
      * 会话未选模型 / 旧 CLI 无 settings.model 时为 null，调用方自行回落。
+     *
+     * [compact] 是尾窗里最新一次上下文压缩的 timeline 信号（见 [scanCompactSignal]）：
+     * mid_turn 自动压缩期间 event 流完全静默、runtime.activeTurnKind 仍是 regular，
+     * 只有 marker part 的 status=started 能证明"正在压缩"，供 UI 显示压缩指示。
      */
     data class ContextUsageRead(
         val runtime: JsonObject,
         val sessionModel: Pair<String, String>?,
+        val compact: CompactTimelineSignal? = null,
     )
+
+    /**
+     * 压缩 timeline 信号（session/read 尾窗实测 4.x）：
+     * marker 消息的 timeline part 带 status/trigger/phase；压缩结束同一 part 会更新为
+     * completed/failed/interrupted/skipped（token 计数此时才写回）。status=started/
+     * retrying 即压缩进行中。
+     */
+    data class CompactTimelineSignal(
+        val status: String?,
+        val trigger: String?,
+        val phase: String?,
+    ) {
+        val inFlight: Boolean
+            get() = status == "started" || status == "retrying"
+    }
 
     fun contextUsageWithModel(
         sessionId: String,
@@ -4433,7 +4453,47 @@ class ZCodeProtocolClient private constructor(
         requireOk(r)
         val result = r["result"]?.jsonObject ?: return ContextUsageRead(JsonObject(emptyMap()), null)
         val runtime = result["runtime"] as? JsonObject ?: JsonObject(emptyMap())
-        return ContextUsageRead(runtime, sessionModelOf(result["settings"]))
+        return ContextUsageRead(runtime, sessionModelOf(result["settings"]), scanCompactSignal(result["messages"]))
+    }
+
+    /**
+     * 尾窗内最新一次上下文压缩的信号（从消息尾部往前找第一条 compaction/timeline
+     * context_compaction part）。新旧两代 wire：4.x 的 status 在 metadata.timelineStatus，
+     * 旧形态在 part.timelineStatus / part.status。
+     *
+     * 只看"最新一条"：历史里更早的压缩不影响当前是否在压缩。找不到（旧会话/尾窗
+     * 未覆盖）返回 null——调用方据此不动作，不能当成"没有压缩"去清状态。
+     */
+    private fun scanCompactSignal(messages: JsonElement?): CompactTimelineSignal? {
+        val arr = messages as? JsonArray ?: return null
+        for (mi in arr.indices.reversed()) {
+            val parts = (arr[mi] as? JsonObject)?.get("parts") as? JsonArray ?: continue
+            for (pi in parts.indices.reversed()) {
+                val part = parts[pi] as? JsonObject ?: continue
+                when (part["type"]?.jsonPrimitive?.contentOrNull) {
+                    "timeline" -> {
+                        if (part["timelineType"]?.jsonPrimitive?.contentOrNull != "context_compaction") continue
+                        return CompactTimelineSignal(
+                            status = part["status"]?.jsonPrimitive?.contentOrNull,
+                            trigger = part["trigger"]?.jsonPrimitive?.contentOrNull,
+                            phase = part["phase"]?.jsonPrimitive?.contentOrNull,
+                        )
+                    }
+                    "compaction" -> {
+                        val meta = part["metadata"] as? JsonObject
+                        return CompactTimelineSignal(
+                            status = meta?.get("timelineStatus")?.jsonPrimitive?.contentOrNull
+                                ?: part["timelineStatus"]?.jsonPrimitive?.contentOrNull,
+                            trigger = meta?.get("trigger")?.jsonPrimitive?.contentOrNull
+                                ?: part["trigger"]?.jsonPrimitive?.contentOrNull,
+                            phase = meta?.get("phase")?.jsonPrimitive?.contentOrNull
+                                ?: part["phase"]?.jsonPrimitive?.contentOrNull,
+                        )
+                    }
+                }
+            }
+        }
+        return null
     }
 
     /** settings.model.current → (providerId, modelId)；字段缺失/为 null/空白一律 null */

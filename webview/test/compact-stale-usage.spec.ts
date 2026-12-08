@@ -48,6 +48,11 @@ function pushUsage(activeTurnKind?: string, activeTurnId?: string): void {
   messageHandler!({ op: 'usage', sessionId: SID, used: 1, size: 2, ...(activeTurnKind !== undefined ? { activeTurnKind } : {}), ...(activeTurnId !== undefined ? { activeTurnId } : {}) })
 }
 
+/** 带 marker timeline 信号的轻读应答（4.x：mid_turn 压缩时 activeTurnKind 仍 regular）*/
+function pushUsageWithCompact(patch: Record<string, unknown>): void {
+  messageHandler!({ op: 'usage', sessionId: SID, used: 1, size: 2, light: true, ...patch })
+}
+
 beforeEach(() => {
   vi.useFakeTimers()
   stopSubagentStatusPolling()
@@ -151,6 +156,63 @@ describe('确认过后的缺失自愈（turn.completed 丢失盲区）', () => {
     expect(useStore.getState().compacting).toBe(false)
     // 缺失：无确认 → 不动作（compacting 本就 false，断言不被误翻转即可）
     pushUsage()
+    expect(useStore.getState().compacting).toBe(false)
+  })
+})
+
+describe('mid_turn 自动压缩的实时指示（compactStatus 信号）', () => {
+  it('activeTurnKind=regular + marker started → 置压缩态；completed → 清除', () => {
+    useStore.setState({ streaming: true, streamingMessageId: null })
+    pushUsageWithCompact({
+      activeTurnKind: 'regular',
+      activeTurnId: 'turn_running',
+      compactStatus: 'started',
+      compactTrigger: 'auto',
+      compactPhase: 'mid_turn',
+    })
+    expect(useStore.getState().compacting).toBe(true)
+    // 压缩结束（同一回合继续跑）：marker 变 completed → 指示器撤下，回合仍在流式
+    pushUsageWithCompact({
+      activeTurnKind: 'regular',
+      activeTurnId: 'turn_running',
+      compactStatus: 'completed',
+      compactTrigger: 'auto',
+      compactPhase: 'mid_turn',
+    })
+    expect(useStore.getState().compacting).toBe(false)
+    expect(useStore.getState().streaming).toBe(true)
+  })
+
+  it('retrying 也算压缩中；failed 撤下指示器', () => {
+    pushUsageWithCompact({ activeTurnKind: 'regular', activeTurnId: 't1', compactStatus: 'retrying' })
+    expect(useStore.getState().compacting).toBe(true)
+    pushUsageWithCompact({ activeTurnKind: 'regular', activeTurnId: 't1', compactStatus: 'failed' })
+    expect(useStore.getState().compacting).toBe(false)
+  })
+
+  it('无 compactStatus 时仍按 activeTurnKind 权威收口（不误伤既有语义）', () => {
+    // 手动 /compact 即时置位；服务端回合若非 compact，则按 activeTurnKind 清除
+    useStore.getState().sendMessage('/compact')
+    expect(useStore.getState().compacting).toBe(true)
+    pushUsageWithCompact({ activeTurnKind: 'regular', activeTurnId: 'turn_x' })
+    expect(useStore.getState().compacting).toBe(false)
+  })
+
+  it('压缩中回合结束（turn.completed）兜底清除指示器', () => {
+    pushUsageWithCompact({ activeTurnKind: 'regular', activeTurnId: 'turn_mid', compactStatus: 'started' })
+    expect(useStore.getState().compacting).toBe(true)
+    pushTurnEvent('turn.completed', 'turn_mid')
+    expect(useStore.getState().compacting).toBe(false)
+  })
+
+  it('回合结束后到达的 started 滞后读数不复活压缩指示器', () => {
+    pushTurnEvent('turn.completed', 'turn_done_mid')
+    expect(useStore.getState().compacting).toBe(false)
+    // 响应里的 activeTurnId 是刚结束那轮 → 读数产生于结束前，不能复活
+    pushUsageWithCompact({ activeTurnKind: 'regular', activeTurnId: 'turn_done_mid', compactStatus: 'started' })
+    expect(useStore.getState().compacting).toBe(false)
+    // 字段缺失路径同样拦滞后信号
+    pushUsageWithCompact({ activeTurnId: 'turn_done_mid', compactStatus: 'started' })
     expect(useStore.getState().compacting).toBe(false)
   })
 })

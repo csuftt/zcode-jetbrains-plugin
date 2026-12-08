@@ -7988,6 +7988,16 @@ if (!window.__ZCODE_LOG_HOOK__) {
                     put("activeTurnKind", turnKind)
                     runtime["activeTurnId"]?.jsonPrimitive?.contentOrNull?.let { put("activeTurnId", it) }
                 }
+                // mid_turn 自动压缩的实时信号：压缩摘要生成期间事件流完全静默，
+                // runtime.activeTurnKind 仍是 regular（回合类型没变），只有 marker
+                // timeline part 的 status=started/retrying 能证明"正在压缩"。
+                // 前端据此显示压缩状态条（否则用户只看到长时间无输出，以为卡死）。
+                // status 缺失（旧 CLI）不下发——不能把"不知道"当成"没压缩"。
+                read.compact?.let { c ->
+                    c.status?.let { put("compactStatus", it) }
+                    c.trigger?.let { put("compactTrigger", it) }
+                    c.phase?.let { put("compactPhase", it) }
+                }
             }
         } catch (e: Exception) {
             log.warn("Failed to fetch context usage: ${e.message}")

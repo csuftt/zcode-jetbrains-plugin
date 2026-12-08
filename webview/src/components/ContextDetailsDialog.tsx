@@ -881,7 +881,9 @@ export function ContextDetailsDialog({ sessionId, onClose }: Props) {
                             {reduction != null && reduction > 0 && <span className="ctx-detail__reduction">-{(reduction * 100).toFixed(1)}%</span>}
                             {rec.summarized != null && <span>{t('usage.contextDetails.compaction.summarized', { count: rec.summarized })}</span>}
                             {rec.kept != null && rec.kept > 0 && <span>{t('usage.contextDetails.compaction.kept', { count: rec.kept })}</span>}
-                            {rec.trigger && <span className="ctx-detail__muted">{t('usage.contextDetails.compaction.trigger', { trigger: rec.trigger })}</span>}
+                            {rec.trigger && rec.trigger !== 'auto' && rec.trigger !== 'manual' && (
+                              <span className="ctx-detail__muted">{t('usage.contextDetails.compaction.trigger', { trigger: rec.trigger })}</span>
+                            )}
                             {rec.threshold != null && <span className="ctx-detail__muted">{t('usage.contextDetails.compaction.threshold', { tokens: fmtTokens(rec.threshold) })}</span>}
                           </div>
                         </div>

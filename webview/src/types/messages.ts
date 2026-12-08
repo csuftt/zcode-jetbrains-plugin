@@ -197,8 +197,39 @@ export interface TimelinePart {
 }
 
 /**
- * 压缩元数据 part：挂在 marker 消息（过程指标）与摘要消息（compactBoundary
- * 完整对象）上，与 TimelinePart 信息互补。
+ * compaction part 的 wire 投影（session/messages、session/read 实测 4.x）：
+ * 服务端把压缩元数据收进 `metadata` 子对象——boundaryId、token 计数、trigger、
+ * phase、timelineStatus（started/completed/...）、operationId 都在这里；
+ * 顶层只保留 auto/type/reason/summaryMessageId。旧的完整 `compactBoundary`
+ * 对象不再上 wire（仅落库），需要摘要条数/阈值时只能读 DB。
+ */
+export interface CompactionPartMetadata {
+  attempt?: number
+  maxAttempts?: number
+  autoCompactThreshold?: number
+  boundaryId?: string
+  compactReason?: string
+  endedAt?: number
+  keptMessageCount?: number
+  operationId?: string
+  phase?: string
+  postCompactTokenCount?: number
+  preCompactTokenCount?: number
+  reason?: string
+  replace?: boolean
+  startedAt?: number
+  summarizedMessageCount?: number
+  summaryMessageId?: string
+  timelineStatus?: string
+  trigger?: string
+  truePostCompactTokenCount?: number
+  willRetriggerNextTurn?: boolean
+  [key: string]: unknown
+}
+
+/**
+ * 压缩元数据 part：挂在 marker 消息（过程指标）与摘要消息（4.x 元数据在
+ * metadata，旧形态为顶层字段 + compactBoundary）上，与 TimelinePart 信息互补。
  */
 export interface CompactionPart {
   type: 'compaction'
@@ -206,8 +237,18 @@ export interface CompactionPart {
   trigger?: string
   phase?: string
   compactReason?: string
+  timelineStatus?: string
   boundaryId?: string
-  /** 摘要消息上的完整边界对象（被摘要消息数等）*/
+  operationId?: string
+  summaryMessageId?: string
+  preCompactTokenCount?: number
+  postCompactTokenCount?: number
+  truePostCompactTokenCount?: number
+  /** 旧形态：压缩起止时间（4.x wire 收进 metadata.startedAt/endedAt）*/
+  time?: { start?: number; end?: number }
+  /** wire 投影的元数据（4.x；上面这些顶层字段是旧形态）*/
+  metadata?: CompactionPartMetadata
+  /** 摘要消息上的完整边界对象（旧形态；4.x 已不上 wire，仅 DB 有）*/
   compactBoundary?: {
     boundaryId?: string
     summarizedMessageCount?: number
@@ -1988,7 +2029,22 @@ export type JavaResponse =
   // activeTurnKind/activeTurnId：当前回合类型与 id（'compact' = 上下文压缩中，前端
   // 压缩状态条依据；turnId 供滞后读数比对——见 useStore case 'usage'）
   // light=true：轻读应答，hitRate 是尾窗聚合（非会话全量），前端保留上次全量读的值
-  | { op: 'usage'; sessionId?: string; used: number; size: number; hitRate?: number; breakdown?: ContextBreakdownItem[]; activeTurnKind?: string; activeTurnId?: string; light?: boolean }
+  | {
+    op: 'usage'
+    sessionId?: string
+    used: number
+    size: number
+    hitRate?: number
+    breakdown?: ContextBreakdownItem[]
+    activeTurnKind?: string
+    activeTurnId?: string
+    light?: boolean
+    /** 尾窗里最新一次上下文压缩的 timeline 状态（4.x；started/retrying = 压缩进行中）。
+     *  mid_turn 自动压缩期间 activeTurnKind 仍是 regular，只有它能证明在压缩 */
+    compactStatus?: string
+    compactTrigger?: string
+    compactPhase?: string
+  }
   /** session/debug 快照（networkEntries Java 侧剥掉，只透传 rounds + cache）*/
   | { op: 'sessionDebug'; sessionId: string; rounds?: SessionDebugRound[]; cache?: SessionDebugSummary['cache'] }
   /** P2 同 usageError：streaming 期轮询失败静默（会话未 active / agent 刚重启快照为空）*/
