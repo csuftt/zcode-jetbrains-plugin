@@ -76,6 +76,7 @@
   },
   "toolInputStall": {
     "banner": "The model has spent {{seconds}}s generating the arguments for \"{{tool}}\" without finishing. It may be stuck on the model side (this can also happen with very large file writes): stop the turn and resend.",
+    "bannerStalled": "The model has gone {{seconds}}s without adding new content to the arguments for \"{{tool}}\". It may be stuck on the model side: stop the turn and resend.",
     "stop": "Stop turn"
   },
   "notification": {

@@ -76,6 +76,7 @@
   },
   "toolInputStall": {
     "banner": "模型生成「{{tool}}」的工具参数已经 {{seconds}} 秒还没结束，可能是模型侧卡住了（写很大的文件时也可能这样）：可以停止本轮后重发",
+    "bannerStalled": "模型生成「{{tool}}」的工具参数已经 {{seconds}} 秒没有新增内容，可能是模型侧卡住了：可以停止本轮后重发",
     "stop": "停止本轮"
   },
   "notification": {

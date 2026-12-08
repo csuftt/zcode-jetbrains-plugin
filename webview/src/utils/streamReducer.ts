@@ -440,7 +440,12 @@ function handleToolInputStreaming(
     const tool = parts[tIdx] as ToolPart
     parts[tIdx] = {
       ...tool,
-      state: { ...tool.state, inputRaw: (tool.state.inputRaw || '') + (p.delta || '') },
+      state: {
+        ...tool.state,
+        inputRaw: (tool.state.inputRaw || '') + (p.delta || ''),
+        // 写入类工具按「增长停滞」判定卡住（见 utils/toolInputStall）：增量的到达时刻
+        lastInputAt: timestamp,
+      },
     }
   } else if (p.kind === 'tool_call') {
     // 完整工具调用：input 已齐，转正为解析后的对象，清掉原始累积
@@ -574,8 +579,10 @@ function handleToolUpdated(
         state: {
           ...existing.state,
           status,
-          // 子代理工具的 scheduled 内联携带完整 input（主会话工具 inputOmitted 走 model 流）
-          ...(p.input ? { input: p.input } : {}),
+          // 子代理工具的 scheduled 内联携带完整 input（主会话工具 inputOmitted 走 model 流）。
+          // 参数已解析成对象 = 参数流结束：inputRaw 不再需要（工具卡有 input 后本就不用它），
+          // 留着会让"参数流在途"的判定误命中（v4 流没有 tool_call 收尾，缺陷见 toolInputStall）
+          ...(p.input ? { input: p.input, inputRaw: undefined } : {}),
           // part 常先由 tool_input_start 建立（无 time）——startedAt 在场即覆盖起点
           // （服务端权威，工具重跑时会更新；本地 timestamp 只是兜底），否则 result
           // 收尾双兜底成同一瞬间，实时耗时恒 0.0 秒（缺陷AN）
@@ -615,8 +622,9 @@ function handleToolUpdated(
           status: isError ? 'error' : 'completed',
           output,
           // 没走到 started 就出结果的调用（入参不合 schema 被拒）：参数只随结果事件来，补上；
-          // 已有参数（started 带来过）则不覆盖
-          ...(p.input && !tool.state.input ? { input: p.input, inputRaw: undefined } : {}),
+          // 已有参数（started 带来过）则不覆盖。两种情况都清 inputRaw——结果到了，
+          // 参数流必然早已结束，残留会让"参数流在途"的判定误命中
+          ...(p.input ? { ...(tool.state.input ? {} : { input: p.input }), inputRaw: undefined } : {}),
           ...(media && media.length > 0 ? { media } : {}),
           ...(p.result?.error ? { error: { message: p.result.error } } : {}),
           // 服务端时间戳权威（v4 行自带 startedAt/endedAt，毫秒）：实时流里 prevTime

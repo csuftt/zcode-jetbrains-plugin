@@ -127,6 +127,9 @@ export interface ToolState {
   input?: Record<string, unknown>
   /** 流式期间累积的原始工具输入 JSON 片段（tool_input_delta，未完整无法解析时展示原文）*/
   inputRaw?: string
+  /** 最近一次参数增量的到达时刻（tool_input_delta）。写入类工具按「增长停滞」判定
+   *  是否卡住：一直在吐新内容就是正常写大文件，`time.start` 只作无增量时的兜底 */
+  lastInputAt?: number
   output?: string
   title?: string
   /** 失败详情双形态：历史读回（session/messages）为纯字符串；流式 tool.updated(kind=error) 为 {message, code} */

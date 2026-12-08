@@ -68,6 +68,21 @@ function streamingMessages(): ZCodeMessage[] {
   return msgs
 }
 
+/** 写入类工具的参数流：content 大字段开始累积（lastInputAt 取 delta 到达时刻） */
+function writeStreamingMessages(deltaAt: number): ZCodeMessage[] {
+  let msgs = applyStreamEvent(
+    baseMessages(),
+    ev({ kind: 'tool_input_start', toolCallId: CALL, toolName: 'Write' }),
+    MID,
+  ).messages
+  msgs = applyStreamEvent(
+    msgs,
+    ev({ kind: 'tool_input_delta', toolCallId: CALL, delta: '{"file_path":"a","content":"x' }, deltaAt),
+    MID,
+  ).messages
+  return msgs
+}
+
 function setStateWith(messages: ZCodeMessage[], streaming = true) {
   act(() => {
     useStore.setState({
@@ -101,7 +116,12 @@ afterEach(() => {
 
 describe('参数在流的判定', () => {
   it('inputRaw 还在累积的工具 part，带它的起点时刻', () => {
-    expect(findStreamingToolInput(streamingMessages(), MID)).toEqual({ callID: CALL, tool: TOOL, startedAt: T0 })
+    expect(findStreamingToolInput(streamingMessages(), MID)).toEqual({
+      callID: CALL,
+      tool: TOOL,
+      startedAt: T0,
+      lastInputAt: T0 + 2,
+    })
   })
 
   it('tool_call 到达后参数流结束 → null', () => {
@@ -111,6 +131,42 @@ describe('参数在流的判定', () => {
       MID,
     ).messages
     expect(findStreamingToolInput(done, MID)).toBeNull()
+  })
+
+  it('工具已开始/完成（inputRaw 残留）→ null：v4 流没有 tool_call 收尾，不能把残留当在途', () => {
+    const msgs = streamingMessages()
+    const part = msgs[0].parts[0] as ToolPart
+    // input 已解析成对象（started/result 带来）→ 参数流结束
+    msgs[0].parts = [{ ...part, state: { ...part.state, input: { path: 'a' } } }]
+    expect(findStreamingToolInput(msgs, MID)).toBeNull()
+    // input 省略时按 status 兜底：已不在 pending = 参数流结束
+    msgs[0].parts = [{ ...part, state: { ...part.state, status: 'running' } }]
+    expect(findStreamingToolInput(msgs, MID)).toBeNull()
+  })
+
+  it('started 带 input → 清掉残留 inputRaw（残留源头）', () => {
+    const msgs = applyStreamEvent(
+      streamingMessages(),
+      {
+        ...ev({}),
+        type: 'tool.updated',
+        payload: { kind: 'started', toolCallId: CALL, toolName: TOOL, input: { path: 'a' }, startedAt: T0 + 100 },
+      },
+      MID,
+    ).messages
+    const part = msgs[0].parts[0] as ToolPart
+    expect(part.state.inputRaw).toBeUndefined()
+    expect(part.state.input).toEqual({ path: 'a' })
+    expect(part.state.status).toBe('running')
+  })
+
+  it('参数增量带 lastInputAt（写入类的增长停滞基准）', () => {
+    expect(findStreamingToolInput(writeStreamingMessages(T0 + 7000), MID)).toEqual({
+      callID: CALL,
+      tool: 'Write',
+      startedAt: T0,
+      lastInputAt: T0 + 7000,
+    })
   })
 
   it('同一消息里前面的工具已完成、后面的在流：取在流的那个', () => {
@@ -124,7 +180,7 @@ describe('参数在流的判定', () => {
       ev({ kind: 'tool_input_start', toolCallId: 'call_2', toolName: 'Write' }, T0 + 9000),
       MID,
     ).messages
-    expect(findStreamingToolInput(msgs, MID)).toEqual({ callID: 'call_2', tool: 'Write', startedAt: T0 + 9000 })
+    expect(findStreamingToolInput(msgs, MID)).toEqual({ callID: 'call_2', tool: 'Write', startedAt: T0 + 9000, lastInputAt: T0 + 9000 })
   })
 
   it('没有流式消息 / 找不到消息 → null', () => {
@@ -194,6 +250,47 @@ describe('提示条', () => {
     expect(banner(container)).toBeNull()
   })
 
+  it('写入类工具：持续增长超过阈值不提示，停滞满阈值才提示（没有新增内容）', () => {
+    // 参数流已持续 5 分钟，但 10 秒前还有新增 = 正常写大文件
+    vi.setSystemTime(new Date(T0 + 300_000))
+    setStateWith(writeStreamingMessages(T0 + 290_000))
+    const { container } = renderBanner()
+    act(() => {
+      vi.advanceTimersByTime(1500)
+    })
+    expect(banner(container)).toBeNull()
+
+    // 增量停止满 120 秒 → 疑似卡住，走写入类专属文案
+    act(() => {
+      vi.advanceTimersByTime(110_000)
+    })
+    expect(banner(container)).not.toBeNull()
+    expect(screen.getByRole('note').textContent).toContain('没有新增内容')
+  })
+
+  it('写入类工具：完成（started 带 input）后消失', () => {
+    vi.setSystemTime(new Date(T0 + 300_000))
+    setStateWith(writeStreamingMessages(T0 + 290_000))
+    const { container } = renderBanner()
+    act(() => {
+      vi.advanceTimersByTime(110_000)
+    })
+    expect(banner(container)).not.toBeNull()
+
+    setStateWith(
+      applyStreamEvent(
+        useStore.getState().messages,
+        {
+          ...ev({}),
+          type: 'tool.updated',
+          payload: { kind: 'started', toolCallId: CALL, toolName: 'Write', input: { file_path: 'a' }, startedAt: T0 + 400_000 },
+        },
+        MID,
+      ).messages,
+    )
+    expect(banner(container)).toBeNull()
+  })
+
   it('回合不再流式 → 消失', () => {
     setStateWith(streamingMessages())
     const { container } = renderBanner()
@@ -227,7 +324,14 @@ describe('提示条', () => {
 
   it(`真实事件通道：turn.started + 参数流经 onStreamBatch 进 store → 满 ${TOOL_INPUT_STALL_MS / 1000} 秒出现，tool_call 到达后消失`, () => {
     act(() => {
-      useStore.setState({ currentSessionId: SID })
+      // 清掉上一用例的残留（本用例不手摆 messages，靠事件流从零建立；
+      // 残留同 id 消息会让 tool_input_start 命中已有 part 而不新建）
+      useStore.setState({
+        currentSessionId: SID,
+        messages: [],
+        streaming: false,
+        streamingMessageId: null,
+      })
     })
     renderBanner()
     // 走 store 的批量入口（不手摆 messages/streamingMessageId）：与线上一致由 turn.started
