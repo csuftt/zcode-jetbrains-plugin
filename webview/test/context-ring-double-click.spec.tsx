@@ -6,7 +6,7 @@
  *   2. 点击固定：mouseLeave 不收，Esc/点外部关闭
  *   3. 弹层内自动压缩开关/阈值调整写 utils/autoCompactConfig（与设置页同源）
  *   4. 弹层动作：压缩按钮（二次确认）/「上下文明细」打开明细弹窗
- *   5. 本会话平均缓存命中、分项估算 token 渲染
+ *   5. 命中率（仅当前 turn 一条）、分项估算 token 渲染
  */
 // @vitest-environment jsdom
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
@@ -177,11 +177,12 @@ describe('弹层内自动压缩阈值', () => {
 })
 
 describe('弹层内容与动作', () => {
-  it('显示本会话平均缓存命中与分项估算 token', () => {
+  it('不再显示会话平均命中（与当前命中重复），分项估算 token 保留', () => {
     render(<ContextRing />)
     fireEvent.mouseEnter(ring())
-    expect(screen.getByText('本会话平均命中')).toBeTruthy()
-    expect(screen.getByText('88.0%')).toBeTruthy()
+    expect(screen.queryByText('本会话平均命中')).toBeNull()
+    // 当前命中率仍显示（0.8 → 80.0%）
+    expect(screen.getByText('80.0%')).toBeTruthy()
     // 构成行：3 行都渲染估算 token 后缀（具体单位随语言，只断言存在）
     expect(document.querySelectorAll('.ctx-popover__cat-tokens').length).toBe(3)
   })

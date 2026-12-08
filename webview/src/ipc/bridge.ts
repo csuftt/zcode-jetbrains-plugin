@@ -1532,7 +1532,7 @@ function mockResponse(req: JavaRequest): JavaResponse | null {
         ],
       }
     case 'getSessionDebug':
-      // mock：生成速度/缓存聚合（圆环弹层 TPS、本会话平均命中、明细缓存卡）
+      // mock：生成速度/缓存聚合（圆环弹层 TPS、明细缓存卡）
       return {
         op: 'sessionDebug',
         sessionId: req.sessionId,

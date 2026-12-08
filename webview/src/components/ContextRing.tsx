@@ -130,10 +130,6 @@ export function ContextRing() {
   // 单行而非独立区块：弹窗纵向已很长，独立区块（标题+3行+明细）真机反馈过长
   const hasTps = tpsLast != null || tpsAvg != null
 
-  // 本会话平均缓存命中（sessionDebug.cache 是请求级聚合；无数据显示「—」）
-  const sessionHitRate = sessionDebug?.cache?.hitRate
-  const sessionHitRequests = sessionDebug?.cache?.hitRateRequestCount
-
   // 会话累计只有真消费过才显示（新会话/旧 CLI 全 0 不占弹层）
   const hasSessionUsage =
     sessionUsage != null && (sessionUsage.totalTokens > 0 || sessionUsage.modelRequestCount > 0)
@@ -509,20 +505,8 @@ export function ContextRing() {
                   {hasData && ctx!.hitRate != null ? `${(ctx!.hitRate * 100).toFixed(1)}%` : '—'}
                 </span>
               </div>
-              {/* 本会话平均命中率：session/debug cache 聚合（请求级，非仅当前 turn）*/}
-              {sessionHitRate != null && (
-                <div className="ctx-popover__row">
-                  <span className="ctx-popover__label">{t('usage.context.avgHitRate')}</span>
-                  <span className="ctx-popover__num">
-                    {(sessionHitRate * 100).toFixed(1)}%
-                    {sessionHitRequests != null && (
-                      <span className="ctx-popover__num-suffix">
-                        {t('usage.context.avgHitRateRequests', { count: sessionHitRequests })}
-                      </span>
-                    )}
-                  </span>
-                </div>
-              )}
+              {/* 会话级平均命中率行已移除（与上方当前命中重复，用户 2026-12-08 定稿）：
+                  悬浮面板只保留一条命中率，降低弹层高度 */}
               {/* 生成速度（session/debug 真值，官方开发者工具面板同源）；单请求耗时明细
                   不进弹窗保长度；会话累计在下方独立区块 */}
               {hasTps && (
