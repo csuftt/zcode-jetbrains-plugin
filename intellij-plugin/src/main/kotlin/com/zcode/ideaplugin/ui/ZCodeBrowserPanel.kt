@@ -17,6 +17,7 @@ import org.cef.browser.CefFrame
 import org.cef.callback.CefJSDialogCallback
 import org.cef.handler.CefDisplayHandlerAdapter
 import org.cef.handler.CefJSDialogHandler
+import org.cef.handler.CefLifeSpanHandlerAdapter
 import org.cef.handler.CefLoadHandler
 import org.cef.network.CefRequest
 import java.awt.BorderLayout
@@ -62,6 +63,16 @@ class ZCodeBrowserPanel(
     companion object {
         /** 无协议输入按 http 补全（裸 scheme 前缀的按原样）*/
         private val SCHEME_PATTERN = Regex("^[a-zA-Z][a-zA-Z0-9+.-]*:")
+
+        /**
+         * popup 接管判据：只把可导航的 http(s) 目标收进面板新标签页；空 URL
+         * （window.open() 后 document.write）和其它 scheme 保持 JCEF 原生行为，
+         * 避免取消弹窗后内容无处可落。
+         */
+        internal fun shouldAdoptPopupUrl(url: String?): Boolean {
+            val u = url?.trim() ?: return false
+            return u.startsWith("http://", ignoreCase = true) || u.startsWith("https://", ignoreCase = true)
+        }
 
         /** JS 对话框挂起超时：AI 未处理时自动 dismiss，防页面永久卡死 */
         private const val DIALOG_TIMEOUT_MS = 120_000L
@@ -237,6 +248,10 @@ class ZCodeBrowserPanel(
     private var activeTab: BrowserTab? = null
     private var tabCounter = 0
     private val cardPanel = JPanel(CardLayout())
+
+    /** dispose 标记：popup 回调在 JCEF IO 线程，可能晚于 Content 销毁（防迟到的建 tab）*/
+    @Volatile
+    private var disposed = false
 
     /**
      * 底部 tab 条（现代浏览器溢出习惯）：宽度不足时先等比收缩 tab 到最小宽（40px，
@@ -577,12 +592,16 @@ class ZCodeBrowserPanel(
 
     // ============ tab 生命周期（EDT）============
 
-    /** 新建 tab 并激活（browser-use newTab / 面板初始）；返回新 tabId，JCEF 不可用时 null */
-    internal fun createTab(): String? {
+    /**
+     * 新建 tab 并激活（browser-use newTab / 面板初始 / 页内 target=_blank 接管）；
+     * [initialUrl] 非空时直接加载该 URL（popup 接管的新标签页不再先铺欢迎页）。
+     * 返回新 tabId，JCEF 不可用时 null。
+     */
+    internal fun createTab(initialUrl: String? = null): String? {
         if (!jcefSupported) return null
         if (!SwingUtilities.isEventDispatchThread()) {
             var result: String? = null
-            SwingUtilities.invokeAndWait { result = createTab() }
+            SwingUtilities.invokeAndWait { result = createTab(initialUrl) }
             return result
         }
         val browser = JBCefBrowser()
@@ -591,18 +610,21 @@ class ZCodeBrowserPanel(
         cardPanel.add(browser.component, tab.id)
         registerBrowserHandlers(tab)
         // 空态欢迎页（对齐 ZCode 文案；data: 地址不回写地址栏，见 registerBrowserHandlers）
-        browser.loadHTML(buildWelcomeHtml())
-        // 兜底：JBCefBrowser 刚创建时 CefBrowser 可能未就绪，首个 loadHTML 会被吞
+        val startLoad: () -> Unit = {
+            if (initialUrl != null) browser.loadURL(initialUrl) else browser.loadHTML(buildWelcomeHtml())
+        }
+        startLoad()
+        // 兜底：JBCefBrowser 刚创建时 CefBrowser 可能未就绪，首个 load 会被吞
         // （地址栏停留在 file: 斜杠 jbcefbrowser 占位页），500ms 后检测补发一次
         Thread({
             Thread.sleep(500)
             SwingUtilities.invokeLater {
                 val cur = try { tab.browser.cefBrowser.url } catch (_: Exception) { null }
                 if (cur == null || cur.startsWith("file:///jbcefbrowser/")) {
-                    try { tab.browser.loadHTML(buildWelcomeHtml()) } catch (_: Exception) {}
+                    try { startLoad() } catch (_: Exception) {}
                 }
             }
-        }, "zcode-browser-welcome-${tab.id}").apply { isDaemon = true }.start()
+        }, "zcode-browser-initial-load-${tab.id}").apply { isDaemon = true }.start()
         rebuildTabStrip()
         activateTabInternal(tab)
         // 自由尺寸激活时新 tab 同步应用（target 注册有延迟，稍等后应用）
@@ -1100,6 +1122,24 @@ class ZCodeBrowserPanel(
 
             override fun onDialogClosed(browser: CefBrowser?) {}
         }, browser.cefBrowser)
+
+        // 页内 target=_blank / window.open 接管：JCEF 默认放行会开一个独立原生窗口
+        // （不在 tabs 模型里，没有工具条/标签条，browser-use 按 tabId 也路由不到）。
+        // 对齐 ZCode 客户端 setWindowOpenHandler：取消原生弹窗，改在面板内新标签页打开。
+        // 回调在 JCEF IO 线程；空 URL（window.open() 后 document.write）保留原生行为。
+        browser.jbCefClient.addLifeSpanHandler(object : CefLifeSpanHandlerAdapter() {
+            override fun onBeforePopup(
+                browser: CefBrowser?, frame: CefFrame?, targetUrl: String?, targetFrameName: String?,
+            ): Boolean {
+                val url = targetUrl?.trim().orEmpty()
+                if (!shouldAdoptPopupUrl(url)) return false
+                SwingUtilities.invokeLater {
+                    if (disposed) return@invokeLater
+                    createTab(initialUrl = url)
+                }
+                return true
+            }
+        }, browser.cefBrowser)
     }
 
     private fun storePendingDialog(
@@ -1405,6 +1445,7 @@ class ZCodeBrowserPanel(
 
     /** Content 销毁时释放 JCEF 资源（content.setDisposer(panel) 绑定）*/
     override fun dispose() {
+        disposed = true
         try { lafConn?.dispose() } catch (_: Exception) {}
         lafConn = null
         for (tab in tabs) {
