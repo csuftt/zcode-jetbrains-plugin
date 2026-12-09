@@ -1,6 +1,7 @@
 package com.zcode.ideaplugin.protocol
 
 import com.zcode.ideaplugin.protocol.model.*
+import com.zcode.ideaplugin.protocol.relay.DesktopAppVersion
 import kotlinx.serialization.json.*
 import java.io.BufferedReader
 import java.io.File
@@ -478,12 +479,16 @@ class ZCodeProtocolClient private constructor(
             extraEnv: Map<String, String> = emptyMap()
         ): ZCodeProtocolClient {
             val env = (System.getenv() + (credentials?.toEnvMap() ?: emptyMap())).toMutableMap()
-            // 模型请求 UA 版本号对齐官方客户端：zcode.cjs 请求头构造读 env.ZCODE_APP_VERSION
-            // 优先（w4i），官方客户端经 clientHello 带真实版本，插件不发握手 → 不注入则 UA 落
-            // "ZCode/unknown"（工具级权益如 1.5 倍用量的识别信号在请求头族，2026-09-14 探针
-            // 实证 env 路径生效）。用户显式设置时不覆盖；探测失败 fail-soft 不注入。
-            // UA 与协议门控同源：探测一次，UA 注入 env、能力门控传 client 构造
-            val appVersion = detectAppVersion(zcodePath, nodePath)
+            // 版本 env = ZCode App 产品版本（app.asar package.json，桌面端 spawn 同款）：
+            // 官方客户端经 clientHello 带真实产品版本，插件不发握手，zcode.cjs 的模型请求
+            // UA 构造读 env.ZCODE_APP_VERSION 优先（w4i）——不注入则 UA 落 "ZCode/unknown"
+            // （工具级权益如 1.5 倍用量的识别信号在请求头族，2026-09-14 探针实证 env 路径
+            // 生效）。同一 env 也是 v4 命令端点 X-ZCode-App-Version 的首选来源（entrypoint
+            // endpointEnv.ZCODE_APP_VERSION || cliVersion），Sites 服务端按它判最低版本，
+            // CLI 包版本（0.18.x，另一版本体系）会被 3609 拒（2026-12-09 实证，桌面
+            // 4.x 可过）。手动指定非 App 安装的 zcode.cjs 读不到产品版本，回退 CLI 版本
+            // 探测（旧行为）。用户显式设置时不覆盖；两路探测都 fail-soft 不注入。
+            val appVersion = DesktopAppVersion.read(zcodePath) ?: detectAppVersion(zcodePath, nodePath)
             if (env["ZCODE_APP_VERSION"].isNullOrBlank()) {
                 appVersion?.let { env["ZCODE_APP_VERSION"] = it }
             }
@@ -622,7 +627,8 @@ class ZCodeProtocolClient private constructor(
         private const val USAGE_LIGHT_MESSAGE_LIMIT = 64
 
         /**
-         * 探测 CLI 版本注入 ZCODE_APP_VERSION（UA 用）。spawn `node <cli> --version`，
+         * CLI 版本探测（ZCODE_APP_VERSION 回退源）：DesktopAppVersion 读不到产品版本时
+         * （手动指定非 App 安装的 zcode.cjs）spawn `node <cli> --version`，
          * 与 ZCodeEnvChecker.probeCliVersion 同口径；仅首次/升级后探测（mtime 缓存）。
          */
         internal fun detectAppVersion(zcodePath: Path, nodePath: String): String? {
