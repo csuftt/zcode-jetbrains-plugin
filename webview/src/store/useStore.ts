@@ -65,7 +65,7 @@ function diagWarn(text: string): void {
 import { parseTodos, parseAgents, parseFileChanges, mergeAgentItems } from '@/utils/parseStatus'
 import { parseBackgroundTaskWorks, parseDeliveredWorkStatuses } from '@/utils/backgroundTask'
 import { isHiddenSyntheticMessage, isAgentNotification } from '@/utils/parseNotification'
-import { mergeTurnMessages } from '@/utils/mergeTurnMessages'
+import { mergeKeyOf, mergeTurnMessages } from '@/utils/mergeTurnMessages'
 import { getPersisted, setPersisted, removePersisted, entriesWithPrefix, isKvHydrated, KV_HYDRATED_EVENT } from '@/utils/persist'
 import { QUOTA_BANNER_DISMISSALS_KEY, mergeLiveQuotaBannerDismissals, recordQuotaBannerDismissal } from '@/utils/quotaBannerDismissals'
 import { readStatusPanelConfig, writeStatusPanelConfig } from '@/utils/statusPanelConfig'
@@ -6990,6 +6990,7 @@ export function handleResponse(
       const makeSwitchCard = (
         from: { modelID?: string; modelId?: string; label?: string; providerID?: string } | null,
         to: { modelId: string; providerId: string },
+        anchorMessageId?: string,
       ): ZCodeMessage => ({
         info: {
           role: 'assistant',
@@ -7000,6 +7001,9 @@ export function handleResponse(
         parts: [{
           type: 'timeline',
           timelineType: 'model_change',
+          // 锚点=建卡时插入点前的消息 id：CLI 4.2.0 起主会话 setModel 不再落库
+          // model_change marker，真身接管永不发生，回合结束整包重拉靠锚回插原位
+          ...(anchorMessageId ? { anchorMessageId } : {}),
           ...(from
             ? { fromModel: { modelID: from.modelID, modelId: from.modelId, label: from.label ?? from.modelId ?? from.modelID, providerID: from.providerID } }
             : {}),
@@ -7013,11 +7017,12 @@ export function handleResponse(
         modelPendingSwitch: null, // 延迟切换落定（缺陷AC），清提示与回滚暂存
         modelSwitchPrevModel: null,
         lastNotice: null,
-        // 模型切换分隔卡（2026-09-02 实测：服务端 marker 在下一次 send 才落库、
-        // 不走流式事件推送）——切换成功瞬间本地合成一条即时反馈；插入点=消息流
-        // 尾部，与服务端将来落库位置一致（切换后第一条新消息之前）。延迟切换路径
-        // 合成卡插入后紧跟回合结束重拉，而快照里还没有 marker——整包替换会顶掉
-        // 合成卡，靠 syntheticModelChanges 暂存在重拉落地时补挂（applyMessagesSnapshot）
+        // 模型切换分隔卡（2026-09-02 实测：旧 CLI 服务端 marker 在下一次 send 才落库、
+        // 不走流式事件推送；CLI 4.2.0 起主会话 setModel 不再落库 marker）——切换成功
+        // 瞬间本地合成一条即时反馈；插入点=消息流尾部，与服务端将来落库位置一致
+        // （切换后第一条新消息之前）。延迟切换路径合成卡插入后紧跟回合结束重拉，而
+        // 快照里还没有 marker——整包替换会顶掉合成卡，靠 syntheticModelChanges 暂存、
+        // 重拉落地时按锚点回插（applyMessagesSnapshot / insertSyntheticModelChangeCards）
         // 流式中到达的延迟补发：尾部是本轮乐观 user 消息（排队 flush / 用户连发场景，
         // sendMessage 的乐观转圈在补发 RPC 往返期间就置了 streaming，2026-09-14 排队
         // 消息实测主路径）→ 插到它前面，与服务端落库位置（本轮新消息之前）一致；
@@ -7037,6 +7042,7 @@ export function handleResponse(
               const card = makeSwitchCard(
                 { modelId: prevModelForMarker.modelId, providerID: prevModelForMarker.providerId },
                 { modelId: msg.modelId, providerId: msg.providerId },
+                syntheticCardAnchorId(msgs),
               )
               return {
                 messages: [...msgs.slice(0, -1), card, last],
@@ -7056,6 +7062,12 @@ export function handleResponse(
                 : -1
               if (lastCardIdx >= 0) {
                 const anchor = pending[lastCardIdx].parts.find((p) => p.type === 'timeline')?.fromModel
+                // 换卡继承旧卡的锚点：新卡顶掉旧卡占同一位置
+                const oldAnchorMessageId = (
+                  pending[lastCardIdx].parts.find((p) => p.type === 'timeline') as
+                    | { anchorMessageId?: string }
+                    | undefined
+                )?.anchorMessageId
                 const rest = pending.filter((_, i) => i !== lastCardIdx)
                 // 净零判定含供应商维度：同名模型跨供应商切回（A@p1 → A@p2 → A@p1 中
                 // 的最后一步）才是真回起点；同名不同供应商（A@p1 → A@p2）是真切换不折叠
@@ -7065,7 +7077,7 @@ export function handleResponse(
                     syntheticModelChanges: { ...get().syntheticModelChanges, [sid]: rest },
                   }
                 }
-                const card = makeSwitchCard(anchor ?? null, { modelId: msg.modelId, providerId: msg.providerId })
+                const card = makeSwitchCard(anchor ?? null, { modelId: msg.modelId, providerId: msg.providerId }, oldAnchorMessageId)
                 return {
                   messages: [...msgs.slice(0, -1), card],
                   syntheticModelChanges: { ...get().syntheticModelChanges, [sid]: [...rest, card] },
@@ -7080,6 +7092,7 @@ export function handleResponse(
               const card = makeSwitchCard(
                 { modelId: prevModelForMarker.modelId, providerID: prevModelForMarker.providerId },
                 { modelId: msg.modelId, providerId: msg.providerId },
+                syntheticCardAnchorId(msgs),
               )
               return {
                 messages: [...msgs, card],
@@ -9325,6 +9338,60 @@ function stripLeadingModelChangeMarkers(messages: ZCodeMessage[]): ZCodeMessage[
 }
 
 /**
+ * 合成 model_change 卡的锚点：插入点前最后一条「重拉后仍存活」的消息 id。
+ * 两类 id 重拉即死，必须跳过/回退——
+ *   - 尾部乐观 user（local_u_）：轮末被服务端真身替换；
+ *   - 同轮 step 行：mergeTurnMessages 合并成一条且 id 取轮内第一段，锚点须回退到
+ *     同组键连续 run 的首行（run 中间穿插 user 行即断组，与合并分组规则一致）。
+ * 空会话/全是乐观消息返回 undefined（回插到消息流最前）。
+ */
+function syntheticCardAnchorId(messages: ZCodeMessage[]): string | undefined {
+  let i = messages.length - 1
+  while (
+    i >= 0 &&
+    messages[i].info.role === 'user' &&
+    String(messages[i].info.id ?? '').startsWith('local_u_')
+  ) {
+    i--
+  }
+  if (i < 0) return undefined
+  const key = mergeKeyOf(messages[i])
+  if (key) {
+    while (i > 0) {
+      const prev = messages[i - 1]
+      if (prev.info.role !== 'assistant' || mergeKeyOf(prev) !== key) break
+      i--
+    }
+  }
+  return String(messages[i].info.id ?? '') || undefined
+}
+
+/**
+ * 重拉落地时按锚点回插合成卡（CLI 4.2.0 起主会话 setModel 不再落库 marker，
+ * 真身接管永不发生，旧「补挂回尾部」会让卡永远漂在对话末尾）：锚消息仍在
+ * → 插到锚后（连续插卡越过刚插入的同源卡，保持创建顺序）；建卡时会话为空
+ * （无锚）→ 插到最前；锚被压缩/裁剪掉 → 退回尾部（旧兜底行为）。
+ */
+function insertSyntheticModelChangeCards(messages: ZCodeMessage[], cards: ZCodeMessage[]): ZCodeMessage[] {
+  let out = messages
+  const inserted = new Set<string>()
+  for (const card of cards) {
+    const part = card.parts?.find((p) => p.type === 'timeline') as { anchorMessageId?: string } | undefined
+    const anchorId = part?.anchorMessageId
+    let at = -1
+    if (anchorId) {
+      at = out.findIndex((m) => String(m.info.id ?? '') === anchorId)
+      if (at >= 0) while (at + 1 < out.length && inserted.has(String(out[at + 1].info.id ?? ''))) at += 1
+    }
+    inserted.add(String(card.info.id ?? ''))
+    if (at >= 0) out = [...out.slice(0, at + 1), card, ...out.slice(at + 1)]
+    else if (!anchorId) out = [card, ...out]
+    else out = [...out, card]
+  }
+  return out
+}
+
+/**
  * 归一目标状态（服务端 target + goalStats → GoalState）：goalStats 无
  * objective/status，目标文本与状态只来自 target；两源任一缺失时取另一源，
  * 全空返回 null（无目标）。
@@ -9784,9 +9851,11 @@ function applyMessagesSnapshot(
   }
   if (activities !== st.subagentActivities) patch.subagentActivities = activities
   // 合成 model_change 分隔卡的存活接管：延迟切换（缺陷AC）在回合结束后补发落地，
-  // 合成卡插入后紧跟回合结束重拉——快照里还没有 marker（服务端下次 send 才落库），
-  // 整包替换会顶掉合成卡。此处补挂暂存中快照未见真身的合成卡；快照出现同目标
-  // 模型的 marker 即认为服务端真身已落库，从暂存移除（防双条，由真身接管显示）
+  // 合成卡插入后紧跟回合结束重拉——快照里还没有 marker（旧 CLI 服务端下次 send 才
+  // 落库；CLI 4.2.0 起主会话 setModel 不再落库 marker，真身接管只在子代理/旧会话发生），
+  // 整包替换会顶掉合成卡。此处按卡上锚点回插暂存中快照未见真身的合成卡（锚失联退回
+  // 尾部）；快照出现同目标模型的 marker 即认为服务端真身已落库，从暂存移除（防双条，
+  // 由真身接管显示）
   const pendingSynthetic = st.syntheticModelChanges[get().currentSessionId ?? '']
   if (pendingSynthetic?.length) {
     // 匹配扫描用 strip 后的数组：顶部注册 marker（被剔除不显示）不参与真身判定，
@@ -9809,7 +9878,7 @@ function applyMessagesSnapshot(
         [get().currentSessionId ?? '']: keep,
       }
     }
-    if (keep.length > 0) patch.messages = [...(patch.messages as ZCodeMessage[]), ...keep]
+    if (keep.length > 0) patch.messages = insertSyntheticModelChangeCards(patch.messages as ZCodeMessage[], keep)
   }
   set(patch)
   // 绑定丢失态的迟到自愈：冷恢复时 settings 先于本快照到达，无会话级模型记忆的会话

@@ -265,3 +265,139 @@ describe('延迟切换合成卡生命周期（排队消息场景）', () => {
     expect(markerVisible).toBe(true)
   })
 })
+
+/**
+ * CLI 4.2.0 起主会话 setModel 不再落库 model_change marker（真身接管永不发生，
+ * 2026-12-09 db.sqlite + zcode.cjs 4.2.0.11320 取证）：合成卡带锚点，回合结束
+ * 整包重拉后按锚回插原位，不再「补挂回尾部」漂在对话末尾。
+ */
+describe('合成卡锚定回插（4.2.0 无真身场景）', () => {
+  function idsOf(): string[] {
+    return useStore.getState().messages.map((m) => String(m.info.id ?? ''))
+  }
+
+  function userMsg(id: string, text: string): ZCodeMessage {
+    return { info: { role: 'user', id, sessionID: SID, time: { created: 10 } }, parts: [{ type: 'text', text }] }
+  }
+
+  /** 同轮 step 行（带 step-start + parentMessageId，重拉会被合并成一条，id 取首段）*/
+  function stepMsg(id: string, parent: string): ZCodeMessage {
+    return {
+      info: { role: 'assistant', id, sessionID: SID, time: { created: 1, completed: 2 }, parentMessageId: parent },
+      parts: [{ type: 'step-start' }],
+    } as unknown as ZCodeMessage
+  }
+
+  it('无真身 marker：多轮重拉后卡始终按锚回插原位，不漂到对话末尾', () => {
+    useStore.setState({ streaming: false, queuedMessages: [], messages: [assistantMsg('a1', 'turn_0')] })
+
+    useStore.getState().setModel(FLASH.modelId, FLASH.providerId)
+    pushResponse({ op: 'modelSet', sessionId: SID, ...FLASH })
+    expect(syntheticCards().length).toBe(1)
+    const part = syntheticCards()[0].parts.find((p) => p.type === 'timeline') as { anchorMessageId?: string }
+    expect(part.anchorMessageId).toBe('a1')
+
+    // 第一轮结束重拉：快照无 marker（4.2.0 现实）
+    useStore.getState().sendMessage('q1')
+    pushEvent('turn.started', { messageId: 'u1', input: 'q1' }, 'turn_1')
+    pushEvent('turn.completed', {}, 'turn_1')
+    vi.advanceTimersByTime(300)
+    pushResponse({
+      op: 'messages', sessionId: SID, workspacePath: 'G:\\mock',
+      messages: [assistantMsg('a1', 'turn_0'), userMsg('u1', 'q1'), assistantMsg('a2', 'turn_0')],
+    })
+    let ids = idsOf()
+    expect(ids).toEqual(['a1', expect.stringMatching(/^synthetic-model-change-/), 'u1', 'a2'])
+
+    // 第二轮结束后再重拉：卡仍在 a1 之后（原位），不漂到尾部
+    useStore.getState().sendMessage('q2')
+    pushEvent('turn.started', { messageId: 'u2', input: 'q2' }, 'turn_2')
+    pushEvent('turn.completed', {}, 'turn_2')
+    vi.advanceTimersByTime(300)
+    pushResponse({
+      op: 'messages', sessionId: SID, workspacePath: 'G:\\mock',
+      messages: [
+        assistantMsg('a1', 'turn_0'), userMsg('u1', 'q1'), assistantMsg('a2', 'turn_0'),
+        userMsg('u2', 'q2'), assistantMsg('a3', 'turn_0'),
+      ],
+    })
+    ids = idsOf()
+    expect(ids[0]).toBe('a1')
+    expect(ids[1]).toMatch(/^synthetic-model-change-/)
+    expect(ids[2]).toBe('u1')
+    expect(ids[ids.length - 1]).toBe('a3')
+    expect(useStore.getState().syntheticModelChanges[SID]?.length).toBe(1)
+  })
+
+  it('锚消息被快照裁掉（压缩/裁剪）：卡退回尾部兜底，不丢卡', () => {
+    useStore.setState({ streaming: false, queuedMessages: [], messages: [assistantMsg('a1', 'turn_0')] })
+    useStore.getState().setModel(FLASH.modelId, FLASH.providerId)
+    pushResponse({ op: 'modelSet', sessionId: SID, ...FLASH })
+    expect(syntheticCards().length).toBe(1)
+
+    pushResponse({
+      op: 'messages', sessionId: SID, workspacePath: 'G:\\mock',
+      messages: [userMsg('u1', 'q1'), assistantMsg('a2', 'turn_0')], // a1 已不在快照里
+    })
+    const ids = idsOf()
+    expect(ids[ids.length - 1]).toMatch(/^synthetic-model-change-/) // 退回尾部
+    expect(useStore.getState().syntheticModelChanges[SID]?.length).toBe(1) // 未丢
+  })
+
+  it('连续切换折叠：换卡继承旧卡锚点', () => {
+    useStore.setState({ streaming: false, queuedMessages: [], messages: [assistantMsg('a1', 'turn_0')] })
+    const DEEPSEEK = { modelId: 'deepseek-v4', providerId: 'builtin:qianfan' }
+    useStore.getState().setModel(FLASH.modelId, FLASH.providerId)
+    pushResponse({ op: 'modelSet', sessionId: SID, ...FLASH })
+    useStore.getState().setModel(DEEPSEEK.modelId, DEEPSEEK.providerId)
+    pushResponse({ op: 'modelSet', sessionId: SID, ...DEEPSEEK })
+
+    const cards = syntheticCards()
+    expect(cards.length).toBe(1) // 折叠成一张
+    const part = cards[0].parts.find((p) => p.type === 'timeline') as { anchorMessageId?: string; fromModel?: { modelId?: string } }
+    expect(part.anchorMessageId).toBe('a1') // 继承旧卡锚点
+    expect(part.fromModel?.modelId).toBe(GLM.modelId) // from 锚定链条起点
+    expect(idsOf()).toEqual(['a1', expect.stringMatching(/^synthetic-model-change-/)])
+  })
+
+  it('空会话建卡（无锚）：重拉回插到消息流最前', () => {
+    useStore.setState({ streaming: false, queuedMessages: [], messages: [] })
+    useStore.getState().setModel(FLASH.modelId, FLASH.providerId)
+    pushResponse({ op: 'modelSet', sessionId: SID, ...FLASH })
+    expect(idsOf().length).toBe(1)
+
+    useStore.getState().sendMessage('q1')
+    pushEvent('turn.started', { messageId: 'u1', input: 'q1' }, 'turn_1')
+    pushEvent('turn.completed', {}, 'turn_1')
+    vi.advanceTimersByTime(300)
+    pushResponse({
+      op: 'messages', sessionId: SID, workspacePath: 'G:\\mock',
+      messages: [userMsg('u1', 'q1'), assistantMsg('a1', 'turn_0')],
+    })
+    const ids = idsOf()
+    expect(ids[0]).toMatch(/^synthetic-model-change-/)
+    expect(ids[1]).toBe('u1')
+    expect(ids[2]).toBe('a1')
+  })
+
+  it('多 step 轮：锚回退到组键 run 首行，重拉合并后锚仍命中', () => {
+    // 活跃消息里同轮两条 step 行（未合并的流式后形态）
+    useStore.setState({
+      streaming: false,
+      queuedMessages: [],
+      messages: [userMsg('u0', '第一问'), stepMsg('s1', 'u0'), stepMsg('s2', 'u0')],
+    })
+    useStore.getState().setModel(FLASH.modelId, FLASH.providerId)
+    pushResponse({ op: 'modelSet', sessionId: SID, ...FLASH })
+    const part = syntheticCards()[0].parts.find((p) => p.type === 'timeline') as { anchorMessageId?: string }
+    expect(part.anchorMessageId).toBe('s1') // 回退到 run 首行（合并后 id=首段）
+
+    // 重拉：同轮两行被合并为一条（id=首段 s1），锚仍命中，卡紧跟整轮回答行
+    pushResponse({
+      op: 'messages', sessionId: SID, workspacePath: 'G:\\mock',
+      messages: [userMsg('u0', '第一问'), stepMsg('s1', 'u0'), stepMsg('s2', 'u0'), userMsg('u1', 'q1'), assistantMsg('a1', 'turn_0')],
+    })
+    const ids = idsOf()
+    expect(ids).toEqual(['u0', 's1', expect.stringMatching(/^synthetic-model-change-/), 'u1', 'a1'])
+  })
+})

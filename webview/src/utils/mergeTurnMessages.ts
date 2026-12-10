@@ -33,8 +33,10 @@
 
 import type { ZCodeMessage, TokenBreakdown } from '@/types/messages'
 
-/** 读取消息的合并组键（null=不参与合并；anchor 优先，parent 键仅限 step 行）*/
-function mergeKeyOf(msg: ZCodeMessage): string | null {
+/** 读取消息的合并组键（null=不参与合并；anchor 优先，parent 键仅限 step 行）。
+ * 导出供合成 model_change 卡锚点回退用：同轮 step 行重拉合并后 id 取轮内第一段，
+ * 锚点必须回退到 run 首行才不会在重拉后失联 */
+export function mergeKeyOf(msg: ZCodeMessage): string | null {
   const tid = msg.info.anchor?.turnId
   if (typeof tid === 'string' && tid) return 't:' + tid
   if (msg.info.role !== 'assistant') return null
