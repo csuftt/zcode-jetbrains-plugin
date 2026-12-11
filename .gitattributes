@@ -1,0 +1,4 @@
+# 版本数据由 npm prebuild（webview/scripts/extract-changelog.mjs）以 LF 生成。
+# Windows 全局 core.autocrlf=true 会在检出时写成 CRLF，每次构建后被 LF 改回，
+# 造成"仅换行符不同"的假变更；这里固定该文件按 LF 检出与提交，生成后即无差异。
+webview/src/version/changelog.ts text eol=lf

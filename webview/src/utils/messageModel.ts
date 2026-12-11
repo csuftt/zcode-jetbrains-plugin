@@ -15,3 +15,43 @@ export function messageModelId(
   if (!info) return undefined
   return info.modelID ?? info.modelId ?? info.model?.modelID ?? info.model?.modelId
 }
+
+/**
+ * 消息模型选择（含供应商）：冷恢复重建切换卡（缺陷IV）用。供应商用于区分同名
+ * 模型跨渠道切换（A@p1 → A@p2 是真切换）；缺失返回 null（不参与变化推演，
+ * 老数据/乐观气泡没有该字段）。
+ */
+export function messageModelSelection(
+  info:
+    | {
+        modelID?: string
+        modelId?: string
+        providerID?: string
+        providerId?: string
+        model?: {
+          modelID?: string
+          modelId?: string
+          providerID?: string
+          providerId?: string
+        }
+      }
+    | null
+    | undefined,
+): { modelId: string; providerId: string } | null {
+  const modelId = messageModelId(info)
+  if (!info || !modelId) return null
+  const providerId = info.providerID ?? info.providerId ?? info.model?.providerID ?? info.model?.providerId ?? ''
+  return { modelId, providerId }
+}
+
+/** 切换事实键（from→to，含供应商维度）：跨来源（服务端 marker/合成卡/重建卡）去重用 */
+export function modelChangeKey(
+  from: { modelId?: string; modelID?: string; providerId?: string; providerID?: string } | null | undefined,
+  to: { modelId?: string; modelID?: string; providerId?: string; providerID?: string } | null | undefined,
+): string {
+  const sel = (
+    m: { modelId?: string; modelID?: string; providerId?: string; providerID?: string } | null | undefined,
+  ): string =>
+    m ? `${m.providerId ?? m.providerID ?? ''}/${m.modelId ?? m.modelID ?? ''}` : ''
+  return `${sel(from)}→${sel(to)}`
+}

@@ -401,3 +401,125 @@ describe('合成卡锚定回插（4.2.0 无真身场景）', () => {
     expect(ids).toEqual(['u0', 's1', expect.stringMatching(/^synthetic-model-change-/), 'u1', 'a1'])
   })
 })
+
+/**
+ * 冷恢复重建切换卡（缺陷IV，2026-12-11）：
+ * CLI 4.2.0 主会话 setModel 不落 model_change marker，切换卡（合成卡）是内存态。
+ * 服务端唯一痕迹是消息自身的模型选择（RPC 投影 info.model{providerId,modelId}）——
+ * 重开会话时按消息轴模型变化点推导切换事实补卡。
+ */
+describe('冷恢复重建切换卡（4.2.0 无 marker 来源）', () => {
+  const GLM_SEL = { providerId: 'builtin:bigmodel-coding-plan', modelId: 'GLM-5.3' }
+  const QIANFAN = { providerId: 'b153372e-11b4-4822-87bb-173c820f0bb0', modelId: 'deepseek-v4.1-flash-1017' }
+  const QIANWEN = { providerId: '0f3034ce-905e-44a6-869e', modelId: 'deepseek-v4.1-flash' }
+
+  function msgWithModel(id: string, role: 'user' | 'assistant', sel: { providerId: string; modelId: string }): ZCodeMessage {
+    return {
+      info: { role, id, sessionID: SID, time: { created: 1 }, model: { ...sel } } as never,
+      parts: [{ type: 'text', text: `${role}-${id}` }],
+    }
+  }
+
+  function rebuiltCards(): ZCodeMessage[] {
+    return useStore.getState().messages.filter((m) => String(m.info.id ?? '').startsWith('rebuilt-model-change-'))
+  }
+
+  function markerParts(): Array<{ from?: string; to?: string }> {
+    return useStore.getState().messages.flatMap((m) =>
+      (m.parts ?? [])
+        .filter((p) => p.type === 'timeline' && p.timelineType === 'model_change')
+        .map((p) => ({ from: (p as { fromModel?: { modelId?: string } }).fromModel?.modelId, to: (p as { toModel?: { modelId?: string } }).toModel?.modelId })),
+    )
+  }
+
+  it('消息轴模型变化 → 重建切换卡，位置在变化消息之前（含 user 消息证据）', () => {
+    useStore.setState({ streaming: false, loadingMessages: true, messages: [], currentModel: null })
+    pushResponse({
+      op: 'messages', sessionId: SID, workspacePath: 'G:\\mock',
+      messages: [
+        msgWithModel('u0', 'user', GLM_SEL),
+        msgWithModel('a0', 'assistant', GLM_SEL),
+        msgWithModel('u1', 'user', QIANFAN),   // 切换千帆后发的消息
+        msgWithModel('a1', 'assistant', QIANFAN),
+        msgWithModel('u2', 'user', QIANWEN),   // 切换千问后发的消息
+        msgWithModel('a2', 'assistant', QIANWEN),
+      ],
+    })
+    const ids = useStore.getState().messages.map((m) => String(m.info.id))
+    // 两张重建卡：GLM→千帆（在 u1 前）、千帆→千问（在 u2 前）
+    expect(ids).toEqual([
+      'u0', 'a0', expect.stringMatching(/^rebuilt-model-change-/), 'u1',
+      'a1', expect.stringMatching(/^rebuilt-model-change-/), 'u2', 'a2',
+    ])
+    const marks = markerParts()
+    expect(marks).toEqual([
+      { from: 'GLM-5.3', to: 'deepseek-v4.1-flash-1017' },
+      { from: 'deepseek-v4.1-flash-1017', to: 'deepseek-v4.1-flash' },
+    ])
+  })
+
+  it('服务端已有同 from→to 的 marker：不重复插重建卡', () => {
+    useStore.setState({ streaming: false, loadingMessages: true, messages: [], currentModel: null })
+    pushResponse({
+      op: 'messages', sessionId: SID, workspacePath: 'G:\\mock',
+      messages: [
+        msgWithModel('u0', 'user', GLM_SEL),
+        msgWithModel('a0', 'assistant', GLM_SEL),
+        { // 旧 CLI 落库的真身 marker（GLM→千帆）
+          info: { role: 'assistant', id: 'mk_1', sessionID: SID, time: { created: 5 } },
+          parts: [{ type: 'timeline', timelineType: 'model_change', fromModel: { modelId: GLM_SEL.modelId, providerID: GLM_SEL.providerId }, toModel: { modelId: QIANFAN.modelId, providerID: QIANFAN.providerId } }],
+        },
+        msgWithModel('u1', 'user', QIANFAN),
+        msgWithModel('a1', 'assistant', QIANFAN),
+      ],
+    })
+    expect(rebuiltCards().length).toBe(0) // marker 已覆盖，不双卡
+    expect(markerParts().length).toBe(1)
+  })
+
+  it('实时合成卡已覆盖的切换：重建跳过，不双卡', () => {
+    useStore.setState({ streaming: false, loadingMessages: true, messages: [], currentModel: null })
+    pushResponse({
+      op: 'messages', sessionId: SID, workspacePath: 'G:\\mock',
+      messages: [
+        msgWithModel('u0', 'user', GLM_SEL),
+        msgWithModel('a0', 'assistant', GLM_SEL),
+        // 实时切换合成卡（GLM→千帆，暂存补挂中）
+        {
+          info: { role: 'assistant', id: 'synthetic-model-change-111', sessionID: SID, time: { created: 6 } },
+          parts: [{ type: 'timeline', timelineType: 'model_change', anchorMessageId: 'a0', fromModel: { modelId: GLM_SEL.modelId, providerID: GLM_SEL.providerId }, toModel: { modelId: QIANFAN.modelId, providerID: QIANFAN.providerId } }],
+        },
+        msgWithModel('u1', 'user', QIANFAN),
+      ],
+    })
+    expect(rebuiltCards().length).toBe(0)
+    expect(useStore.getState().messages.filter((m) => String(m.info.id).startsWith('synthetic-model-change-')).length).toBe(1)
+  })
+
+  it('无模型字段的消息不打断推演（跳过并保持 prev）', () => {
+    useStore.setState({ streaming: false, loadingMessages: true, messages: [], currentModel: null })
+    pushResponse({
+      op: 'messages', sessionId: SID, workspacePath: 'G:\\mock',
+      messages: [
+        msgWithModel('u0', 'user', GLM_SEL),
+        { info: { role: 'user', id: 'u_no_model', sessionID: SID, time: { created: 2 } }, parts: [{ type: 'text', text: '老数据无模型' }] },
+        msgWithModel('u1', 'user', QIANFAN),
+      ],
+    })
+    expect(rebuiltCards().length).toBe(1)
+    expect(markerParts()).toEqual([{ from: 'GLM-5.3', to: 'deepseek-v4.1-flash-1017' }])
+  })
+
+  it('同名模型跨供应商变化也重建卡（供应商维度参与判等）', () => {
+    useStore.setState({ streaming: false, loadingMessages: true, messages: [], currentModel: null })
+    const sameModelOtherProvider = { providerId: 'f4d8c89d-7c78-4223-bac7-8d29213c3590', modelId: QIANWEN.modelId }
+    pushResponse({
+      op: 'messages', sessionId: SID, workspacePath: 'G:\\mock',
+      messages: [
+        msgWithModel('u0', 'user', QIANWEN),
+        msgWithModel('u1', 'user', sameModelOtherProvider),
+      ],
+    })
+    expect(rebuiltCards().length).toBe(1)
+  })
+})

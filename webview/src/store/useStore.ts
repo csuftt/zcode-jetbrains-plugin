@@ -66,7 +66,7 @@ import { parseTodos, parseAgents, parseFileChanges, mergeAgentItems } from '@/ut
 import { parseBackgroundTaskWorks, parseDeliveredWorkStatuses } from '@/utils/backgroundTask'
 import { isHiddenSyntheticMessage, isAgentNotification } from '@/utils/parseNotification'
 import { mergeKeyOf, mergeTurnMessages } from '@/utils/mergeTurnMessages'
-import { messageModelId } from '@/utils/messageModel'
+import { messageModelId, messageModelSelection, modelChangeKey } from '@/utils/messageModel'
 import { getPersisted, setPersisted, removePersisted, entriesWithPrefix, isKvHydrated, KV_HYDRATED_EVENT } from '@/utils/persist'
 import { QUOTA_BANNER_DISMISSALS_KEY, mergeLiveQuotaBannerDismissals, recordQuotaBannerDismissal } from '@/utils/quotaBannerDismissals'
 import { readStatusPanelConfig, writeStatusPanelConfig } from '@/utils/statusPanelConfig'
@@ -9368,6 +9368,51 @@ function syntheticCardAnchorId(messages: ZCodeMessage[]): string | undefined {
 }
 
 /**
+ * 冷恢复重建切换卡（缺陷IV，2026-12-11）：CLI 4.2.0 起主会话 setModel 不再落库
+ * model_change marker，切换卡（合成卡）是内存态，重开会话后全丢。服务端唯一的切换
+ * 痕迹是消息自身的模型选择（user=发送时选择、assistant=执行模型，均随 RPC 投影为
+ * info.model{providerId,modelId}）——按消息轴模型变化点推导切换事实，在变化消息前
+ * 重建一张分隔卡。幂等：每次快照重拉重新推导（id 由锚点+目标模型确定性生成）；
+ * 与服务端 marker/实时合成卡按 (from→to，含供应商) 去重。局限：切换后未发消息的
+ * 中间步骤没有消息证据（重建到最近一次有消息佐证的切换为止）。
+ */
+function rebuildModelChangeCards(messages: ZCodeMessage[], claimed: Set<string>): ZCodeMessage[] {
+  const out: ZCodeMessage[] = []
+  let prev: { modelId: string; providerId: string } | null = null
+  let prevId = ''
+  for (const m of messages) {
+    const sel = messageModelSelection(m.info)
+    if (sel) {
+      if (
+        prev &&
+        (prev.modelId !== sel.modelId || prev.providerId !== sel.providerId) &&
+        !claimed.has(modelChangeKey(prev, sel))
+      ) {
+        out.push({
+          info: {
+            role: 'assistant',
+            id: `rebuilt-model-change-${prevId}-${sel.modelId}`,
+            sessionID: m.info.sessionID ?? '',
+            time: { created: m.info.time?.created ?? Date.now() },
+          },
+          parts: [{
+            type: 'timeline',
+            timelineType: 'model_change',
+            ...(prevId ? { anchorMessageId: prevId } : {}),
+            fromModel: { modelId: prev.modelId, providerID: prev.providerId, label: prev.modelId },
+            toModel: { modelId: sel.modelId, providerID: sel.providerId, label: sel.modelId },
+          }],
+        })
+      }
+      prev = sel
+    }
+    prevId = String(m.info.id ?? '')
+    out.push(m)
+  }
+  return out
+}
+
+/**
  * 重拉落地时按锚点回插合成卡（CLI 4.2.0 起主会话 setModel 不再落库 marker，
  * 真身接管永不发生，旧「补挂回尾部」会让卡永远漂在对话末尾）：锚消息仍在
  * → 插到锚后（连续插卡越过刚插入的同源卡，保持创建顺序）；建卡时会话为空
@@ -9882,6 +9927,20 @@ function applyMessagesSnapshot(
       }
     }
     if (keep.length > 0) patch.messages = insertSyntheticModelChangeCards(patch.messages as ZCodeMessage[], keep)
+  }
+  // 冷恢复重建切换卡（缺陷IV）：4.2.0 主会话不落 model_change marker，这里按消息轴
+  // 模型变化点推导切换事实补卡。已由服务端 marker / 实时合成卡覆盖的 (from→to) 跳过
+  {
+    const reachable = (patch.messages as ZCodeMessage[]) ?? []
+    const claimedChanges = new Set<string>()
+    for (const m of reachable) {
+      for (const p of m.parts ?? []) {
+        if (p.type === 'timeline' && p.timelineType === 'model_change') {
+          claimedChanges.add(modelChangeKey(p.fromModel, p.toModel))
+        }
+      }
+    }
+    patch.messages = rebuildModelChangeCards(reachable, claimedChanges)
   }
   set(patch)
   // 绑定丢失态的迟到自愈：冷恢复时 settings 先于本快照到达，无会话级模型记忆的会话
