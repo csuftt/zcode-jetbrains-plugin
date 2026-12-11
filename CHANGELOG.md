@@ -6,6 +6,62 @@
 
 最新版本块的中文段会被 `patchPluginXml` 提取为插件 change-notes（展示在 Marketplace 与 IDE 插件详情页，行内 Markdown 转换为 HTML），保持格式：`## [版本] - 日期` + `### 节` + `- ` 列表。
 
+## [0.4.9] - 2026-12-11
+
+中文:
+
+### 适配
+
+- **ZCode CLI 4.2 的模型切换记录**：4.2.0 起切换模型不再落 model_change 标记，现在按消息模型变化重建切换记录卡，重开会话不再丢失切换历史、卡片不再漂在对话末尾。
+- **新版 CLI 的消息模型字段**：冷恢复消息的模型字段由扁平改为嵌套对象，重开会话后消息上的模型标签不再消失。
+- **服务端命令端点新版校验**：zcode-site 部署等命令端点请求此前被服务端版本与身份校验拒绝（3609 / 2007），现按官方口径注入版本与身份头，部署恢复可用。
+
+### 新增
+
+- **像素宠物**：输入框上方新增像素宠物舞台，内置 Pane 白猫 / Zippy 小黄鸭 / Pelly 鹈鹕三只，随会话状态演出、可互动把玩；设置页新增「像素宠物」页签，可调大小与阵容、导入自制宠物 ZIP。
+- **会话洞察**：上下文明细扩为完整会话洞察——概览、上下文组成细类、压缩记录、逐轮用量、活动明细与模型调用轨迹多页；上下文圆环弹层支持点击固定与手动压缩。
+
+### 修复
+
+- 修复工具参数流停滞提示误报与不消失：写入类工具改按增长停滞判定，阈值放宽到 120 秒，工具完成后横幅即消失。
+- 修复自动压缩锁死与记录重复：清算窗口入队的压缩不再锁死会话（残留锁以黄色提示条标示），压缩进行中实时显示状态、记录去重合并。
+- 修复额度限流堵死轻任务专用进程：429 长重试占住队列导致润色 / 标题 / AI 提交信息等全部超时，现在请求超时自动重建进程自愈。
+- 修复模型连通性检测卡住会话（issue #61）：检测挪到轻任务专用进程排队执行，不再拖住会话列表与发消息。
+- 修复编辑重发后状态条无限等待（issue #60）：90 秒无新回合即收敛并重拉快照对账，不误判失败。
+- 修复目录切换后分叉落成空会话标签：分叉落位改按会话所在目录。
+- 修复切换视图 / 弹窗开合后画面残留上一帧：切换后强制整帧重画。
+- 修复权益解析前恢复会话导致思考深度选择消失且不自愈：现在自动补发绑定。
+- 修复多个大会话流式时用量轮询拖垮 app-server：轮询改轻读并按会话退避。
+- 修复多会话并行时上下文圆环读数来回跳：总量改按会话实际模型解析。
+- 修复内嵌浏览器点击超链接弹出原生窗口：http(s) 链接收进面板内新标签页打开。
+
+English:
+
+### Adapted
+
+- **Model-switch records under ZCode CLI 4.2**: since 4.2.0 switching models no longer persists a model_change marker; switch cards are now rebuilt from model changes along the messages, so reopening a session no longer loses switch history and cards no longer drift to the end of the conversation.
+- **Message model field in newer CLIs**: the model field of cold-restored messages changed from flat fields to a nested object; model labels on messages no longer disappear after reopening a session.
+- **New server-side checks on the command endpoint**: requests to the command endpoint (zcode-site deployment etc.) were previously rejected by the server's version and identity checks (3609 / 2007); the version and identity headers now follow the official shape, so deployment works again.
+
+### Added
+
+- **Pixel pets**: a pixel-pet stage above the input box with three built-ins — Pane the white cat / Zippy the duck / Pelly the pelican, acting out session states and playable; a new "Pixel Pets" settings tab for size, roster and importing your own pet ZIPs.
+- **Session insights**: the context details expand into full session insights — overview, context-composition categories, compaction records, per-turn usage, activity details and the model call trace; the context-ring popup supports click-to-pin and manual compaction.
+
+### Fixed
+
+- Fixed the tool parameter-stream stall hint misfiring and never clearing: write-type tools judge by growth stall, the threshold is relaxed to 120 s, and the banner disappears once the tool finishes.
+- Fixed auto-compaction deadlock and duplicated records: compact tasks enqueued during the settlement window no longer deadlock the session (a leftover stale lock shows a yellow notice bar); a live state shows during compaction and records are deduplicated.
+- Fixed quota throttling deadlocking the light-task process: long 429 retries holding the queue timed out polishing / titles / AI commit messages etc.; on request timeout the process is now recycled automatically.
+- Fixed model connectivity checks stalling the session (issue #61): checks now queue on the light-task process instead of blocking the session list and message sending.
+- Fixed the status bar waiting forever after edit-and-resend (issue #60): it settles after 90 seconds without a new turn and re-pulls the snapshot to reconcile, never misjudged as failure.
+- Fixed forking after switching directories landing an empty session tab: fork placement now follows the session's own directory.
+- Fixed stale frames after switching views or toggling dialogs: a forced full repaint runs after switches.
+- Fixed the thought-depth selection disappearing without self-healing when a session is restored before entitlement resolution: the binding is now re-sent automatically.
+- Fixed usage polling on multiple large streaming sessions overwhelming the app-server: polling now uses a light read with per-session backoff.
+- Fixed the context ring bouncing between readings with parallel sessions: the total is now resolved against the session's actual model.
+- Fixed hyperlinks in the embedded browser popping out into native windows: http(s) links now open as new tabs inside the panel.
+
 ## [0.4.8] - 2026-12-03
 
 中文:
