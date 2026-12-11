@@ -880,6 +880,16 @@ class ZCodeServiceImpl(private val project: Project) : ZCodeService, com.intelli
         }
     }
 
+    override fun recycleEnhanceClientOnTimeout(e: Throwable?) {
+        if (e !is com.zcode.ideaplugin.protocol.ZCodeProtocolException || e.reason != "requestTimeout") return
+        lock.withLock {
+            val client = enhanceClient ?: return
+            enhanceClient = null
+            runCatching { client.close() }
+            log.warn("[enhance] generateText timed out, recycled dedicated app-server to clear possibly wedged serial queue (lazy respawn on next light task)")
+        }
+    }
+
     override fun shutdown() {
         lock.withLock {
             retryHeartbeatFuture?.cancel(false)

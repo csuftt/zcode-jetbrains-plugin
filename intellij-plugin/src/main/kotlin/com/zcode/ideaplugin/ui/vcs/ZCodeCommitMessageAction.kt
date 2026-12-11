@@ -201,6 +201,9 @@ class ZCodeCommitMessageAction : AnAction(ZCodeBundle.message("action.commitMess
                 }
             } catch (e: Exception) {
                 log.warn("[ai-commit] generation failed: ${e.message?.take(200)}")
+                // 超时=专用进程串行队列可能被额度类 429 重试堵死（cancel 打不断）：
+                // 换进程自愈，下次点击懒重建即全新队列
+                project.zCodeService().recycleEnhanceClientOnTimeout(e)
                 failTo(project, panel, opId, savedDraft, e.message ?: "unknown", ticker)
             }
         }

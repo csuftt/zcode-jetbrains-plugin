@@ -34,6 +34,17 @@ interface ZCodeService {
     fun getEnhanceClient(): ZCodeProtocolClient
 
     /**
+     * 轻任务请求超时自愈（传 catch 到的异常，非超时不动作）：判定为请求超时
+     * （reason=requestTimeout）时销毁专用 app-server 进程，下次 [getEnhanceClient]
+     * 懒重建即全新串行队列。背景：额度类 429 被服务端按 Retry-After≈5 分钟、
+     * maxAttempts=11 一路重试（2026-12-11 实测占住专用进程串行队列 26 分 44 秒，
+     * 后续轻任务全部排在其后超时），workspace/cancelGenerateText 实测打断不了运行
+     * 版 CLI 的重试等待——唯一可靠的复原就是换进程。进程无会话状态，重建代价仅
+     * 冷启动 1~3s；被换掉的进程里即使还有在途生成，其结果客户端也已超时放弃。
+     */
+    fun recycleEnhanceClientOnTimeout(e: Throwable?)
+
+    /**
      * 服务端会话驻留水位账本（缺陷BA 缓解）：app-server 驻留会话 16 上限，超限
      * 淘汰且有"踢刚载入会话自己"的排序缺陷（打开历史会话报 -32004 的根因）。
      * 面板 resume 成功后记账、打开新会话前查水位，越过阈值提醒用户。

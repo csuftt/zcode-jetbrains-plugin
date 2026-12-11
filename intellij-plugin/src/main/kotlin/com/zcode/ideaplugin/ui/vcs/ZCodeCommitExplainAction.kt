@@ -154,6 +154,8 @@ class ZCodeCommitExplainAction : AnAction(
                 }, ModalityState.any())
             } catch (t: Throwable) {
                 log.warn("[commit-explain] failed: ${t.message?.take(200)}")
+                // 超时=专用进程串行队列可能被额度类 429 重试堵死：换进程自愈
+                project.zCodeService().recycleEnhanceClientOnTimeout(t)
                 dialog.failLater(t.message ?: "unknown")
             }
         }

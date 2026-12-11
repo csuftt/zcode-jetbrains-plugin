@@ -10406,6 +10406,8 @@ if (!window.__ZCODE_LOG_HOOK__) {
                 callGenerateText(generateTextClient(), workspacePath, effPid, effMid, text, timeoutMs, operationId)
             } catch (e: Exception) {
                 log.info("enhancePrompt: generateText unavailable on new cli (${e.message?.take(120)}), falling back to CLI")
+                // 超时=专用进程串行队列可能被额度类 429 重试堵死：换进程自愈（降级 CLI 仍可用）
+                project.zCodeService().recycleEnhanceClientOnTimeout(e)
                 null
             }
         }
@@ -10440,6 +10442,8 @@ if (!window.__ZCODE_LOG_HOOK__) {
             }
         } catch (e: Exception) {
             log.info("enhancePrompt: generateText channel unavailable (${e.message?.take(150)}), falling back to CLI")
+            // 超时=专用进程串行队列可能被额度类 429 重试堵死：换进程自愈（降级 CLI 仍可用）
+            project.zCodeService().recycleEnhanceClientOnTimeout(e)
             null
         }
     }
@@ -10690,6 +10694,8 @@ if (!window.__ZCODE_LOG_HOOK__) {
             result["text"]?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() }
         } catch (e: Exception) {
             log.info("sessionTitleRegen: generateText channel unavailable (${e.message?.take(150)}), falling back to CLI")
+            // 超时=专用进程串行队列可能被额度类 429 重试堵死：换进程自愈（降级 CLI 仍可用）
+            project.zCodeService().recycleEnhanceClientOnTimeout(e)
             null
         }
     }
