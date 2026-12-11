@@ -26,6 +26,7 @@ import { createPortal } from 'react-dom'
 import { useTranslation } from 'react-i18next'
 import type { ZCodeMessage, MessagePart, TextPart, ImagePart, FilePart, TurnFileChangeSummary, TurnFileChangeItem, JavaResponse } from '@/types/messages'
 import { useStore } from '@/store/useStore'
+import { messageModelId } from '@/utils/messageModel'
 import { onMessage, sendToJava } from '@/ipc/bridge'
 
 import { renderUserRefChips, hasUserRefChips, type CmdRefInfo } from '@/utils/userRefChips'
@@ -1374,8 +1375,10 @@ function MessageFooter({
   const onCopyMarkdown = () => {
     if (copy) void showCopyResult(() => copyText(copy))
   }
-  // v1 大写 D（modelID）；v2 服务端改小写驼峰（modelId，db 实测字段重命名）——双读兼容
-  const model = info.modelID ?? info.modelId
+  // v1 大写 D（modelID）；v2 服务端改小写驼峰（modelId，db 实测字段重命名）；RPC
+  // 投影嵌套 model{}（冷恢复重拉）——三形态统一走 messageModelId（2026-12-11 实测
+  // 重开会话后标签消失的根因）
+  const model = messageModelId(info)
 
   const now = useTick(!!streaming)
   const lastElapsedRef = useRef<number | null>(null)

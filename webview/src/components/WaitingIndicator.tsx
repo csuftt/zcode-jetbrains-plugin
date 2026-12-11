@@ -18,6 +18,7 @@
 import { useEffect, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { useStore } from '@/store/useStore'
+import { messageModelId } from '@/utils/messageModel'
 import { elapsedDesc } from '@/utils/time'
 import { lastTpsRound, estimateTpsFromChars, calibrateCharsPerToken } from '@/utils/tps'
 import { modelStreamActivity, streamCharsPerSec, streamCharsTotal } from '@/utils/streamReducer'
@@ -63,11 +64,11 @@ export function WaitingIndicator({ since }: Props) {
     }
   }, [])
 
-  // 模型名优先取 currentModel，回退最后一条 assistant 消息的 modelID
+  // 模型名优先取 currentModel，回退最后一条 assistant 消息的执行模型（三形态见 messageModelId）
   const modelName = currentModel?.modelId
     ?? (() => {
       for (let i = messages.length - 1; i >= 0; i--) {
-        const m = messages[i].info.modelID
+        const m = messageModelId(messages[i].info)
         if (m) return m
       }
       return null

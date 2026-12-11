@@ -66,6 +66,7 @@ import { parseTodos, parseAgents, parseFileChanges, mergeAgentItems } from '@/ut
 import { parseBackgroundTaskWorks, parseDeliveredWorkStatuses } from '@/utils/backgroundTask'
 import { isHiddenSyntheticMessage, isAgentNotification } from '@/utils/parseNotification'
 import { mergeKeyOf, mergeTurnMessages } from '@/utils/mergeTurnMessages'
+import { messageModelId } from '@/utils/messageModel'
 import { getPersisted, setPersisted, removePersisted, entriesWithPrefix, isKvHydrated, KV_HYDRATED_EVENT } from '@/utils/persist'
 import { QUOTA_BANNER_DISMISSALS_KEY, mergeLiveQuotaBannerDismissals, recordQuotaBannerDismissal } from '@/utils/quotaBannerDismissals'
 import { readStatusPanelConfig, writeStatusPanelConfig } from '@/utils/statusPanelConfig'
@@ -9801,15 +9802,17 @@ function applyMessagesSnapshot(
   // 孤儿 running 子代理纠偏：必须先于 refreshStatus/parseAgents 派生（否则
   // agents 账本照旧解析出 running），msg.messages 为 RPC 新反序列化对象，可原地改
   if (!get().streaming) markInterruptedAgentParts(msg.messages)
-  // v2 模型名回填（缺陷BW）：v2 assistant info 的 modelId/providerId 若连这个都没有
+  // v2 模型名回填（缺陷BW）：v2 assistant info 的模型字段若连这个都没有
   //（老包 v2 会话，字段重命名前落库），用 state.updated 缓存的会话实际模型补末条连续
-  // 缺失的 assistant 消息（任一形态有值都不动——db 字段重命名后快照自带）
+  // 缺失的 assistant 消息（任一形态有值都不动——db 字段重命名后快照自带）。
+  // 嵌套 model{} 也算有值（RPC 投影形态，12-11 实测）：只判扁平会把新投影的尾部
+  // assistant 全补成当前会话模型，前端扁平优先读到错误模型（旧轮次被遮蔽）
   const rtModel = sid ? sessionRuntimeModels[sid] : undefined
   if (rtModel) {
     for (let i = msg.messages.length - 1; i >= 0; i--) {
       const m = msg.messages[i]
       if (m.info.role !== 'assistant') break
-      if (m.info.modelID || m.info.modelId) break
+      if (messageModelId(m.info)) break
       msg.messages[i] = { ...m, info: { ...m.info, modelID: rtModel.modelId, providerID: rtModel.providerId || m.info.providerID } }
     }
   }

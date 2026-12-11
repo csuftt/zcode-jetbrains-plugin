@@ -14,6 +14,7 @@
 
 import i18n from '@/i18n/config'
 import { lineDiffStats } from '@/utils/lineDiff'
+import { messageModelId } from '@/utils/messageModel'
 import type { AgentItem, FileChangeItem, FileEditContent, SubagentActivity, SubagentInfo, TodoItem, ToolState, ZCodeMessage } from '@/types/messages'
 
 /** 工具 part 的 input 字段名兼容（实测 Edit 用 file_path，Write 用 path）*/
@@ -147,8 +148,8 @@ export function transcriptModel(messages: ZCodeMessage[] | undefined): string | 
   if (!messages) return undefined
   let model: string | undefined
   for (const m of messages) {
-    // v1 modelID / v2 modelId（服务端字段重命名，db 实测）
-    if (m.info.role === 'assistant') model = m.info.modelID ?? m.info.modelId ?? model
+    // v1 modelID / v2 modelId / RPC 投影嵌套 model{}（messageModelId 统一）
+    if (m.info.role === 'assistant') model = messageModelId(m.info) ?? model
   }
   return model
 }

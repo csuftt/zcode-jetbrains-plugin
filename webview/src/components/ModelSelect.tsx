@@ -14,6 +14,7 @@ import { useTranslation } from 'react-i18next'
 import { useStore } from '@/store/useStore'
 import { fmtTokens } from '@/utils/format'
 import { groupModelsByProvider } from '@/utils/modelGroups'
+import { messageModelId } from '@/utils/messageModel'
 import type { ModelOption } from '@/types/messages'
 import { ModelIcon } from './ModelIcon'
 import { PlanBadge, VisionBadge } from './PlanBadge'
@@ -41,9 +42,9 @@ export function ModelSelect({ currentModel, onSelect, disabled = false, onManage
   // 展示名：currentModel 优先，回退消息推断的 modelID，再回退「模型」
   const displayName = useMemo(() => {
     if (currentModel) return currentModel.modelId
-    // 从消息流推断：最后一条 assistant 消息的 modelID
+    // 从消息流推断：最后一条 assistant 消息的执行模型（三形态见 messageModelId）
     for (let i = messages.length - 1; i >= 0; i--) {
-      const modelID = messages[i].info.modelID
+      const modelID = messageModelId(messages[i].info)
       if (modelID) return modelID
     }
     return null
