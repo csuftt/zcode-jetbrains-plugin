@@ -1009,7 +1009,7 @@ export interface ProviderSaveDraft {
 export interface NodeProcessInfo {
   pid: number
   kind: 'appServer' | 'descendant' | 'orphan'
-  /** appServer 的进程角色：main=主进程 / enhance=润色进程 */
+  /** appServer 的进程角色：main=主进程 / enhance=轻任务进程（润色/标题/提交信息等专用实例） */
   role?: 'main' | 'enhance'
   /** 行内标签：appServer=项目名、descendant/orphan=可执行短名或角色名（zcode-plugin-host 等） */
   label: string
@@ -1966,7 +1966,7 @@ export type JavaResponse =
   /** app-server 已重启（restartAppServer 响应；下次请求懒重建带新 env）*/
   | { op: 'appServerRestarted' }
   // ============ Node 进程管理（设置页「进程」条目）============
-  /** 进程条目：kind=appServer 常驻进程（role=main 主进程/enhance 润色进程，project 归属项目）、
+  /** 进程条目：kind=appServer 常驻进程（role=main 主进程/enhance 轻任务进程，project 归属项目）、
    *  descendant 常驻进程直接子进程、orphan 疑似孤立（IDE 崩溃遗留/换代泄漏）。
    *  startedAt 缺省=平台取不到启动时刻；commandLine 仅 orphan 携带（归属确认用） */
   | { op: 'nodeProcesses'; snapshotAt: number; totals: { appServer: number; descendant: number; orphan: number }; processes: NodeProcessInfo[] }

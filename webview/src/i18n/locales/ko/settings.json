@@ -108,7 +108,7 @@
     "refresh": "새로 고침",
     "groupAppServer": "상주 프로세스",
     "groupOrphan": "고아 가능성 있음",
-    "roleEnhance": "개선 프로세스",
+    "roleEnhance": "경량 작업 프로세스",
     "kill": "프로세스 종료",
     "killShort": "종료",
     "cleanShort": "정리",

@@ -108,7 +108,7 @@
     "refresh": "更新",
     "groupAppServer": "常駐プロセス",
     "groupOrphan": "孤立の可能性あり",
-    "roleEnhance": "潤色プロセス",
+    "roleEnhance": "軽タスクプロセス",
     "kill": "プロセスを終了",
     "killShort": "終了",
     "cleanShort": "クリア",

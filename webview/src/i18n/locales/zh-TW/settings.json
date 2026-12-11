@@ -108,7 +108,7 @@
     "refresh": "重新整理",
     "groupAppServer": "常駐處理程序",
     "groupOrphan": "疑似孤立處理程序",
-    "roleEnhance": "潤飾處理程序",
+    "roleEnhance": "輕任務處理程序",
     "kill": "結束處理程序",
     "killShort": "結束",
     "cleanShort": "清理",

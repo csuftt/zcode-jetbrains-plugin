@@ -108,7 +108,7 @@
     "refresh": "Refresh",
     "groupAppServer": "Resident processes",
     "groupOrphan": "Likely orphaned",
-    "roleEnhance": "Enhance",
+    "roleEnhance": "Light task",
     "kill": "Kill process",
     "killShort": "Kill",
     "cleanShort": "Clean",

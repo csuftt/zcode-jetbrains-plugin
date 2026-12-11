@@ -108,7 +108,7 @@
     "refresh": "刷新",
     "groupAppServer": "常驻进程",
     "groupOrphan": "疑似孤立进程",
-    "roleEnhance": "润色进程",
+    "roleEnhance": "轻任务进程",
     "kill": "结束进程",
     "killShort": "结束",
     "cleanShort": "清理",
