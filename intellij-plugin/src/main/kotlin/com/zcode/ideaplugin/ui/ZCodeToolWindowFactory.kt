@@ -548,8 +548,12 @@ class ZCodeToolWindowFactory : ToolWindowFactory, DumbAware {
                 } else {
                     message("dialog.closeTab.normal", tabName)
                 }
-                // 自建对话框替代平台 Messages.showYesNoDialog（恒居中）：定位到点击处附近（见类注释）
-                val dialog = CloseTabConfirmDialog(project, dialogMessage, message("dialog.closeTab.title"))
+                // 自建对话框替代平台 Messages.showYesNoDialog（恒居中）；固定锚定标签行右下
+                // （锚 = 选中标签内容组件，整条「关闭其他标签页」链每个确认框停同一位置）——
+                // 此前锚实时鼠标：首个弹窗随右键菜单项显偏，链式确认每关一个向右下累计漂移
+                val anchor = cm.selectedContent?.component?.takeIf { it.isShowing }
+                    ?: cm.component.takeIf { it.isShowing }
+                val dialog = CloseTabConfirmDialog(project, dialogMessage, message("dialog.closeTab.title"), anchor)
                 if (!dialog.showAndGet()) {
                     event.consume()
                 }
