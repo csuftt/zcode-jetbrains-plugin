@@ -18,8 +18,14 @@ import java.util.concurrent.atomic.AtomicLong
 import kotlin.concurrent.thread
 
 /**
- * L1-L5 relay 客户端：device 角色长连云端 relay（wss://zcode.z.ai/ws），
- * 承载 register/auth 状态机、10s 心眺、断线重连、data 信封路由与 rpc-frame 分片。
+ * L1-L5 relay 客户端（V2 协议，2026-12-14 随官方 4.2.0 迁移）：device 角色长连云端
+ * relay（wss://zcode.z.ai/api/v1/remote/ws2?token=&mid=）。V2 与 V1 的差异集中在
+ * L1/L2：注册改走 HTTP（POST /api/v1/remote/device）、WS 握手带短时设备 token
+ * （POST /api/v1/remote/token 换取）、auth_init 不再带 pass_hash/role、client_ts
+ * 改秒、心跳 5s/看门狗 15s、KICKED 首次自动重连（60s 内二次才停机）、AUTH_FAILED
+ * 自动删旧重注册一次。L3-L6（data 信封/rpc-frame/channel）与 V1 逐字节兼容。
+ *
+ * JWT 由 [jwtProvider] 提供（宿主从 CLI credentials.json 的 zcodejwttoken 现取）。
  *
  * L6 channel 语义由宿主通过 handler 实现（见 RemoteChannelRouter）。
  *
@@ -28,7 +34,7 @@ import kotlin.concurrent.thread
  *
  * 使用方式：
  * ```
- * val client = RelayClient(config, credentials)
+ * val client = RelayClient(config, credentials, jwtProvider = { ... })
  * client.onPayload = { payload, sender -> ... }
  * client.onChannelRequest = { bridge, req, responder -> ... }
  * client.connect()
@@ -39,7 +45,12 @@ import kotlin.concurrent.thread
 class RelayClient(
     val config: RelayConfig,
     @Volatile var credentials: RelayCredentials,
+    /** Z.ai 账号 JWT 提供者（credentials.json 的 zcodejwttoken；V2 全链鉴权前提）。
+     *  每次 connect 现取——CLI 后台会轮换该 token，读旧值会 401。 */
+    private val jwtProvider: () -> String?,
     private val transportFactory: TransportFactory = JdkWebSocketTransportFactory(),
+    /** V2 HTTP 面（register/token/delete）；测试注入 fake */
+    private val httpApi: RelayV2Http = RelayHttpApi(config.origin),
 ) : AutoCloseable {
 
     data class RelayConfig(
@@ -48,7 +59,8 @@ class RelayClient(
         val deviceName: String = "ZCode JetBrains",
         val appVersion: String = Relay.APP_VERSION,
         val platform: String = "win32",
-        /** 重连退避序列（ms）；空 = 不自动重连 */
+        /** 重连退避序列（ms）；空 = 不自动重连（官方 V2 为指数 1s→30s±20% jitter，
+         *  见 scheduleReconnect 内建序列——此数组仅作「是否自动重连」开关保留） */
         val reconnectBackoffMs: LongArray = longArrayOf(1_000, 3_000, 10_000, 30_000, 60_000),
     )
 
@@ -115,6 +127,27 @@ class RelayClient(
     private val dispatchedMessages = BoundedKeySet()
     private var reconnectAttempt = 0
 
+    /** 下次 connect 强制重注册（AUTH_FAILED 自愈：删旧 sid 注册新 sid，官方 registrationPending 同语义） */
+    @Volatile private var forceReRegister = false
+
+    /** 已尝试过一次 AUTH_FAILED 重注册（官方 registrationRetried：防无限循环） */
+    @Volatile private var registrationRetried = false
+
+    /** 最近一次非 retryable 失败文本（auth-required 等，供宿主展示） */
+    @Volatile var lastErrorText: String? = null
+
+    /** 最近一次 KICKED 时刻（官方 kickedDelay：60s 内二次 KICKED 才停机） */
+    @Volatile private var lastKickAt: Long = 0
+
+    /** 最近一次成功注册时刻（传播窗口判据，见 handleKicked） */
+    @Volatile private var lastRegisteredAt: Long = 0
+
+    /** 注册传播窗口：注册后此内的 KICKED/握手失败按「新 sid 未传播」对待不停机 */
+    private val REGISTRATION_PROPAGATION_WINDOW_MS = 2 * 60_000L
+
+    /** 认证成功后下一轮重连用短随机间隔（官方 spreadNext：0~1.5s，防闪断整轮退避） */
+    @Volatile private var spreadNext = false
+
     /**
      * 每个活跃 bridge 的出站上下文。手机侧 acceptPayload 会校验帧的
      * bridgeGeneration/recoveryId 与 bridge-open 一致（eun identity 校验，
@@ -147,33 +180,58 @@ class RelayClient(
     fun connect() {
         check(!closed) { "client 已关闭" }
         setState(RelayState.CONNECTING)
-        val mid = credentials.deviceMid
-        val url = config.wsUrl + (if (config.wsUrl.contains('?')) "&" else "?") + "mid=" + mid
-        println("[zcode-relay] 连接 $url (header X-Device-ID)")
-        val ws = try {
-            transportFactory.connect(url, mapOf("X-Device-ID" to mid), Listener())
-        } catch (e: Exception) {
-            // 传输建立失败（超时/拒绝/断网）同样进退避重连——此前首连失败只置 ERROR
-            // 不再重试（2026-09-22 审查：scheduleReconnect 仅挂 WS 回调，覆盖不到这里）
-            scheduleReconnect()
-            throw e
-        }
-        webSocket = ws
-        if (credentials.deviceSid != null) {
+        // V2 前置两步 HTTP（对齐官方 transport.start：resolveDeviceSid → getToken → ws2）。
+        // 任一步失败按 retryable 进退避重连；auth-required 不可重试直接上抛（宿主置
+        // ERROR 提示登录态）。JWT 每次 connect 现取，CLI 轮换后自然跟上。
+        val jwt = jwtProvider()?.takeIf { it.isNotBlank() }
+            ?: throw RelayHttpApi.RelayHttpException(
+                RelayHttpApi.RelayHttpException.Reason.AUTH_REQUIRED,
+                "未登录：credentials.json 缺少 zcodejwttoken（请先在 ZCode CLI/桌面端登录）",
+            )
+        try {
+            if (credentials.deviceSid == null || forceReRegister) {
+                if (forceReRegister) {
+                    // sid 被服务端拒（AUTH_FAILED，如账号切换）：官方语义=删旧注册新
+                    credentials.deviceSid?.let { oldSid ->
+                        runCatching { httpApi.deleteDevice(jwt, oldSid) }
+                    }
+                }
+                val sid = httpApi.register(jwt, credentials.deviceMid)
+                credentials = credentials.copy(deviceSid = sid)
+                forceReRegister = false
+                lastRegisteredAt = System.currentTimeMillis()
+                println("[zcode-relay] V2 注册成功 deviceSid=$sid")
+                runCatching { onDeviceRegistered?.invoke(credentials) }
+            }
+            val wsToken = httpApi.deviceToken(jwt)
+            val mid = credentials.deviceMid
+            val url = config.wsUrl + (if (config.wsUrl.contains('?')) "&" else "?") + "token=$wsToken&mid=$mid"
+            println("[zcode-relay] 连接 ${config.wsUrl.substringBefore("?")} (query token+mid)")
+            val ws = try {
+                transportFactory.connect(url, emptyMap(), Listener())
+            } catch (e: Exception) {
+                // 传输建立失败（超时/拒绝/断网）同样进退避重连——此前首连失败只置 ERROR
+                // 不再重试（2026-09-22 审查：scheduleReconnect 仅挂 WS 回调，覆盖不到这里）
+                scheduleReconnect()
+                throw e
+            }
+            webSocket = ws
             sendAuthInit()
-        } else {
-            setState(RelayState.REGISTERING)
-            sendJson(buildJsonObject {
-                put("type", Relay.TYPE_DEVICE_REGISTER_INIT)
-                put("device_mid", mid)
-                put("pass_hash", credentials.passHash)
-                put("meta", buildJsonObject {
-                    put("platform", config.platform)
-                    put("version", config.appVersion)
-                    put("name", config.deviceName)
-                })
-                put("client_ts", System.currentTimeMillis())
-            })
+        } catch (e: RelayHttpApi.RelayHttpException) {
+            if (e.reason == RelayHttpApi.RelayHttpException.Reason.AUTH_REQUIRED) {
+                // 登录态失效不可自愈：停机（closed 置位阻断重连），宿主决策
+                lastErrorText = e.message
+                closed = true
+                setState(RelayState.CLOSED)
+                runCatching { onRelayError?.invoke("auth-required", e.message) }
+            } else {
+                lastErrorText = e.message
+                scheduleReconnect()
+                if (!e.retryable) {
+                    runCatching { onRelayError?.invoke("relay-unavailable", e.message) }
+                }
+            }
+            throw e
         }
     }
 
@@ -189,6 +247,7 @@ class RelayClient(
     // ============ 发送 ============
 
     private fun sendJson(obj: JsonObject) {
+        if (closed) return // 终态后帧泵仍可能有在途队列，静默丢弃防 Output closed 刷屏
         val ws = webSocket ?: return
         val text = json.encodeToString(JsonObject.serializer(), obj)
         synchronized(sendLock) {
@@ -200,12 +259,12 @@ class RelayClient(
         }
     }
 
-    /** 发送 L4 控制面 payload（data 信封） */
+    /** 发送 L4 控制面 payload（data 信封；client_ts 秒，V2 官方同款） */
     fun sendPayload(payload: JsonObject) {
         sendJson(buildJsonObject {
             put("type", Relay.TYPE_DATA)
             put("payload", payload)
-            put("client_ts", System.currentTimeMillis())
+            put("client_ts", System.currentTimeMillis() / 1000)
         })
     }
 
@@ -243,14 +302,14 @@ class RelayClient(
         setState(RelayState.AUTHENTICATING)
         sendJson(buildJsonObject {
             put("type", Relay.TYPE_AUTH_INIT)
-            put("role", "device")
             put("device_sid", credentials.deviceSid)
             put("meta", buildJsonObject {
                 put("platform", config.platform)
                 put("version", config.appVersion)
                 put("name", config.deviceName)
             })
-            put("client_ts", System.currentTimeMillis())
+            // V2 官方 client_ts 为秒（floor(Date.now()/1e3)），毫秒是 V1 旧形态
+            put("client_ts", System.currentTimeMillis() / 1000)
         })
     }
 
@@ -323,43 +382,23 @@ class RelayClient(
 
     private fun handleSignal(text: String) {
         lastInboundAt = System.currentTimeMillis() // 任何入站帧（含 error）都是连接活性证据
+        if (System.getProperty("zcode.relay.frameLog") == "true") println("[zcode-relay] ← $text".take(400))
         val msg = json.parseToJsonElement(text).jsonObject
         when (msg["type"]?.let { (it as? JsonPrimitive)?.content }) {
-            Relay.TYPE_DEVICE_REGISTER_ACK -> {
+            // V2：注册/challenge 均已改走 HTTP，WS 内收到旧帧类型属服务端异常，静默
+            Relay.TYPE_AUTH_ACK -> {
+                // 官方守卫：仅 authenticating 态且 device_sid 匹配才受理
+                if (state != RelayState.AUTHENTICATING) return
                 val sid = (msg["device_sid"] as? JsonPrimitive)?.content
-                if (sid.isNullOrBlank()) {
-                    println("[zcode-relay] register_ack 缺 device_sid")
-                    return
-                }
-                credentials = credentials.copy(deviceSid = sid)
-                println("[zcode-relay] 注册成功 deviceSid=$sid")
-                runCatching { onDeviceRegistered?.invoke(credentials) }
-                sendAuthInit()
+                if (sid != null && sid != credentials.deviceSid) return
+                // 认证成功：允许后续过期 sid 再自愈一次（长驻宿主与官方桌面端生命
+                // 周期不同——IDE 会话常驻数日，side 失效不能锁死到重启）
+                registrationRetried = false
+                reconnectAttempt = 0 // 会话真正建立：退避归零（否则闪断几次后每次都等 30s）
+                spreadNext = true
+                applyPairStatus(msg)
             }
-            Relay.TYPE_AUTH_CHALLENGE -> {
-                val nonce = (msg["nonce"] as? JsonPrimitive)?.content ?: return
-                val sid = credentials.deviceSid ?: return
-                val proof = RelayCrypto.calculateProof(credentials.passHash, nonce, "device", sid)
-                sendJson(buildJsonObject {
-                    put("type", Relay.TYPE_AUTH_RESPONSE)
-                    put("device_sid", sid)
-                    put("proof", proof)
-                    put("client_ts", System.currentTimeMillis())
-                })
-            }
-            Relay.TYPE_AUTH_ACK, Relay.TYPE_PAIR_STATUS_ACK -> {
-                when ((msg["pair_status"] as? JsonPrimitive)?.content) {
-                    "matched" -> {
-                        reconnectAttempt = 0 // 会话真正建立：退避归零（否则闪断几次后每次都等 60s）
-                        setState(RelayState.PAIRED)
-                    }
-                    "waiting" -> {
-                        reconnectAttempt = 0
-                        setState(RelayState.WAITING_TERMINAL)
-                    }
-                    else -> setState(RelayState.AUTHENTICATING)
-                }
-            }
+            Relay.TYPE_PAIR_STATUS_ACK -> applyPairStatus(msg)
             Relay.TYPE_DATA -> {
                 val payload = msg["payload"] as? JsonObject ?: return
                 handleDataPayload(payload)
@@ -368,16 +407,82 @@ class RelayClient(
                 val code = (msg["code"] as? JsonPrimitive)?.content
                 val message = (msg["message"] as? JsonPrimitive)?.content
                 println("[zcode-relay] relay error code=$code message=$message")
-                if (code == Relay.ERR_KICKED) {
-                    setState(RelayState.KICKED)
-                    closed = true // 被顶号不重连（宿主决策提示用户）
-                    runCatching { webSocket?.abort() }
+                when (code) {
+                    Relay.ERR_KICKED -> handleKicked(message)
+                    Relay.ERR_AUTH_FAILED -> {
+                        // sid 被服务端拒（账号切换/服务端清算）：删旧注册新自愈一次
+                        // （官方 registrationRetried 单次防循环，2026-12-14 对齐）
+                        if (!registrationRetried) {
+                            registrationRetried = true
+                            forceReRegister = true
+                            scheduleReconnect(0)
+                        } else {
+                            setState(RelayState.KICKED)
+                            closed = true
+                            runCatching { webSocket?.abort() }
+                            webSocket = null
+                            runCatching { onRelayError?.invoke(code, message ?: "AUTH_FAILED") }
+                                .onFailure { println("[zcode-relay] onRelayError 异常: ${it.message}") }
+                        }
+                    }
+                    // INTERNAL / DEVICE_OFFLINE：官方按可重试处理（退避重连，不惊动 UI）
+                    Relay.ERR_INTERNAL, Relay.ERR_DEVICE_OFFLINE -> scheduleReconnect()
+                    else -> {
+                        // WRONG_PARAM 等未知错误：按官方语义不可重试——断连上抛宿主决策
+                        closed = true
+                        runCatching { webSocket?.abort() }
+                        webSocket = null
+                        runCatching { onRelayError?.invoke(code, message) }
+                            .onFailure { println("[zcode-relay] onRelayError 异常: ${it.message}") }
+                    }
                 }
-                runCatching { onRelayError?.invoke(code, message) }
-                    .onFailure { println("[zcode-relay] onRelayError 异常: ${it.message}") }
             }
             else -> Unit // 其余信令静默
         }
+    }
+
+    /** pair_status 落状态机（auth_ack / pair_status_ack 共用，官方 Mw 同构） */
+    private fun applyPairStatus(msg: JsonObject) {
+        when ((msg["pair_status"] as? JsonPrimitive)?.content) {
+            "matched" -> {
+                reconnectAttempt = 0
+                setState(RelayState.PAIRED)
+            }
+            "waiting" -> setState(RelayState.WAITING_TERMINAL)
+            else -> setState(RelayState.AUTHENTICATING)
+        }
+    }
+
+    /**
+     * KICKED 处理（官方 kickedDelay 语义，2026-12-14 对齐）：首次被顶 2~5s 后自动
+     * 重连（多页面互顶是常态，V1 的「被顶即停机」放大成用户手动重连）；60s 内
+     * 二次被顶判真冲突停机。reconnectBackoffMs 空（测试/宿主禁用自动重连）保持
+     * V1 行为立即停机。
+     */
+    private fun handleKicked(message: String?) {
+        val now = System.currentTimeMillis()
+        val suppressed = lastKickAt != 0L && now - lastKickAt < Relay.TERMINAL_CHURN_WINDOW_MS
+        // 注册传播窗口（2026-12-14 真机定案）：注册后 ~2min 内的 KICKED 可能是「新
+        // sid 未传播到 relay 会话层」而非真互顶（实测新 sid 注册后连接稳定被踢 35s+，
+        // 同 sid 稍后复连即稳定）——窗口内不停机保持退避重试，让自愈链骑过传播期
+        val inPropagationWindow = lastRegisteredAt != 0L &&
+            now - lastRegisteredAt < REGISTRATION_PROPAGATION_WINDOW_MS
+        if (config.reconnectBackoffMs.isEmpty() || (suppressed && !inPropagationWindow)) {
+            lastKickAt = now
+            setState(RelayState.KICKED)
+            closed = true
+            runCatching { webSocket?.abort() }
+            webSocket = null // 终态后帧泵/心跳不再往死 socket 发送（Output closed 刷屏根因）
+            runCatching { onRelayError?.invoke(Relay.ERR_KICKED, message ?: "KICKED") }
+                .onFailure { println("[zcode-relay] onRelayError 异常: ${it.message}") }
+            return
+        }
+        if (inPropagationWindow) {
+            println("[zcode-relay] KICKED 于注册传播窗口内，保持重试（可能是新 sid 未传播）")
+        }
+        lastKickAt = now
+        reconnectAttempt = 0
+        scheduleReconnect(2_000 + (Math.random() * 3_001).toLong())
     }
 
     private fun handleDataPayload(payload: JsonObject) {
@@ -484,9 +589,12 @@ class RelayClient(
 
     fun startHeartbeat() {
         if (heartbeatThread?.isAlive == true) return
+        // 诊断开关：zcode.relay.heartbeatIntervalMs 可覆写周期（2026-12-14 判别 KICKED 触发源用）
+        val interval = System.getProperty("zcode.relay.heartbeatIntervalMs")?.toLongOrNull()
+            ?: Relay.HEARTBEAT_INTERVAL_MS
         heartbeatThread = thread(isDaemon = true, name = "zcode-relay-heartbeat") {
             while (!closed) {
-                Thread.sleep(Relay.HEARTBEAT_INTERVAL_MS)
+                Thread.sleep(interval)
                 if (closed) return@thread
                 // 半开检测：TCP 静默断开时 onClose/onError 不触发、sendJson 照常进缓冲，
                 // 状态机从此停摆——relay 侧 device 僵死会连累所有新 terminal 被 30s 清理
@@ -499,27 +607,50 @@ class RelayClient(
                     }
                 }
                 if (credentials.deviceSid != null &&
-                    (state == RelayState.PAIRED || state == RelayState.WAITING_TERMINAL)
+                    (state == RelayState.PAIRED || state == RelayState.WAITING_TERMINAL) &&
+                    // 诊断开关：zcode.relay.heartbeatDisabled=true 时只保活性检测不发 query
+                    // （判别「WAITING 被 KICKED 与 pair_status_query 相关」用，2026-12-14）
+                    System.getProperty("zcode.relay.heartbeatDisabled") != "true"
                 ) {
                     sendJson(buildJsonObject {
                         put("type", Relay.TYPE_PAIR_STATUS_QUERY)
-                        put("device_sid", credentials.deviceSid)
-                        put("client_ts", System.currentTimeMillis())
+                        put("client_ts", System.currentTimeMillis() / 1000)
                     })
                 }
             }
         }
     }
 
-    private fun scheduleReconnect() {
+    /**
+     * 下一轮退避（官方 WebRemoteControlV2RetryPolicy 语义）：指数 1s×2^n 封顶 30s
+     * 带 ±20% jitter；认证成功后一轮（spreadNext）走 0~1.5s 短随机。原配置数组
+     * [RelayConfig.reconnectBackoffMs] 仅保留「空=禁用自动重连」开关语义。
+     */
+    private fun nextBackoffMs(): Long {
+        if (spreadNext) {
+            spreadNext = false
+            return (Math.random() * 1_500).toLong()
+        }
+        val exp = reconnectAttempt.coerceAtMost(16)
+        val raw = minOf(30_000L, 1_000L * (1L shl exp))
+        val jitter = (raw * 0.2).toLong()
+        reconnectAttempt++
+        return minOf(30_000L, raw - jitter / 2 + (Math.random() * (jitter + 1)).toLong())
+    }
+
+    private fun scheduleReconnect(delayMs: Long = nextBackoffMs()) {
         if (closed || reconnecting) return
         if (config.reconnectBackoffMs.isEmpty()) return
         reconnecting = true
-        val delay = config.reconnectBackoffMs[reconnectAttempt.coerceAtMost(config.reconnectBackoffMs.size - 1)]
-        reconnectAttempt++
-        println("[zcode-relay] ${delay}ms 后重连（第 $reconnectAttempt 次）")
+        // 官方 scheduleReconnect 第一件事是 closeSocket()——**必须先断旧连接再等**：
+        // 等待期旧 socket 占着 relay 槽位，新连接上来即被 KICKED，两次 KICKED 触发
+        // 60s 抑制终态停机（2026-12-14 真机：刷新页面后 INTERNAL→重连→自踢→停机
+        // 全链实锤，僵尸 socket 的 auth_ack 还会竞态污染状态机）
+        runCatching { webSocket?.abort() }
+        webSocket = null
+        println("[zcode-relay] ${delayMs}ms 后重连（第 ${reconnectAttempt + 1} 次）")
         thread(isDaemon = true, name = "zcode-relay-reconnect") {
-            Thread.sleep(delay)
+            Thread.sleep(delayMs)
             reconnecting = false
             if (closed) return@thread
             runCatching { connect() }
@@ -531,10 +662,14 @@ class RelayClient(
     }
 }
 
-/** 生产传输：JDK HttpClient WebSocket（header 注入 + 3s 连接超时）。
+/** 生产传输：JDK HttpClient WebSocket（3s TCP 连接超时 + 15s 握手护栏）。
  *  proxySelector 非 null 时挂上——relay WS 由插件进程直发，代理环境下直连不通
  *  （须走共享 setting.json 的 httpProxy，与额度 monitor HTTP 同源同规则）；
- *  null 时不设置，走 JVM 默认 ProxySelector（行为不变） */
+ *  null 时不设置，走 JVM 默认 ProxySelector（行为不变）。
+ *  15s 握手护栏对齐官方 handshakeTimer（15e3）：JDK buildAsync 在服务端收下 TCP
+ *  却不回 101 时会无限挂起，无护栏会卡死重连线程。V2 握手 query 已带 token+mid，
+ *  不再注 X-Device-ID 头；官方 ws 客户端开 perMessageDeflate，JDK 不支持该扩展
+ *  （协商降级为不压缩，服务端按 RFC 6455 应容忍，真机冒烟验证）。 */
 class JdkWebSocketTransportFactory(
     private val proxySelector: java.net.ProxySelector? = null,
 ) : RelayClient.TransportFactory {
@@ -547,7 +682,9 @@ class JdkWebSocketTransportFactory(
             .newWebSocketBuilder()
             .connectTimeout(Duration.ofSeconds(3))
         for ((k, v) in headers) builder.header(k, v)
-        return builder.buildAsync(URI.create(url), listener).join()
+        return builder.buildAsync(URI.create(url), listener)
+            .orTimeout(15, java.util.concurrent.TimeUnit.SECONDS)
+            .join()
     }
 }
 

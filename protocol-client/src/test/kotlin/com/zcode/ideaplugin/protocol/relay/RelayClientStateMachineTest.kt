@@ -5,6 +5,8 @@ import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
+import kotlinx.serialization.json.longOrNull
 import kotlinx.serialization.json.put
 import java.net.http.WebSocket
 import java.util.concurrent.CompletableFuture
@@ -12,10 +14,12 @@ import java.util.concurrent.CompletionStage
 import java.util.concurrent.LinkedBlockingQueue
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
 /**
- * 状态机与 L4/L6 路由测试：fake WebSocket 驱动 register→auth→paired→payload→channel 全链。
+ * V2 状态机与 L4/L6 路由测试：fake HTTP（register/token）+ fake WebSocket 驱动
+ * register→token→ws2→auth_init→paired→payload→channel 全链。
  */
 class RelayClientStateMachineTest {
 
@@ -47,6 +51,26 @@ class RelayClientStateMachineTest {
         override fun abort() {}
     }
 
+    /** fake V2 HTTP：记录调用，register 按调用序发 sid-r1/sid-r2… */
+    private class FakeHttp : RelayV2Http {
+        val registers = ArrayList<Pair<String, String>>() // (jwt, deviceMid)
+        val tokens = ArrayList<String>()
+        val deletes = ArrayList<Pair<String, String>>() // (jwt, deviceSid)
+        var registerCount = 0
+
+        override fun register(jwt: String, deviceMid: String): String {
+            registers.add(jwt to deviceMid)
+            return "sid-r${++registerCount}"
+        }
+        override fun deviceToken(jwt: String): String {
+            tokens.add(jwt)
+            return "tok-${tokens.size}"
+        }
+        override fun deleteDevice(jwt: String, deviceSid: String) {
+            deletes.add(jwt to deviceSid)
+        }
+    }
+
     private val json = Json { ignoreUnknownKeys = true }
 
     private fun sentType(text: String): String? =
@@ -58,34 +82,46 @@ class RelayClientStateMachineTest {
             json.parseToJsonElement(text).jsonObject["payload"]?.jsonObject
         }.getOrNull()
 
+    private fun sentSignal(text: String): JsonObject =
+        json.parseToJsonElement(text).jsonObject
+
+    /** V2 标准装配：jwt 恒定 + fake http + fake ws（fake.onOpen 同步回调模拟握手成功） */
+    private fun assemble(
+        credentials: RelayCredentials,
+        backoff: LongArray = longArrayOf(),
+        ws: FakeWebSocket = FakeWebSocket(),
+        http: FakeHttp = FakeHttp(),
+    ): RelayClient = RelayClient(
+        config = RelayClient.RelayConfig(deviceName = "test-ide", reconnectBackoffMs = backoff),
+        credentials = credentials,
+        jwtProvider = { "jwt-test" },
+        transportFactory = { _, _, listener -> ws.listener = listener; listener.onOpen(ws); ws },
+        httpApi = http,
+    )
+
     @Test
-    fun `register 到 paired 全流程`() {
-        val ws = FakeWebSocket()
-        val client = RelayClient(
-            config = RelayClient.RelayConfig(deviceName = "test-ide", reconnectBackoffMs = longArrayOf()),
-            credentials = RelayCredentials(deviceMid = "mid-x", deviceSid = null, passHash = "hash-x"),
-            transportFactory = { _, _, listener -> ws.listener = listener; listener.onOpen(ws); ws },
-        )
+    fun `V2 全流程 register 后 auth_init 到 paired`() {
+        val ws = FakeWebSocket(); val http = FakeHttp()
+        val client = assemble(RelayCredentials(deviceMid = "mid-x", deviceSid = null, passHash = ""), ws = ws, http = http)
         val states = ArrayList<RelayState>()
         client.onStateChange = { states.add(it) }
         var registered: RelayCredentials? = null
         client.onDeviceRegistered = { registered = it }
 
         client.connect()
-        // 1) register_init 已发
-        assertEquals(Relay.TYPE_DEVICE_REGISTER_INIT, sentType(ws.sent.poll()))
-        // 2) relay 回 register_ack → 客户端应发 auth_init 并回调持久化
-        ws.fireText("""{"type":"device_register_ack","device_sid":"sid-1"}""")
-        assertEquals("sid-1", registered?.deviceSid)
-        assertEquals(Relay.TYPE_AUTH_INIT, sentType(ws.sent.poll()))
-        // 3) challenge → proof 应答
-        ws.fireText("""{"type":"auth_challenge","nonce":"n1"}""")
-        val resp = ws.sent.poll()
-        assertEquals(Relay.TYPE_AUTH_RESPONSE, sentType(resp))
-        val proof = json.parseToJsonElement(resp).jsonObject["proof"].let { (it as kotlinx.serialization.json.JsonPrimitive).content }
-        assertEquals(RelayCrypto.calculateProof("hash-x", "n1", "device", "sid-1"), proof)
-        // 4) auth_ack waiting → WAITING_TERMINAL；matched → PAIRED
-        ws.fireText("""{"type":"auth_ack","pair_status":"waiting"}""")
+        // 1) 无 sid：先 HTTP 注册（Bearer jwt），再 token，再 auth_init
+        assertEquals(listOf("jwt-test" to "mid-x"), http.registers)
+        assertEquals("sid-r1", registered?.deviceSid)
+        assertEquals("jwt-test", http.tokens.single())
+        val authInit = sentSignal(ws.sent.poll())
+        assertEquals(Relay.TYPE_AUTH_INIT, authInit["type"]?.jsonPrimitive?.content)
+        assertEquals("sid-r1", authInit["device_sid"]?.jsonPrimitive?.content)
+        assertNull(authInit["role"], "V2 auth_init 不再带 role")
+        // client_ts 为秒（官方 floor(now/1e3)）
+        val ts = authInit["client_ts"]?.jsonPrimitive?.longOrNull
+        assertTrue(ts != null && Math.abs(ts - System.currentTimeMillis() / 1000) < 10, "client_ts 须为秒: $ts")
+        // 2) auth_ack waiting → WAITING_TERMINAL；pair_status_ack matched → PAIRED
+        ws.fireText("""{"type":"auth_ack","device_sid":"sid-r1","pair_status":"waiting"}""")
         assertEquals(RelayState.WAITING_TERMINAL, client.currentState)
         ws.fireText("""{"type":"pair_status_ack","pair_status":"matched"}""")
         assertEquals(RelayState.PAIRED, client.currentState)
@@ -94,33 +130,123 @@ class RelayClientStateMachineTest {
     }
 
     @Test
-    fun `KICKED 不再重连`() {
+    fun `V2 WS URL 携带 token 与 mid query`() {
         val ws = FakeWebSocket()
-        var reconnected = false
+        var capturedUrl: String? = null
         val client = RelayClient(
-            config = RelayClient.RelayConfig(reconnectBackoffMs = longArrayOf(10)),
-            credentials = RelayCredentials(deviceMid = "m", deviceSid = "s", passHash = "h"),
-            transportFactory = { _, _, listener -> ws.listener = listener; listener.onOpen(ws); ws },
+            config = RelayClient.RelayConfig(deviceName = "test-ide", reconnectBackoffMs = longArrayOf()),
+            credentials = RelayCredentials(deviceMid = "mid-x", deviceSid = "sid-stored", passHash = ""),
+            jwtProvider = { "jwt-test" },
+            transportFactory = { url, _, listener ->
+                capturedUrl = url; ws.listener = listener; listener.onOpen(ws); ws
+            },
+            httpApi = FakeHttp(),
         )
-        client.onRelayError = { code, _ -> if (code == Relay.ERR_KICKED) reconnected = true }
+        client.connect()
+        val url = capturedUrl ?: throw AssertionError("transport 未收到 url")
+        assertTrue(url.startsWith("wss://zcode.z.ai/api/v1/remote/ws2?"), url)
+        assertTrue(url.contains("token=tok-1"), url)
+        assertTrue(url.contains("mid=mid-x"), url)
+        client.close()
+    }
+
+    @Test
+    fun `AUTH_FAILED 自愈 删旧注册新一次`() {
+        val ws = FakeWebSocket(); val http = FakeHttp()
+        val client = assemble(
+            RelayCredentials(deviceMid = "m", deviceSid = "sid-old", passHash = ""),
+            backoff = longArrayOf(10),
+            ws = ws, http = http,
+        )
+        client.connect()
+        assertEquals(Relay.TYPE_AUTH_INIT, sentType(ws.sent.poll()))
+        // 服务端拒旧 sid（账号切换）→ 自动删旧注册新重连
+        ws.fireText("""{"type":"error","code":"AUTH_FAILED","message":"unknown device"}""")
+        Thread.sleep(150) // 退避 10ms 后重连
+        assertEquals(listOf("jwt-test" to "sid-old"), http.deletes, "旧 sid 须先删")
+        assertEquals(1, http.registers.size, "只重注册一次（本用例初始 connect 走存量 sid，未注册）")
+        assertEquals("sid-r1", client.credentials.deviceSid)
+        // 第二次连接的 auth_init 用新 sid
+        val authInit = sentSignal(ws.sent.poll())
+        assertEquals("sid-r1", authInit["device_sid"]?.jsonPrimitive?.content)
+        // 再收 AUTH_FAILED 不再循环（registrationRetried 已置位）→ 停机上抛
+        var surfaced: String? = null
+        client.onRelayError = { code, _ -> surfaced = code }
+        ws.fireText("""{"type":"error","code":"AUTH_FAILED","message":"again"}""")
+        assertEquals(RelayState.KICKED, client.currentState, "二次 AUTH_FAILED 停机")
+        assertEquals(Relay.ERR_AUTH_FAILED, surfaced)
+        client.close()
+    }
+
+    @Test
+    fun `KICKED 禁用自动重连时停机不重连`() {
+        val ws = FakeWebSocket()
+        val client = assemble(
+            RelayCredentials(deviceMid = "m", deviceSid = "s", passHash = ""),
+            backoff = longArrayOf(),
+            ws = ws,
+        )
         client.connect()
         assertEquals(Relay.TYPE_AUTH_INIT, sentType(ws.sent.poll()))
         ws.fireText("""{"type":"error","code":"KICKED","message":"kicked by relay"}""")
         assertEquals(RelayState.KICKED, client.currentState)
-        assertTrue(reconnected)
         Thread.sleep(60) // backoff 10ms 后不应产生重连动作
         assertTrue(ws.sent.isEmpty(), "KICKED 后不应再发任何帧")
         client.close()
     }
 
     @Test
+    fun `注册传播窗口内连续 KICKED 不停机保持重试`() {
+        // 2026-12-14 真机定案：新 sid 注册后 ~2min 内 KICKED 可能是服务端集群传播
+        // 延迟（实测连接稳定被踢 35s+，同 sid 稍后复连即稳定）——窗口内不得停机，
+        // 否则自愈链（AUTH_FAILED→删旧注册新）刚注册完就被误判互顶停机
+        val ws = FakeWebSocket(); val http = FakeHttp()
+        val client = assemble(
+            RelayCredentials(deviceMid = "m", deviceSid = null, passHash = ""),
+            backoff = longArrayOf(10),
+            ws = ws, http = http,
+        )
+        client.connect()
+        ws.sent.poll() // auth_init
+        // 注册刚完成（传播窗口内）：连续两次 KICKED 都应保持重连
+        ws.fireText("""{"type":"error","code":"KICKED","message":"k1"}""")
+        Thread.sleep(5_600) // kicked 延迟 2~5s + 退避
+        assertEquals(RelayState.AUTHENTICATING, client.currentState, "第一次 KICKED 应自动重连")
+        ws.sent.poll() // auth_init（重连后）
+        ws.fireText("""{"type":"error","code":"KICKED","message":"k2"}""")
+        Thread.sleep(5_600)
+        assertEquals(RelayState.AUTHENTICATING, client.currentState, "传播窗口内二次 KICKED 不得停机")
+        assertEquals(1, http.registers.size, "窗口内不应重复注册")
+        client.close()
+    }
+
+    @Test
+    fun `INTERNAL 与 DEVICE_OFFLINE 静默重连不惊动宿主`() {
+        val ws = FakeWebSocket()
+        val client = assemble(
+            RelayCredentials(deviceMid = "m", deviceSid = "s", passHash = ""),
+            backoff = longArrayOf(10),
+            ws = ws,
+        )
+        var relayError: String? = null
+        client.onRelayError = { code, _ -> relayError = code }
+        client.connect()
+        assertEquals(Relay.TYPE_AUTH_INIT, sentType(ws.sent.poll()))
+        ws.fireText("""{"type":"error","code":"INTERNAL","message":"x"}""")
+        Thread.sleep(150)
+        assertNull(relayError, "INTERNAL 静默重连，不上抛")
+        assertEquals(RelayState.AUTHENTICATING, client.currentState)
+        ws.sent.poll() // auth_init（重连后）
+        ws.fireText("""{"type":"error","code":"DEVICE_OFFLINE","message":"y"}""")
+        Thread.sleep(150)
+        assertNull(relayError, "DEVICE_OFFLINE 静默重连，不上抛")
+        client.close()
+    }
+
+    @Test
     fun `L4 控制面 payload 进 onPayload 且 sender 可应答`() {
         val ws = FakeWebSocket()
-        val client = RelayClient(
-            config = RelayClient.RelayConfig(reconnectBackoffMs = longArrayOf()),
-            credentials = RelayCredentials(deviceMid = "m", deviceSid = "s", passHash = "h"),
-            transportFactory = { _, _, listener -> ws.listener = listener; listener.onOpen(ws); ws },
-        )
+        val client = assemble(RelayCredentials(deviceMid = "m", deviceSid = "s", passHash = ""), ws = ws)
         val received = ArrayList<String>()
         client.onPayload = { payload, sender ->
             received.add((payload["zcode_type"] as? kotlinx.serialization.json.JsonPrimitive)?.content ?: "?")
@@ -134,7 +260,7 @@ class RelayClientStateMachineTest {
         }
         client.connect()
         assertEquals(Relay.TYPE_AUTH_INIT, sentType(ws.sent.poll()), "connect 先发 auth_init")
-        ws.fireText("""{"type":"data","payload":{"zcode_type":"bootstrap-request","requestId":"r1"},"client_ts":1}""")
+        ws.fireText("""{"type":"data","payload":{"zcode_type":"bootstrap-request","requestId":"r1"},"server_ts":1}""")
         assertEquals(listOf(Relay.PAYLOAD_BOOTSTRAP_REQUEST), received)
         val reply = ws.sent.poll()
         val replyPayload = sentPayload(reply)!!
@@ -145,11 +271,7 @@ class RelayClientStateMachineTest {
     @Test
     fun `L6 channel 请求解析与应答回传`() {
         val ws = FakeWebSocket()
-        val client = RelayClient(
-            config = RelayClient.RelayConfig(reconnectBackoffMs = longArrayOf()),
-            credentials = RelayCredentials(deviceMid = "m", deviceSid = "s", passHash = "h"),
-            transportFactory = { _, _, listener -> ws.listener = listener; listener.onOpen(ws); ws },
-        )
+        val client = assemble(RelayCredentials(deviceMid = "m", deviceSid = "s", passHash = ""), ws = ws)
         client.onChannelRequest = { _, req, responder ->
             if (req.channel == "zcode-task" && req.method == "echo") {
                 responder.success(req.args.firstOrNull() ?: ChValue.Undefined)
@@ -215,11 +337,7 @@ class RelayClientStateMachineTest {
         // 双订阅烧 v4 槽、快照双推，并触发 H5 恢复链 resync 失败=「重新连接」
         val ws = FakeWebSocket()
         var requests = 0
-        val client = RelayClient(
-            config = RelayClient.RelayConfig(reconnectBackoffMs = longArrayOf()),
-            credentials = RelayCredentials(deviceMid = "m", deviceSid = "s", passHash = "h"),
-            transportFactory = { _, _, listener -> ws.listener = listener; listener.onOpen(ws); ws },
-        )
+        val client = assemble(RelayCredentials(deviceMid = "m", deviceSid = "s", passHash = ""), ws = ws)
         client.onChannelRequest = { _, _, responder -> requests++; responder.success(ChValue.Undefined) }
         client.connect()
         assertEquals(Relay.TYPE_AUTH_INIT, sentType(ws.sent.poll()))
@@ -260,11 +378,7 @@ class RelayClientStateMachineTest {
     @Test
     fun `并发 sendChannelMessage 时 wire 顺序与 messageSeq 分配一致`() {
         val ws = FakeWebSocket()
-        val client = RelayClient(
-            config = RelayClient.RelayConfig(deviceName = "test-ide", reconnectBackoffMs = longArrayOf()),
-            credentials = RelayCredentials(deviceMid = "m", deviceSid = "s", passHash = "h"),
-            transportFactory = { _, _, listener -> ws.listener = listener; listener.onOpen(ws); ws },
-        )
+        val client = assemble(RelayCredentials(deviceMid = "m", deviceSid = "s", passHash = ""), ws = ws)
         client.connect()
         ws.sent.poll() // auth_init
         client.registerBridgeOutbound("br1", 1L, null)

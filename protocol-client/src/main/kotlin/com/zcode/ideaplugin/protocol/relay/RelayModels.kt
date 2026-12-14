@@ -29,12 +29,18 @@ object Relay {
     const val APP_VERSION = "3.14.3"
 
     const val DEFAULT_ORIGIN = "https://zcode.z.ai"
-    val DEFAULT_WS_URL = "wss://zcode.z.ai/ws"
+
+    /**
+     * V2 relay WS 端点（2026-12-14 定案）：旧 `/ws` 已被官方随 4.2.0 客户端下线
+     * （curl 实测 404），新端点要求握手 query 携带短时设备 token（POST
+     * /api/v1/remote/token 换取）与 mid；设备注册也改走 HTTP（见 [RelayHttpApi]）。
+     */
+    val DEFAULT_WS_URL = "wss://zcode.z.ai/api/v1/remote/ws2"
 
     /** 手机 H5 页面（QR 指向；appVersion>=3.4.0 走 v4） */
     const val REMOTE_PAGE = "/remote/v4"
 
-    // ---- L2 信令帧 type ----
+    // ---- L2 信令帧 type（V2：register/challenge 走 HTTP，WS 内只剩 auth/pair/data/error）----
     const val TYPE_DEVICE_REGISTER_INIT = "device_register_init"
     const val TYPE_DEVICE_REGISTER_ACK = "device_register_ack"
     const val TYPE_AUTH_INIT = "auth_init"
@@ -46,11 +52,12 @@ object Relay {
     const val TYPE_DATA = "data"
     const val TYPE_ERROR = "error"
 
-    /** relay error code（KICKED = 同凭据新连接顶掉旧连接） */
+    /** relay error code（KICKED = 同凭据新连接顶掉旧连接；DEVICE_OFFLINE = V2 新增） */
     const val ERR_KICKED = "KICKED"
     const val ERR_AUTH_FAILED = "AUTH_FAILED"
     const val ERR_INTERNAL = "INTERNAL"
     const val ERR_WRONG_PARAM = "WRONG_PARAM"
+    const val ERR_DEVICE_OFFLINE = "DEVICE_OFFLINE"
 
     // ---- L4 控制面 payload zcode_type ----
     const val PAYLOAD_BOOTSTRAP_REQUEST = "bootstrap-request"
@@ -80,14 +87,14 @@ object Relay {
     const val MAX_MESSAGE_BYTES = 16 * 1024 * 1024
     const val MAX_FRAGMENTS = 1024
 
-    /** 心跳周期（探针实测官方 10s；H5 请求无应答 ~10s 断开，应答预算须小于此） */
-    const val HEARTBEAT_INTERVAL_MS = 10_000L
+    /** 心跳周期（V2 官方 5s±1s jitter，WebRemoteControlV2Heartbeat.intervalMs=5e3；
+     *  query 用 pair_status_query，relay 必回 ack） */
+    const val HEARTBEAT_INTERVAL_MS = 5_000L
 
-    /** 心跳活性判定阈值：连续 3 个周期无任何入站帧（relay 对 pair_status_query 必回
-     *  ack，10s 内必有应答）→ 判定 TCP 半开（对端静默消失、onClose/onError 不触发）
-     *  强制重连。实测危害：device 僵死后 relay 对该 pair 的所有新 terminal 30s 清理
-     *  （手机/浏览器页面连上即断，用户感知「重复打开链接一直闪」2026-09-23 实锤） */
-    const val HEARTBEAT_DEAD_MS = 30_000L
+    /** 心跳活性判定阈值（V2 官方 ackTimeoutMs=15s）：超时无任何入站帧 → 判定 TCP 半开
+     *  （对端静默消失、onClose/onError 不触发）强制重连。实测危害：device 僵死后 relay
+     *  对该 pair 的所有新 terminal 30s 清理（手机页面连上即断，2026-09-23 实锤） */
+    const val HEARTBEAT_DEAD_MS = 15_000L
 
     /** terminal 互顶循环判定窗口与阈值：多页面互顶时 H5 零退避重连（KICKED 帧竞速
      *  失败送不到）。实测节奏是「阵发式」——4 次翻转一阵、歇 80s 左右再来（20:50-52

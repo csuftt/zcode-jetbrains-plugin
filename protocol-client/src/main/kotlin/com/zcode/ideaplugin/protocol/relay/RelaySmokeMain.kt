@@ -35,16 +35,20 @@ fun main(args: Array<String>) {
             Path.of("docs/internal/probe/relay-credentials.local.json"),
             Path.of("../docs/internal/probe/relay-credentials.local.json"),
         ).firstOrNull { java.nio.file.Files.exists(it) }
-        ?: throw IllegalArgumentException("未找到凭据文件，用法：main <durationSec> <credentialsJson>")
+    // V2：凭据文件可省（只用于 mid/sid 复用），JWT 走 CLI credentials.json
 
     val json = Json { ignoreUnknownKeys = true }
-    val stored = json.parseToJsonElement(java.nio.file.Files.readString(credPath)).jsonObject
-    fun str(key: String): String? = (stored[key] as? JsonPrimitive)?.content
+    val stored = if (credPath != null && java.nio.file.Files.exists(credPath)) {
+        json.parseToJsonElement(java.nio.file.Files.readString(credPath)).jsonObject
+    } else null
+    fun str(key: String): String? = stored?.get(key)?.let { (it as? JsonPrimitive)?.content }
 
+    // V2：JWT 直接读 CLI credentials.json（AccountProviderBridge 解密管道）；
+    // passHash 体系废弃，凭据文件只剩 mid/sid 复用语义
     var credentials = RelayCredentials(
         deviceMid = str("deviceMid") ?: "kotlin-smoke-${System.currentTimeMillis()}",
         deviceSid = str("deviceSid"),
-        passHash = str("passHash") ?: RelayCrypto.createPassHash(RelayCrypto.createPassword()),
+        passHash = "",
     )
     val mockWorkspacePath = (args.getOrNull(2) ?: "G:\\smoke\\workspace").replace('\\', '/')
     println("[smoke] 凭据: mid=${credentials.deviceMid} sid=${credentials.deviceSid ?: "(register 分配)"}")
@@ -81,11 +85,15 @@ fun main(args: Array<String>) {
     val client = RelayClient(
         config = RelayClient.RelayConfig(deviceName = "ZCode-Host-Smoke"),
         credentials = credentials,
+        jwtProvider = {
+            com.zcode.ideaplugin.protocol.AccountProviderBridge
+                .readCredentialEntries()["zcodejwttoken"]
+        },
     )
     client.onDeviceRegistered = { credentials = it }
     client.onStateChange = { state ->
         if (state == RelayState.WAITING_TERMINAL && credentials.deviceSid != null) {
-            println("\n[smoke] QR URL（手机/浏览器扫码配对；含敏感 passHash 勿外传）：\n" +
+            println("\n[smoke] QR URL（手机/浏览器扫码配对）：\n" +
                 RelayCrypto.buildQrUrl(credentials, deviceName = "ZCode-Host-Smoke") + "\n")
         }
         if (state == RelayState.PAIRED) println("[smoke] 🎉 手机已配对")
