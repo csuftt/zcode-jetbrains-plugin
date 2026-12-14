@@ -228,7 +228,12 @@ class RemoteChannelHandlers(private val service: ZCodeRemoteService) {
             "zcode-agent", "zcode-task", "zcode-session", "window-controller", "git",
             "usage-stats", "coding-plan-subscription", "off-peak-task", "subagents",
             "skills", "client-scenes", "settings-sync", "bots",
+            "project", "task-groups", "remote-projects", "onboarding-record", "marketing-touch",
+            "highspeed-card", "system",
         )
+
+        /** 任务行聚合缓存 TTL：页面过渡期 H5 密集重读 readTree/listTaskList 的合并窗口 */
+        private const val TASK_ROWS_CACHE_TTL_MS = 3_000L
     }
 
     private val log = Logger.getInstance("ZCodePlugin")
@@ -355,6 +360,8 @@ class RemoteChannelHandlers(private val service: ZCodeRemoteService) {
             "zcode-task" -> handleTask(project, bridgeSessionId, method, args0, responder)
             "zcode-session" -> handleSession(project, method, args0, responder)
             "window-controller" -> handleWindowController(project, bridgeSessionId, method, args0, responder)
+            "project" -> handleProjectChannel(project, method, args0, responder)
+            "task-groups", "remote-projects", "onboarding-record", "marketing-touch", "highspeed-card", "system" -> handleMiscChannels(request.channel ?: "", method, responder)
             "git" -> when (method) {
                 // H5 workspace 视图的 git 状态刷新（回最小成功态；真实 git 集成二期）
                 "refresh" -> responder.success(ChValue.Obj(buildJsonObject { put("ok", true) }))
@@ -431,6 +438,11 @@ class RemoteChannelHandlers(private val service: ZCodeRemoteService) {
                 "getEnterprisePricing" -> responder.success(ChValue.Obj(buildJsonObject {
                     put("productList", kotlinx.serialization.json.JsonArray(emptyList()))
                 }))
+                // 动态工作流灰度配置（4.2.0 H5 启动即拉）：enabled=false=未命中灰度（官方
+                // 拒绝路径 JH catch 亦按未命中处理）
+                "getDynamicWorkflowClientConfig" -> responder.success(ChValue.Obj(buildJsonObject {
+                    put("enabled", false)
+                }))
                 else -> responder.error("Method not found: coding-plan-subscription.$method")
             }
             "off-peak-task" -> when (method) {
@@ -465,6 +477,8 @@ class RemoteChannelHandlers(private val service: ZCodeRemoteService) {
             "bots" -> when (method) {
                 // 偏好同步：桥不承载 bot 运行时，回空态（H5 容错）
                 "syncAppRuntimePreferences" -> responder.success(ChValue.Undefined)
+                // 4.2.0 H5 会话页查 bot 绑定态（官方回状态数组，空数组=无 bot）
+                "getBotStates" -> responder.success(ChValue.Obj(kotlinx.serialization.json.JsonArray(emptyList())))
                 else -> responder.error("Method not found: bots.$method")
             }
             else -> responder.error("Method not found: ${request.channel}.$method")
@@ -521,6 +535,15 @@ class RemoteChannelHandlers(private val service: ZCodeRemoteService) {
                 if (family != null) responder.success(ChValue.Str(family))
                 else responder.success(ChValue.Obj(Json.parseToJsonElement("null")))
             }
+            // 4.2.0 H5 新依赖（2026-12-14 缺陷IX HAR）：账号可用性 = 登录态+family 面。
+            // loginProvider 取值域 zai/zai_cn/bigmodel（H5 白名单）；userId 与
+            // restoreCachedSessionState 的 userInfo.id 同源，避免两侧身份拼不一致
+            "getAccountAvailability", "refreshAccountProfile" -> responder.success(ChValue.Obj(buildJsonObject {
+                put("userId", "zcode-idea-host")
+                put("loginProvider", "bigmodel")
+                put("sessionRevision", 1)
+                put("families", kotlinx.serialization.json.JsonArray(listOf(Json.parseToJsonElement("\"bigmodel\""))))
+            }))
             else -> responder.error("Method not found: oauth.$method")
         }
     }
@@ -1195,6 +1218,12 @@ class RemoteChannelHandlers(private val service: ZCodeRemoteService) {
                 put("available", true)
                 put("workspaceKey", args["workspacePath"]?.jsonPrimitive?.content ?: "")
             }))
+            // 4.2.0 H5 会话连接链在 subscribe 前先问会话生命周期（projection store
+            // connect：getSessionLifecycle → subscribe）——拒绝（Method not found）会让
+            // await 抛出、整个 connect 失败 =「与代理的连接已断开」（2026-12-14 缺陷IX
+            // 第二轮真机 HAR 实锤）。官方语义：app-server 无此 RPC 时回 null 优雅跳过
+            // （桌面 getSessionLifecycle catch -32601 → null），null 即跳过预检
+            "getSessionLifecycle" -> responder.success(ChValue.Obj(Json.parseToJsonElement("null")))
             "disposeAll" -> {
                 clearBridge(bridgeSessionId)
                 responder.success(ChValue.Undefined)
@@ -1327,6 +1356,7 @@ class RemoteChannelHandlers(private val service: ZCodeRemoteService) {
                         com.zcode.ideaplugin.protocol.model.Workspace(workspacePath),
                         com.zcode.ideaplugin.protocol.model.PermissionMode.BUILD,
                     )
+                    invalidateTaskRowsCache()
                     responder.success(ChValue.Obj(buildJsonObject { put("taskId", sid); put("sessionId", sid) }))
                 }
                 "sendPrompt" -> {
@@ -1464,7 +1494,217 @@ class RemoteChannelHandlers(private val service: ZCodeRemoteService) {
                 // 立即推 initial 快照帧（EventFire）——task 列表当前值
                 service.pushControllerSnapshot(bridgeSessionId, subId, topic)
             }
+            // 4.2.0 H5 时间线/搜索走 window-controller.listTaskList（2026-12-14 缺陷IX
+            // HAR：Method not found ×4）；分页形状 {items,total,hasMore}，items=扁平任务行
+            // （H5 conversation-share 消费 items[].taskId/workspacePath/workspaceIdentity）。
+            // workspaceScopes 传 "host" 或数组——宿主聚合不分桶，全量按 updatedAt 限流回
+            "listTaskList" -> {
+                val tasks = flatTaskRows(project)
+                responder.success(ChValue.Obj(buildJsonObject {
+                    put("items", kotlinx.serialization.json.JsonArray(tasks))
+                    put("total", tasks.size)
+                    put("hasMore", false)
+                }))
+            }
             else -> responder.error("Method not found: window-controller.$method")
+        }
+    }
+
+    // ---- project / task-groups / remote-projects：4.2.0 H5 首页任务卡数据链 ----
+    //
+    // 4.2.0 H5 首页改为「项目卡」渲染：project.readTree 返回 {projects,tasks,deletedTasks}
+    // ——首页任务列表渲染的就是 tree.tasks（readTree 失败 = 暂无任务+错误态，2026-12-14
+    // HAR+H5 bundle 定案）；task-groups.read 的 groups/members/order 是分组结构（LL hook
+    // 读失败即首页红色 Error 条）。形状逐字段对齐官方 ProjectRepository.readTree。
+
+    /** 活跃工作区聚合（basePath + 挂载目录，pushControllerSnapshot 同口径去重） */
+    private fun activeWorkspacePaths(project: Project?): List<String> {
+        val paths = LinkedHashSet<String>()
+        for (impl in com.zcode.ideaplugin.ZCodeServiceImpl.activeProjectServices()) {
+            if (!impl.isStarted()) continue
+            impl.ownerProject.basePath?.let { paths.add(it.replace('\\', '/')) }
+            com.zcode.ideaplugin.ui.ZCodeLinkedWorkspaces.readActive(impl.ownerProject)
+                .forEach { paths.add(it.replace('\\', '/')) }
+        }
+        if (paths.isEmpty()) project?.basePath?.let { paths.add(it.replace('\\', '/')) }
+        return paths.toList()
+    }
+
+    /**
+     * 任务行聚合缓存（2026-12-14 对比 HAR 性能定案）：4.2.0 H5 页面过渡期会密集调
+     * readTree/listTaskList（一次页面切换 2-3 次），而聚合=全工作区串行 app-server
+     * 查询（每工作区 listSessions+hidden+archived，官方=内存 SQLite 零开销）——
+     * 跨目录加载页比官方慢的主体就是它。3s TTL + 相位翻转/建会话时失效
+     * （ZCodeRemoteService.onSessionTurnPhase / createTask 调 invalidateTaskRowsCache）。
+     * 行内 status 经 flatTaskRow 实时覆写（isSessionRunning），缓存复用不损失相位。
+     */
+    private data class TaskRowsCache(val rows: List<JsonObject>, val at: Long)
+
+    @Volatile private var taskRowsCache: TaskRowsCache? = null
+
+    fun invalidateTaskRowsCache() {
+        taskRowsCache = null
+    }
+
+    /** 扁平任务行（官方 Yf 行形状）：readTree.tasks 与 listTaskList.items 共用 */
+    private fun flatTaskRows(project: Project?): List<JsonObject> {
+        taskRowsCache?.let {
+            if (System.currentTimeMillis() - it.at < TASK_ROWS_CACHE_TTL_MS) return it.rows
+        }
+        val rows = ArrayList<JsonObject>()
+        val seen = HashSet<String>()
+        val projects = activeWorkspacePaths(project)
+        // app-server 请求严格串行（server-serial-request-queue），逐工作区 3 查询在
+        // 多工作区下线性放大——hidden/archived 全局性查询提出循环外
+        val client = service.appServer(null)
+        val hidden = client?.let { runCatching { it.hiddenSessionIds() }.getOrDefault(emptySet()) } ?: emptySet()
+        for (ws in projects) {
+            if (client == null) break
+            val sessions = runCatching { client.listSessions(ws) }.getOrDefault(emptyList())
+            val archived = runCatching { client.listArchivedSessions(ws) }.getOrDefault(emptyList())
+            for (s in sessions) {
+                if (s.sessionId in seen || s.sessionId in hidden) continue
+                seen.add(s.sessionId)
+                rows.add(flatTaskRow(s, ws, projectId = ws, archived = false))
+            }
+            for (s in archived) {
+                if (s.sessionId in seen) continue
+                seen.add(s.sessionId)
+                rows.add(flatTaskRow(s, ws, projectId = ws, archived = true))
+            }
+        }
+        val sorted = rows.sortedByDescending {
+            (it as? JsonObject)?.get("updatedAt")?.jsonPrimitive?.contentOrNull?.toLongOrNull() ?: 0
+        }.take(ZCodeRemoteService.TASK_SNAPSHOT_LIMIT)
+        taskRowsCache = TaskRowsCache(sorted, System.currentTimeMillis())
+        return sorted
+    }
+
+    private fun flatTaskRow(
+        s: com.zcode.ideaplugin.protocol.model.SessionInfo,
+        workspacePath: String,
+        projectId: String,
+        archived: Boolean,
+    ) = buildJsonObject {
+        put("taskId", s.sessionId)
+        s.traceId?.let { put("traceId", it) }
+        put("title", s.title.ifBlank { "session" })
+        put("titleOverridden", false)
+        put("workspacePath", (s.workspace?.workspacePath ?: workspacePath).replace('\\', '/'))
+        put("createdAt", s.createdAt)
+        put("updatedAt", s.updatedAt)
+        // 运行中覆写（taskIndexRow 同口径）：session/list 快照滞后于回合事件
+        put("status", if (s.status == "running" || service.isSessionRunning(s.sessionId)) "running" else "completed")
+        put("mode", s.mode.ifBlank { "default" })
+        put("pinned", false)
+        put("archived", archived)
+        put("projectId", projectId)
+        put("hostId", "local")
+    }
+
+    private fun handleProjectChannel(project: Project?, method: String, args: JsonObject, responder: RelayClient.ChannelResponder) {
+        when (method) {
+            "readTree" -> {
+                val now = System.currentTimeMillis()
+                val projects = activeWorkspacePaths(project).mapIndexed { i, p ->
+                    buildJsonObject {
+                        put("id", p)
+                        put("hostId", "local")
+                        put("name", p.trimEnd('/').substringAfterLast('/').ifBlank { p })
+                        put("nameOverridden", false)
+                        put("position", i)
+                        put("pinned", false)
+                        put("deleted", false)
+                        put("createdAt", now)
+                        put("updatedAt", now)
+                        put("roots", kotlinx.serialization.json.JsonArray(listOf(buildJsonObject {
+                            put("rootPath", p)
+                            put("position", 0)
+                            put("isPrimary", true)
+                        })))
+                    }
+                }
+                responder.success(ChValue.Obj(buildJsonObject {
+                    put("projects", kotlinx.serialization.json.JsonArray(projects))
+                    put("tasks", kotlinx.serialization.json.JsonArray(flatTaskRows(project)))
+                    put("deletedTasks", kotlinx.serialization.json.JsonArray(emptyList()))
+                }))
+            }
+            "readProjects" -> {
+                // 官方 readProjects 回裸数组（aot 消费 r.filter(...)）
+                val now = System.currentTimeMillis()
+                val projects = activeWorkspacePaths(project).mapIndexed { i, p ->
+                    buildJsonObject {
+                        put("id", p)
+                        put("hostId", "local")
+                        put("name", p.trimEnd('/').substringAfterLast('/').ifBlank { p })
+                        put("nameOverridden", false)
+                        put("position", i)
+                        put("pinned", false)
+                        put("deleted", false)
+                        put("createdAt", now)
+                        put("updatedAt", now)
+                        put("roots", kotlinx.serialization.json.JsonArray(listOf(buildJsonObject {
+                            put("rootPath", p)
+                            put("position", 0)
+                            put("isPrimary", true)
+                        })))
+                    }
+                }
+                responder.success(ChValue.Obj(kotlinx.serialization.json.JsonArray(projects)))
+            }
+            // resolveSessionDirectories：官方 {workspacePath, projectId?, additionalDirectories}
+            // （4.2.0 H5 会话内附件/目录解析用）
+            "resolveSessionDirectories" -> responder.success(ChValue.Obj(buildJsonObject {
+                put("workspacePath", args["workspacePath"]?.jsonPrimitive?.contentOrNull ?: project?.basePath ?: "")
+                put("projectId", kotlinx.serialization.json.JsonNull)
+                put("additionalDirectories", kotlinx.serialization.json.JsonArray(emptyList()))
+            }))
+            else -> responder.error("Method not found: project.$method")
+        }
+    }
+
+    /**
+     * 多 channel 空态/消噪桩。**channel 与 method 双参路由**：初版 when 误判 method
+     * 名（"task-groups.read" 的 method 是 "read"，永远撞不上 "task-groups" 分支），
+     * task-groups/remote-projects/marketing-touch/system/highspeed-card 全数落
+     * Method not found——首页红色 Error 条 + 新会话发送链断裂（2026-12-14 HAR#7
+     * 实锤，装机日志 "Method not found: read" 即此 bug 指纹）。
+     */
+    private fun handleMiscChannels(channel: String, method: String, responder: RelayClient.ChannelResponder) {
+        when (channel) {
+            // task-groups：read=官方 {groups,members,order}（空分组=任务按无分组渲染，
+            // 读失败是首页红色 Error 条的直接来源）；admit=新任务落分组（官方新会话
+            // 发送链 await admit，拒绝=草稿文本不发送+发送失败横幅，HAR#7 实锤）
+            "task-groups" -> when (method) {
+                "read" -> responder.success(ChValue.Obj(buildJsonObject {
+                    put("groups", kotlinx.serialization.json.JsonArray(emptyList()))
+                    put("members", kotlinx.serialization.json.JsonArray(emptyList()))
+                    put("order", kotlinx.serialization.json.JsonArray(emptyList()))
+                }))
+                "admit", "save", "move" -> responder.success(ChValue.Obj(buildJsonObject {}))
+                else -> responder.error("Method not found: task-groups.$method")
+            }
+            // remote-projects.readDirectory：宿主纯本地，空远程目录（官方形状 {hosts,entries}）
+            "remote-projects" -> responder.success(ChValue.Obj(buildJsonObject {
+                put("hosts", kotlinx.serialization.json.JsonArray(emptyList()))
+                put("entries", kotlinx.serialization.json.JsonArray(emptyList()))
+            }))
+            // 消噪桩（4.2.0 H5 会调，缺失只产生 Method not found 噪音；形状按官方回空态）
+            "onboarding-record" -> when (method) {
+                "shouldOnboard" -> responder.success(ChValue.Obj(Json.parseToJsonElement("false")))
+                "claimAnonymousRecord", "getLatestEntry" -> responder.success(ChValue.Obj(Json.parseToJsonElement("null")))
+                else -> responder.error("Method not found: onboarding-record.$method")
+            }
+            "marketing-touch" -> responder.success(ChValue.Obj(buildJsonObject {}))
+            // highspeed-card：⚡额度快显卡（官方回快照对象/ownerKey，宿主无额度数据回 null，
+            // H5 容错隐藏卡片）
+            "highspeed-card" -> when (method) {
+                "getCurrentOwnerKey", "getSnapshot", "prepareTurn" -> responder.success(ChValue.Obj(Json.parseToJsonElement("null")))
+                else -> responder.error("Method not found: highspeed-card.$method")
+            }
+            "system" -> responder.success(ChValue.Obj(buildJsonObject {}))
+            else -> responder.error("Method not found: $channel.$method")
         }
     }
 

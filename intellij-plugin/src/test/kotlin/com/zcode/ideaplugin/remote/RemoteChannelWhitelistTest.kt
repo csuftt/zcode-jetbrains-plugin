@@ -33,6 +33,10 @@ class RemoteChannelWhitelistTest {
                 "zcode-agent", "zcode-task", "zcode-session", "window-controller", "git",
                 "usage-stats", "coding-plan-subscription", "off-peak-task", "subagents",
                 "skills", "client-scenes", "settings-sync", "bots",
+                // 4.2.0 H5 首页任务卡数据链（2026-12-14 缺陷IX）
+                "project", "task-groups", "remote-projects", "onboarding-record", "marketing-touch",
+                // 4.2.0 H5 会话页链路（getSessionLifecycle 拒绝=连接断开）+ 消噪
+                "highspeed-card", "system",
             ),
             RemoteChannelHandlers.CHANNELS,
         )

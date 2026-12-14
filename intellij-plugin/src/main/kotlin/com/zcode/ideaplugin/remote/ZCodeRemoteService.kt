@@ -354,6 +354,8 @@ class ZCodeRemoteService : Disposable {
                           runningSessionIds.remove(sessionId) != null
                       }
         if (!changed) return
+        // 相位真实翻转 → 任务行缓存失效（readTree/listTaskList 行内 status 随相位变）
+        runCatching { handlers.invalidateTaskRowsCache() }
         // 标签「●」/「✔」视觉同步（缺陷HI）：本汇点覆盖 legacy turn.* 与 v4 turnHeader
         // 帧扫描两路，且不受面板 subscribedSessions 闸门/线程竞态影响——本地回合、
         // 其他标签发送、手机远程驱动都能让绑定该会话的标签实时亮灭
