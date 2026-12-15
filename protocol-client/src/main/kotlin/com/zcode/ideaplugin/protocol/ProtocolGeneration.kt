@@ -270,6 +270,27 @@ object BuiltinModelCatalog {
     fun highestReasoningLevel(modelId: String, zcodePath: Path?, home: String = System.getProperty("user.home") ?: "."): String? =
         reasoningValues(modelId, zcodePath, home)?.lastOrNull()
 
+    /**
+     * modelId 是否命中**专属**规则（`.*` 全量兜底规则不算）。目录对第三方/自定义渠道模型
+     * 常无专属条目，此时 [reasoningValues] / [defaultReasoningLevel] 返回的只是兜底规则的
+     * 虚构值集（现行目录兜底为 ['disabled','enabled']）——拿它裁决/替换用户档位会把合法档
+     * 换成非法档（2026-12-15 缺陷：codex/gpt-6.3-astra 的 medium 被换成 enabled，回合
+     * -32603 失败）。调用方据此区分「目录真知道该模型」与「目录在猜」：猜的值集不参与
+     * 裁决，请求档原样透传交服务端（registry 权威）校验。
+     */
+    fun hasSpecificModelRule(
+        modelId: String,
+        zcodePath: Path?,
+        home: String = System.getProperty("user.home") ?: ".",
+    ): Boolean {
+        val rules = loadRules(zcodePath, home) ?: return false
+        for (r in rules) {
+            if (r.match.pattern == ".*") continue
+            if (r.match.matches(modelId)) return true
+        }
+        return false
+    }
+
     /** modelId 的 maxOutputTokens 档位上限（modelRules 正则链合并，后者覆盖前者）；无目录/无命中 null */
     fun maxOutputTokensMax(modelId: String, zcodePath: Path?, home: String = System.getProperty("user.home") ?: "."): Long? {
         val rules = loadRules(zcodePath, home) ?: return null

@@ -4009,7 +4009,11 @@ export const useStore = create<StoreState>((set, get) => ({
     const ackNext = new Set(get().modelAckSessions)
     ackNext.delete(sid)
     set({ modelSwitchInFlightAt: Date.now(), modelAckSessions: ackNext })
-    sendToJava({ op: 'setModel', sessionId: sid, modelId, providerId })
+    // 随请求带会话当前档（服务端权威值）：NEW 代 setModel 档位必填（required 强校验，
+    // 缺了即 -32603），Java 透传给协议端组 model.options；无档（冷恢复）时字段省略，
+    // 协议端按会话档缓存/目录默认档兜底
+    const tl = get().thoughtLevel
+    sendToJava({ op: 'setModel', sessionId: sid, modelId, providerId, ...(tl?.current ? { thoughtLevel: tl.current } : {}) })
   },
 
   applyModelIfReady: (sessionId, newSession = false) => {
@@ -4073,7 +4077,13 @@ export const useStore = create<StoreState>((set, get) => ({
       modelAppliedSessions: new Map(get().modelAppliedSessions).set(sessionId, Date.now()),
       modelSwitchInFlightAt: Date.now(),
     })
-    sendToJava({ op: 'setModel', sessionId, modelId: target.modelId, providerId: target.providerId })
+    sendToJava({
+      op: 'setModel',
+      sessionId,
+      modelId: target.modelId,
+      providerId: target.providerId,
+      ...(get().thoughtLevel?.current ? { thoughtLevel: get().thoughtLevel!.current } : {}),
+    })
   },
 
   loadSettings: () => {
@@ -6919,6 +6929,7 @@ export function handleResponse(
               sessionId: sid,
               modelId: valid.modelId,
               providerId: valid.providerId,
+              ...(get().thoughtLevel?.current ? { thoughtLevel: get().thoughtLevel!.current } : {}),
             })
           }
         }

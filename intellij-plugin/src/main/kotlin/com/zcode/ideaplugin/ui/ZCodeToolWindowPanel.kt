@@ -235,6 +235,16 @@ class ZCodeToolWindowPanel(
         e is com.zcode.ideaplugin.protocol.ZCodeProtocolException &&
             (e.code == -32603 || e.message?.contains("Unsupported model") == true)
 
+    /**
+     * -32603 中的参数级永久错误（与回合锁滞后同码但重试无意义）：服务端按当前会话模型
+     * 校验参数失败（档位缺失/不支持等），换时间点重跑结果不变。判据取文案关键词而非
+     * 全串匹配——服务端措辞可能微调。
+     */
+    private fun isPermanentParamError(e: Exception): Boolean =
+        e.message?.contains("Reasoning level") == true ||
+            e.message?.contains("Reasoning effort") == true ||
+            e.message?.contains("not supported") == true
+
     // ============ 回合中延迟切模型（缺陷AC + -32603 变体，2026-08-28）============
     // 回合流式期间 session/setModel 有两个服务端坑：①立即生效会 dispose 旧签名器，
     // 在途回合下一轮请求即死（缺陷AC）；②该窗口内不注册 runtimeModel，切到未注册
@@ -246,7 +256,7 @@ class ZCodeToolWindowPanel(
         java.util.Collections.synchronizedMap(HashMap<String, String?>())
 
     /** 每会话挂起的延迟切换目标（重复点击只保留最新；补发成功或失败后清除）*/
-    private data class PendingModelSwitch(val modelId: String, val providerId: String)
+    private data class PendingModelSwitch(val modelId: String, val providerId: String, val reasoningLevel: String? = null)
 
     private val pendingModelSwitches = java.util.concurrent.ConcurrentHashMap<String, PendingModelSwitch>()
 
@@ -7204,6 +7214,10 @@ if (!window.__ZCODE_LOG_HOOK__) {
         // 同值短路必须放行——短路是纯代答不下发服务端，而注册表运行时选择只有真 setModel
         // 才能恢复（send 只绑执行面），放行失败会让思考深度级别集永久为空
         val rebind = msg["rebind"]?.jsonPrimitive?.booleanOrNull == true
+        // webview 随请求带的会话当前档（thoughtLevel.current，服务端权威值）：NEW 代 setModel
+        // 档位必填（required 强校验），透传给协议端与挂起/重试链，缺省时协议端按会话档缓存
+        // /目录专属默认档裁决（见 ZCodeProtocolClient.modelRefJson）
+        val thoughtLevel = msg["thoughtLevel"]?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() }
         // 体验套餐(zcode-plan 网关)渠道需滑块人机验证，插件宿主无法提供 verify param，
         // 切过去回合必失败（2026-08-28 定性，docs/internal/bugs-regressions）。入口直接
         // 拒绝并带 reason=captchaGated（前端映射本地化文案），不进延迟切换/忙重试队列
@@ -7245,7 +7259,7 @@ if (!window.__ZCODE_LOG_HOOK__) {
         }
         // 回合进行中：挂起切换，回合结束后异步补发（见 streamingTurns 注释）。
         // 前端收到 modelSetPending 后回滚选中态并提示"本轮结束后生效"，补发成功再落定
-        if (sessionId in streamingTurns) return deferModelSwitch(sessionId, modelId, providerId)
+        if (sessionId in streamingTurns) return deferModelSwitch(sessionId, modelId, providerId, thoughtLevel)
         val client = project.zCodeService().getClient()
         // OLD：带 runtimeModel——服务端先把 provider 注册进 workspace（绕过"可选模型"校验；
         // 普通 setModel 只能切 main/lite/available 里的模型）。提到 try 外：冷会话自愈重试复用。
@@ -7260,7 +7274,7 @@ if (!window.__ZCODE_LOG_HOOK__) {
             log.warn("Provider $providerId not found in config.json, falling back to plain setModel (may fail)")
         }
         try {
-            client.setModel(sessionId, modelId, providerId, runtimeModel)
+            client.setModel(sessionId, modelId, providerId, runtimeModel, reasoningLevel = thoughtLevel)
             log.info("Model switched: $sessionId → $providerId/$modelId")
         } catch (e: Exception) {
             // 竞态兜底：-32603 一律转延迟切换（2026-09-14 扩展）。原先仅在回合已注册时转挂起，
@@ -7271,7 +7285,7 @@ if (!window.__ZCODE_LOG_HOOK__) {
             // 提示"本轮结束后生效"，deferModelSwitch 里的空闲自愈踢保证无回合时也及时补发
             // 或如实报错，不会永久悬挂
             if (isUnsupportedModelEx(e)) {
-                return deferModelSwitch(sessionId, modelId, providerId)
+                return deferModelSwitch(sessionId, modelId, providerId, thoughtLevel)
             }
             // 冷会话（-32004 Session is not active）：启动恢复上次会话时 applyModelIfReady
             // 的 setModel 与 subscribe 的 resume 并发赛跑（各 op 线程池并发执行），抢跑即撞。
@@ -7280,7 +7294,7 @@ if (!window.__ZCODE_LOG_HOOK__) {
             if (isSessionNotActiveError(e)) {
                 try {
                     resumeSessionDeduped(client, sessionId, effectiveWorkspacePath(msg))
-                    client.setModel(sessionId, modelId, providerId, runtimeModel)
+                    client.setModel(sessionId, modelId, providerId, runtimeModel, reasoningLevel = thoughtLevel)
                     log.info("Model switched after cold-session resume: $sessionId → $providerId/$modelId")
                     return modelSetResponse(sessionId, modelId, providerId)
                 } catch (e2: Exception) {
@@ -7289,7 +7303,7 @@ if (!window.__ZCODE_LOG_HOOK__) {
             }
             log.warn("Model switch failed: ${e.message}")
             // 忙窗口超时（缺陷AB）：后台延迟重试，成功后补推 modelSet（前端据此落定切换/清在途标记）
-            if (isTimeoutEx(e)) scheduleSetModelBusyRetry(sessionId, modelId, providerId)
+            if (isTimeoutEx(e)) scheduleSetModelBusyRetry(sessionId, modelId, providerId, thoughtLevel)
             // 补绑定失败不弹通用错误条（后台自愈动作，无用户操作）；前端按 reason 静默收场，
             // 尝试计数保留，下次空级别集 settings 重拉自然重试
             if (rebind) {
@@ -7309,8 +7323,8 @@ if (!window.__ZCODE_LOG_HOOK__) {
     }
 
     /** 挂起回合中的切换并应答 modelSetPending（前端回滚选中态、显示延迟提示）*/
-    private fun deferModelSwitch(sessionId: String, modelId: String, providerId: String): JsonObject {
-        pendingModelSwitches[sessionId] = PendingModelSwitch(modelId, providerId)
+    private fun deferModelSwitch(sessionId: String, modelId: String, providerId: String, reasoningLevel: String? = null): JsonObject {
+        pendingModelSwitches[sessionId] = PendingModelSwitch(modelId, providerId, reasoningLevel)
         // 空闲自愈踢（-32603 一律转挂起的配套，2026-09-14）：挂起语义是"回合结束补发"，
         // 但挂起可能发生在回合注册滞后窗口里（send 在途、回合未起）——若该回合最终没起来
         //（或本就无回合），补发永远没有触发点。15s 后仍空闲且挂起未消费 → 直接补发
@@ -7365,7 +7379,7 @@ if (!window.__ZCODE_LOG_HOOK__) {
             while (true) {
                 try {
                     val client = project.zCodeService().getClient()
-                    client.setModel(sessionId, pending.modelId, pending.providerId, buildRuntimeModel(pending.providerId, pending.modelId))
+                    client.setModel(sessionId, pending.modelId, pending.providerId, buildRuntimeModel(pending.providerId, pending.modelId), reasoningLevel = pending.reasoningLevel)
                     recordEffectiveModel(sessionId, pending.modelId, pending.providerId)
                     sendToJs(modelSetResponse(sessionId, pending.modelId, pending.providerId))
                     log.info("deferred model switch applied: $sessionId → ${pending.providerId}/${pending.modelId}")
@@ -7375,7 +7389,7 @@ if (!window.__ZCODE_LOG_HOOK__) {
                         // 忙窗口超时（缺陷AB）：走既有忙重试，成功会补推 modelSet
                         isTimeoutEx(e) -> {
                             log.info("deferred model switch hit busy window: $sessionId (${e.message})")
-                            scheduleSetModelBusyRetry(sessionId, pending.modelId, pending.providerId)
+                            scheduleSetModelBusyRetry(sessionId, pending.modelId, pending.providerId, pending.reasoningLevel)
                             return@Thread
                         }
                         // 补发瞬间新回合已开跑：继续挂起等下一轮回合结束（putIfAbsent 保住期间
@@ -7383,6 +7397,20 @@ if (!window.__ZCODE_LOG_HOOK__) {
                         isUnsupportedModelEx(e) && sessionId in streamingTurns -> {
                             log.info("deferred model switch re-deferred (new turn): $sessionId")
                             pendingModelSwitches.putIfAbsent(sessionId, pending)
+                            return@Thread
+                        }
+                        // 参数级永久错误（Reasoning level is required 等）：重试无意义，立即
+                        // 如实报错。与锁滞后同码 -32603 但文案可判（2026-12-15 实测：不带档位
+                        // 的补发被 required 拒绝后误走下方锁滞后分支，45 秒 6 连败拖住黄条）
+                        isUnsupportedModelEx(e) && isPermanentParamError(e) -> {
+                            log.warn("deferred model switch failed (permanent param error, no retry): $sessionId (${e.message})")
+                            sendToJs(buildJsonObject {
+                                put("op", "modelSetFailed")
+                                put("sessionId", sessionId)
+                                put("modelId", pending.modelId)
+                                put("providerId", pending.providerId)
+                                put("message", "Model switch failed: ${e.message}")
+                            })
                             return@Thread
                         }
                         // 回合锁清算滞后：稍候重试（v2 下 prompt_failed 后服务端会话模型
@@ -7420,11 +7448,11 @@ if (!window.__ZCODE_LOG_HOOK__) {
         }
 
     /** setModel 超时后的忙窗口重试：成功即补推 modelSet */
-    private fun scheduleSetModelBusyRetry(sessionId: String, modelId: String, providerId: String) {
+    private fun scheduleSetModelBusyRetry(sessionId: String, modelId: String, providerId: String, reasoningLevel: String? = null) {
         busyRetry.schedule("setModel:$sessionId") {
             try {
                 val client = project.zCodeService().getClient()
-                client.setModel(sessionId, modelId, providerId, buildRuntimeModel(providerId, modelId))
+                client.setModel(sessionId, modelId, providerId, buildRuntimeModel(providerId, modelId), reasoningLevel = reasoningLevel)
                 recordEffectiveModel(sessionId, modelId, providerId)
                 sendToJs(modelSetResponse(sessionId, modelId, providerId))
                 sendToJs(buildJsonObject { put("op", "busyRetryRecovered") })
@@ -7434,7 +7462,7 @@ if (!window.__ZCODE_LOG_HOOK__) {
                 // 重试期间回合开跑（或目标模型未注册）：撞 -32603 时转延迟切换，
                 // 由回合结束的 applyPendingModelSwitch 补发，本重试链终止（不重复下发）
                 if (isUnsupportedModelEx(e) && sessionId in streamingTurns) {
-                    pendingModelSwitches.putIfAbsent(sessionId, PendingModelSwitch(modelId, providerId))
+                    pendingModelSwitches.putIfAbsent(sessionId, PendingModelSwitch(modelId, providerId, reasoningLevel))
                     log.info("busy-retry: setModel for $sessionId re-deferred (turn in flight)")
                     true
                 } else {

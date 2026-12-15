@@ -274,14 +274,33 @@ class ZCodeProtocolClient private constructor(
     // （有 reasoning 定义的模型必填，值集见 BuiltinModelCatalog）、send 收 modelSelection。
     // 代际由 start() 判定（zcode.cjs 内容标记，权威无试错）；OLD 链路保持原样零改动。
 
-    /** NEW 代 setModel 的 model 对象（引用 + reasoningLevel 默认档）；OLD 为无 options 引用 */
-    private fun modelRefJson(modelId: String, providerId: String): JsonObject = buildJsonObject {
+    /**
+     * NEW 代 setModel 的 model 对象（引用 + reasoningLevel 默认档）；OLD 为无 options 引用。
+     *
+     * 档位来源优先级：[reasoningLevel]（调用方显式给定）> [sessionThoughtLevels] 会话档缓存
+     * （readSettings 读回的服务端 current）> 目录专属规则默认档。三者皆无才省略 options——
+     * 服务端对 setModel 强校验档位必填（`Reasoning level is required`，2026-12-15 实锤，
+     * 官方 completeNewModelSelection 自动补档只存在于桌面端选模型入口，不在该 RPC 路径），
+     * 所以省略只发生在「会话档未知 且 目录无专属规则」：兜底规则 `.*` 的默认档对目录未
+     * 收录模型是虚构值（astra 曾被带成 enabled 致 -32603 not supported），宁可让服务端以
+     * required 拒绝也不要带一个已知非法的值。
+     */
+    private fun modelRefJson(modelId: String, providerId: String, sessionId: String? = null, reasoningLevel: String? = null): JsonObject = buildJsonObject {
         put("modelId", modelId)
         put("providerId", providerId)
         if (generation == ProtocolGeneration.NEW) {
-            BuiltinModelCatalog.defaultReasoningLevel(modelId, zcodePath)?.let {
-                put("options", buildJsonObject { put("reasoningLevel", it) })
-            }
+            val resolved = resolveSetModelReasoningLevel(
+                reasoningLevel,
+                sessionId?.let { sessionThoughtLevels[it] },
+                BuiltinModelCatalog.reasoningValues(modelId, zcodePath),
+                BuiltinModelCatalog.hasSpecificModelRule(modelId, zcodePath),
+                BuiltinModelCatalog.defaultReasoningLevel(modelId, zcodePath),
+            )
+            // 会话档缓存与目录都给不出合法档（冷恢复 rebind：current 空且仅兜底规则）：
+            // 取服务端 available 缓存的末位（官方 completeNewModelSelection 语义）；仍无则
+            // 省略 options 让服务端 required 拒绝（不带已知非法值）
+            val level = resolved ?: sessionId?.let { sessionThoughtLevelChoices[it] }?.lastOrNull()
+            level?.let { put("options", buildJsonObject { put("reasoningLevel", it) }) }
         }
     }
 
@@ -292,13 +311,21 @@ class ZCodeProtocolClient private constructor(
      * 用户设置；generateText 等无会话语义的调用传 null 走目录默认档）。合法性裁决见
      * [resolveSelectionReasoningLevel]。提取前三处内联已现漂移苗头（缺 personalModelIds
      * 兜底之类），形状改动只改这里。
+     *
+     * 值集只在目录命中**专属规则**时参与裁决（2026-12-15 缺陷）：仅 `.*` 兜底规则命中的
+     * 模型（第三方/自定义渠道常态）values 是虚构值集，裁决会把合法请求档换成非法默认档
+     * （codex/gpt-6.3-astra 的 medium 被换成 enabled，回合 -32603 失败）——此时请求档
+     * 原样透传交服务端（registry 权威）校验。请求档为空（缓存 miss 首条消息）仍走目录
+     * 默认档兜底（v2 必填，缺失回合静默 failed，不省略）。
      */
     private fun modelSelectionJson(providerId: String, modelId: String, reasoningLevel: String? = null): JsonObject = buildJsonObject {
         put("providerId", providerId)
         put("modelId", modelId)
+        val catalogValues = BuiltinModelCatalog.reasoningValues(modelId, zcodePath)
+            ?.takeIf { BuiltinModelCatalog.hasSpecificModelRule(modelId, zcodePath) }
         resolveSelectionReasoningLevel(
             reasoningLevel,
-            BuiltinModelCatalog.reasoningValues(modelId, zcodePath),
+            catalogValues,
             BuiltinModelCatalog.defaultReasoningLevel(modelId, zcodePath),
         )?.let {
             put("options", buildJsonObject { put("reasoningLevel", it) })
@@ -372,6 +399,15 @@ class ZCodeProtocolClient private constructor(
      * 会话即有 getSettings 预热），下回合自愈。会话关闭不清理：同 id resume 档位仍有效。
      */
     private val sessionThoughtLevels = java.util.concurrent.ConcurrentHashMap<String, String>()
+
+    /**
+     * 会话级服务端档位值集缓存（available，state.updated/settings 随行）：会话档缓存
+     * [sessionThoughtLevels] 为空时（冷恢复 rebind，服务端视图未绑定 current 必空），
+     * setModel 取该会话已知值集的**末位**兜底——官方 completeNewModelSelection 语义
+     * （registry values.at(-1)，用户主动选模型时补最高档）。服务端对该 RPC 强校验档位
+     * 必填，拿不到任何合法值时才不带 options（让 required 拒绝，不带已知非法值）。
+     */
+    private val sessionThoughtLevelChoices = java.util.concurrent.ConcurrentHashMap<String, List<String>>()
 
     /**
      * 服务端实锤拒绝 includeArchived（-32602 Unrecognized key）后置位：版本探测失败
@@ -4536,9 +4572,12 @@ class ZCodeProtocolClient private constructor(
         requireOk(r)
         val settings = r["result"]?.jsonObject?.get("settings")?.jsonObject ?: JsonObject(emptyMap())
         // 缺陷CX：读回的会话档位入缓存（send 的 modelSelection 数据源；服务端权威校准，
-        // 外部改档/切模型重置后随例行重拉自愈）
-        settings["thoughtLevel"]?.jsonObject?.get("current")?.jsonPrimitive?.contentOrNull?.let {
-            sessionThoughtLevels[sessionId] = it
+        // 外部改档/切模型重置后随例行重拉自愈）；available 值集同源入缓存（setModel 的
+        // rebind 兜底档数据源）
+        settings["thoughtLevel"]?.jsonObject?.let { tl ->
+            tl["current"]?.jsonPrimitive?.contentOrNull?.let { sessionThoughtLevels[sessionId] = it }
+            tl["available"]?.jsonArray?.mapNotNull { (it as? JsonObject)?.get("value")?.jsonPrimitive?.contentOrNull }
+                ?.takeIf { it.isNotEmpty() }?.let { sessionThoughtLevelChoices[sessionId] = it }
         }
         return settings
     }
@@ -4911,12 +4950,19 @@ class ZCodeProtocolClient private constructor(
      *   providers 再切换，绕过"可选模型"校验。NEW 代忽略（strict schema 拒收该字段，
      *   模型须已在 providerRegistry——即 provider_config.json 的用户自建渠道）。
      */
-    fun setModel(sessionId: String, modelId: String, providerId: String, runtimeModel: JsonObject? = null, timeoutMs: Long = 6000) {
+    fun setModel(
+        sessionId: String,
+        modelId: String,
+        providerId: String,
+        runtimeModel: JsonObject? = null,
+        timeoutMs: Long = 6000,
+        reasoningLevel: String? = null,
+    ) {
         // setModel 的参数 schema 要求 model 是对象 {modelId, providerId}，不是 modelId 字符串。
         // setModel 幂等（同 session 设同模型语义等价），初始化并发拥堵易超时 → 走重试
         val params = buildJsonObject {
             put("sessionId", sessionId)
-            put("model", modelRefJson(modelId, providerId))
+            put("model", modelRefJson(modelId, providerId, sessionId, reasoningLevel))
             if (generation == ProtocolGeneration.OLD) runtimeModel?.let { put("runtimeModel", it) }
         }
         requireOk(requestWithRetry("session/setModel", params, timeoutMs, maxAttempts = 3, backoffMs = longArrayOf(300, 800)))

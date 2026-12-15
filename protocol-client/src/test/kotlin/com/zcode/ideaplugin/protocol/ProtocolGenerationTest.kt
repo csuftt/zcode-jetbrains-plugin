@@ -151,6 +151,20 @@ class ProtocolGenerationTest {
         assertEquals("max", BuiltinModelCatalog.defaultReasoningLevel("glm-5.2", null, home.toString()))
     }
 
+    @Test
+    fun `专属规则判定排除全量兜底规则（2026-12-15 缺陷）`() {
+        // 目录未收录的第三方模型只命中 .* 兜底规则：值集是虚构的，不参与裁决
+        writeCatalog(
+            """{"modelMatch":".*","config":{"optionSpecs":{"reasoningLevel":{"values":["disabled","enabled"]}}}},
+                {"modelMatch":".*gpt-5\\.6.*","config":{"optionSpecs":{"reasoningLevel":{"values":["none","low","medium","high","xhigh","max"]}}}}"""
+        )
+        // gpt-6.3-astra 只落兜底规则 → 不算专属命中；gpt-5.6-luna 有专属规则 → 算
+        assertEquals(false, BuiltinModelCatalog.hasSpecificModelRule("codex/gpt-6.3-astra", null, home.toString()))
+        assertEquals(true, BuiltinModelCatalog.hasSpecificModelRule("codex/gpt-5.6-luna", null, home.toString()))
+        // 目录缺失 / 无任何命中同为否
+        assertEquals(false, BuiltinModelCatalog.hasSpecificModelRule("any-model", null, home.resolve("nonexistent").toString()))
+    }
+
     // ============ locateBuiltinFile（spawn env 对目录定位，issue #50） ============
 
     private fun writeInstallCatalog(zcodePath: Path, relative: String): Path {
