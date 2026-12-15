@@ -300,6 +300,14 @@
       "offHint": "点击开启自动压缩",
       "thresholdLabel": "阈值（窗口占比 %）"
     },
+    "glmQuotaTitle": "GLM 用量",
+    "glmQuotaDisplay": {
+      "title": "始终显示 GLM 用量",
+      "desc": "悬浮窗不按渠道判定，始终显示 GLM 套餐用量",
+      "hint": "路由网关等第三方渠道实际使用 GLM 时开启；无套餐数据时悬浮窗仍显示原占位",
+      "onHint": "点击恢复按渠道判定显示 GLM 用量",
+      "offHint": "点击开启后，任何渠道都显示 GLM 用量"
+    },
     "sendTimeoutTitle": "发送确认",
     "sendTimeout": {
       "label": "发送确认超时（秒）",

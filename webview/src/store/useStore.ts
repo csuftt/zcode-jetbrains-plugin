@@ -74,6 +74,7 @@ import { addSteerMarkers, readSteerMarkers } from '@/utils/steerMarkers'
 import { readEnhanceConfig } from '@/utils/enhanceConfig'
 import { readCurrentFileConfig } from '@/utils/currentFileConfig'
 import { readAutoCompactConfig } from '@/utils/autoCompactConfig'
+import { readGlmQuotaDisplayConfig } from '@/utils/glmQuotaDisplayConfig'
 import { readCuaInputButtonConfig, writeCuaInputButtonConfig } from '@/utils/cuaInputButtonConfig'
 import { sameModel } from '@/utils/modelChoice'
 import { extractBackgroundTaskIdFromContent } from '@/utils/backgroundTask'
@@ -10068,7 +10069,8 @@ useStore.subscribe((s, prev) => {
 // ===== GLM 额度定时刷新（每 1 分钟）=====
 // 此前额度是纯懒加载（hover 悬浮栏 5min TTL / 打开用量页 / 手动点刷新），与对话
 // 活动完全解耦，鼠标停在悬浮栏上时「上次刷新」纹丝不动。改为常驻 60s 轮询：
-// 当前模型属于 GLM 套餐才拉（其他 provider 无 apiKey，拉了也只报错）；失败同样
+// 当前模型属于 GLM 套餐、或「始终显示 GLM 用量」开关开启（第三方网关实际走 GLM，
+// utils/glmQuotaDisplayConfig.ts）才拉（其余情况拉了也只报错）；失败同样
 // 更新 quotaFetchedAt（case 'quota'），时间戳始终反映最近一次尝试。首轮可能在
 // currentModel 就绪前跳过，首屏显示仍由悬浮栏 hover 的懒加载兜底（quota 为空即拉）。
 let quotaPollTimer: ReturnType<typeof setInterval> | null = null
@@ -10103,7 +10105,7 @@ function startQuotaPolling(): void {
   if (quotaPollTimer) return
   quotaPollTimer = setInterval(() => {
     const st = useStore.getState()
-    if (!isBigmodelProvider(st.currentModel?.providerId)) return
+    if (!isBigmodelProvider(st.currentModel?.providerId) && !readGlmQuotaDisplayConfig().alwaysShow) return
     if (isQuotaInFlight()) return // 上一次还在途（HTTP 最长 ~35s；超 90s 视为应答丢失放行重发）
     st.loadQuota()
   }, QUOTA_POLL_INTERVAL)

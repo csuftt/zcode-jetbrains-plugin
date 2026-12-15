@@ -300,6 +300,14 @@
       "offHint": "Click to enable auto-compact",
       "thresholdLabel": "Threshold (% of window)"
     },
+    "glmQuotaTitle": "GLM usage",
+    "glmQuotaDisplay": {
+      "title": "Always show GLM usage",
+      "desc": "Show GLM plan usage in the context popover regardless of the current provider",
+      "hint": "Enable when a routing gateway or other third-party provider actually serves GLM; without plan data the popover keeps its usual placeholder",
+      "onHint": "Click to go back to provider-based detection",
+      "offHint": "Click to show GLM usage for every provider"
+    },
     "sendTimeoutTitle": "Send confirmation",
     "sendTimeout": {
       "label": "Send confirmation timeout (seconds)",

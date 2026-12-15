@@ -21,6 +21,10 @@
  * 的自动压缩阈值写死且无配置入口（1M 窗口约 95 万才触发），这里是插件侧的补充
  * 触发；读取方 = store 回合结束善后处（调用时取值），无消息往返。
  *
+ * 始终显示 GLM 用量（默认关闭，utils/glmQuotaDisplayConfig.ts）：悬浮窗 GLM 额度区
+ * 默认按渠道判定（bigmodel 系才显示），路由网关等实际走 GLM 的第三方渠道开启后
+ * 跳过渠道判定；读取方 = ContextRing（渲染时取值）+ store 额度轮询（每 tick 取值）。
+ *
  * 轻任务模型（独立设置卡片，utils/enhanceConfig.ts 的 enhanceModel 字段）：润色、
  * AI 提交信息、会话标题重生成三个 generateText 轻任务统一的模型配置（Kotlin 侧
  * LightTaskModels 同源解析），默认跟随会话当前所选模型，失效后端回退兜底链；
@@ -65,6 +69,7 @@ import {
   readAutoCompactConfig,
   writeAutoCompactConfig,
 } from '@/utils/autoCompactConfig'
+import { readGlmQuotaDisplayConfig, writeGlmQuotaDisplayConfig } from '@/utils/glmQuotaDisplayConfig'
 import {
   SEND_TIMEOUT_SECONDS_MAX,
   SEND_TIMEOUT_SECONDS_MIN,
@@ -90,6 +95,8 @@ export function BehaviorSettings() {
   const [askUserAuto, setAskUserAuto] = useState(readAskUserAutoConfig)
   // 上下文阈值自动压缩（persist kv 配置，默认关；读取方 = store 回合结束善后处）
   const [autoCompact, setAutoCompact] = useState(readAutoCompactConfig)
+  // 始终显示 GLM 用量（persist kv 配置，默认关；读取方 = ContextRing + store 额度轮询）
+  const [glmQuotaDisplay, setGlmQuotaDisplay] = useState(readGlmQuotaDisplayConfig)
   // 阈值输入框本地态：允许编辑中间态（空串），合法整数才落配置，失焦回显
   const [autoCompactInput, setAutoCompactInput] = useState(() => String(readAutoCompactConfig().thresholdPercent))
   // 发送确认超时（persist kv 配置，默认 30s；读取方 = Kotlin handleSend）
@@ -127,6 +134,12 @@ export function BehaviorSettings() {
     const next = { ...autoCompact, ...patch }
     setAutoCompact(next)
     writeAutoCompactConfig(next)
+  }
+
+  const updateGlmQuotaDisplay = (patch: Partial<typeof glmQuotaDisplay>) => {
+    const next = { ...glmQuotaDisplay, ...patch }
+    setGlmQuotaDisplay(next)
+    writeGlmQuotaDisplayConfig(next)
   }
 
   const updateSendTimeout = (patch: Partial<typeof sendTimeout>) => {
@@ -279,6 +292,24 @@ export function BehaviorSettings() {
           <span>
             {t(autoCompact.enabled ? 'settings.behavior.autoCompact.enabledHint' : 'settings.behavior.autoCompact.hint')}
           </span>
+        </small>
+      </section>
+      <section className="basic-settings__section">
+        <div className="basic-settings__field-header">
+          <span className="basic-settings__field-label">{t('settings.behavior.glmQuotaTitle')}</span>
+        </div>
+        <SettingToggle
+          icon="codicon-graph"
+          title={t('settings.behavior.glmQuotaDisplay.title')}
+          desc={t('settings.behavior.glmQuotaDisplay.desc')}
+          on={glmQuotaDisplay.alwaysShow}
+          onToggle={() => updateGlmQuotaDisplay({ alwaysShow: !glmQuotaDisplay.alwaysShow })}
+          onHint={t('settings.behavior.glmQuotaDisplay.onHint')}
+          offHint={t('settings.behavior.glmQuotaDisplay.offHint')}
+        />
+        <small className="basic-settings__hint">
+          <span className="codicon codicon-info" />
+          <span>{t('settings.behavior.glmQuotaDisplay.hint')}</span>
         </small>
       </section>
       <section className="basic-settings__section">

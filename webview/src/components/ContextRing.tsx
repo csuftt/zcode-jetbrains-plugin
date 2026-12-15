@@ -34,6 +34,7 @@ import {
   writeAutoCompactConfig,
 } from '@/utils/autoCompactConfig'
 import { aggregateContextBreakdown, contextCategoryInfoKeys } from '@/utils/contextCategories'
+import { readGlmQuotaDisplayConfig } from '@/utils/glmQuotaDisplayConfig'
 import { quotaWindowRows, remainingPercent, formatRemainPct, WINDOW_LABEL_I18N } from '@/utils/quotaWindows'
 import type { QuotaWindowKey } from '@/utils/quotaWindows'
 import { lastTpsRound, weightedAvgTps } from '@/utils/tps'
@@ -108,8 +109,10 @@ export function ContextRing() {
         : RING_NORMAL_COLOR
 
   // bigmodel 系模型可查额度（coding-plan 订阅 + API Key 渠道，monitor 按账号返回套餐；
-  // 第三方 provider 不显示也不拉取）
-  const isGlmPlan = isBigmodelProvider(currentModel?.providerId)
+  // 第三方 provider 不显示也不拉取）。「始终显示 GLM 用量」开关（设置→行为）绕过渠道
+  // 判定：路由网关等实际走 GLM 的第三方渠道也显示（渲染时取值，无状态——设置页改动
+  // 后切回聊天视图 ChatView 重挂即应用，钉住打开期间配置不会变）
+  const isGlmPlan = isBigmodelProvider(currentModel?.providerId) || readGlmQuotaDisplayConfig().alwaysShow
 
   // 分类明细聚合（v1：session/read 的 runtime.breakdown；NEW 代：主回合完成事件的
   // contextUsageBreakdown，见 applyContextBreakdownEvent）。弹层合并「其他」保持紧凑。
@@ -171,7 +174,7 @@ export function ContextRing() {
     loadSessionDebug()
     // 本会话累计 token（session/usage）：与 TPS 同频懒加载，失败静默保留旧值
     loadSessionUsage()
-    // 额度懒加载：仅 GLM 套餐模型才拉取；无数据或超过 5 分钟则拉取
+    // 额度懒加载：GLM 套餐模型或开关开启时才拉取；无数据或超过 5 分钟则拉取
     // （在途判定用 isQuotaInFlight 而非裸 quotaLoading：应答丢失时超时放行，缺陷FM）
     if (isGlmPlan) {
       const stale = !quota || Date.now() - quotaFetchedAt > 5 * 60 * 1000
@@ -556,7 +559,7 @@ export function ContextRing() {
               </div>
             )}
 
-            {/* GLM 额度窗口卡（仅 GLM 套餐模型）：官方客户端同构三列并排——
+            {/* GLM 额度窗口卡（GLM 套餐模型或「始终显示」开关开启）：官方客户端同构三列并排——
                 每列「窗口名 / 剩余% · 重置时间 / 彩色进度条」（5h 蓝/周 绿/工具 紫），
                 填充即剩余占比。三标准窗按 (type,unit,number) 挑选；其余形状落「通用额度」列
                 （超过 3 列自动换行）。套餐档位（MAX 等）以 chip 徽标缀标题右侧，

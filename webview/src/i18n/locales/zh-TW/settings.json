@@ -284,6 +284,14 @@
       "offHint": "點擊開啟自動壓縮",
       "thresholdLabel": "閾值（視窗佔比 %）"
     },
+    "glmQuotaTitle": "GLM 用量",
+    "glmQuotaDisplay": {
+      "title": "始終顯示 GLM 用量",
+      "desc": "懸浮窗不按渠道判定，始終顯示 GLM 套餐用量",
+      "hint": "路由閘道等第三方渠道實際使用 GLM 時開啟；無套餐數據時懸浮窗仍顯示原佔位",
+      "onHint": "點擊恢復按渠道判定顯示 GLM 用量",
+      "offHint": "點擊開啟後，任何渠道都顯示 GLM 用量"
+    },
     "sendTimeoutTitle": "傳送確認",
     "sendTimeout": {
       "label": "傳送確認逾時（秒）",
