@@ -1657,7 +1657,7 @@ class KnowledgeToolWindowPanel(private val project: Project) : JPanel(BorderLayo
     // ───────────────────────── renderer ─────────────────────────
 
     /**
-     * 条目图标。办公文档四类（doc·docx/xls·xlsx/pdf/mhtml）**无条件用插件维护的矢量
+     * 条目图标。办公文档（doc·docx/xls·xlsx/pptx/pdf/mhtml）**无条件用插件维护的矢量
      * 徽标**（SVG，任意缩放锐利）——真机五版实证：word 插件把 docx 判成 icon 为三横线
      * 样式的类型（独立资源 icon），判型/实例比较/引用比较均不可靠。其余扩展名走平台/
      * 插件判型（md→Markdown 等，与项目视图一致）。判型必须用**源文件名**（带扩展名，
@@ -1667,6 +1667,7 @@ class KnowledgeToolWindowPanel(private val project: Project) : JPanel(BorderLayo
         return when (e.fileExt.lowercase()) {
             ".docx", ".doc" -> kbIcon("kb-docx.svg")
             ".xls", ".xlsx" -> kbIcon("kb-xls.svg")
+            ".pptx" -> kbIcon("kb-pptx.svg")
             ".pdf" -> kbIcon("kb-pdf.svg")
             ".mhtml", ".mht" -> AllIcons.FileTypes.Html
             else -> {

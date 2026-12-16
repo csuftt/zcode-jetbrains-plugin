@@ -27,6 +27,9 @@ class KbExtractorTest {
         assertTrue(KbExtractor.isSupported("b.docx"))
         assertTrue(KbExtractor.isSupported("table.xls"))
         assertTrue(KbExtractor.isSupported("table.xlsx"))
+        assertTrue(KbExtractor.isSupported("deck.pptx"))
+        // ppt（Office 97-2003 二进制）仍黑名单拒收，pptx 已转白名单
+        assertFalse(KbExtractor.isSupported("deck.ppt"))
         // 名字层面=黑名单以外全放行（noext/py/Makefile 待收录时嗅探确认），完整判据走 isSupportedFile
         assertTrue(KbExtractor.isSupported("noext"))
         assertTrue(KbExtractor.isSupported("script.py"))
@@ -37,6 +40,7 @@ class KbExtractorTest {
         assertTrue(KbExtractor.hasTextPath("table.xlsx"))
         assertTrue(KbExtractor.hasTextPath("b.docx"))
         assertFalse(KbExtractor.hasTextPath("b.doc"))
+        assertTrue(KbExtractor.hasTextPath("deck.pptx"))
         assertTrue(KbExtractor.hasTextPath("script.py"))
         // 黑名单与白名单无交集（黑名单快拒优先于白名单直收的前提）
         assertTrue(KbExtractor.SUPPORTED_EXTS.none { KbExtractor.isDeniedBinary("x.$it") })
@@ -195,6 +199,59 @@ Content-Transfer-Encoding: quoted-printable
         assertTrue(text.contains("数据库")) // 富文本多 run 拼接
         assertTrue(text.contains("第三行"))
         assertTrue(text.indexOf("主机地址") < text.indexOf("第三行"))
+    }
+
+    @Test
+    fun `pptx extracts slides in numeric order with paragraph breaks`(@TempDir dir: Path) {
+        val f = dir.resolve("a.pptx")
+        // zip 条目按乱序写入（slide2 → slide10 → slide1），页序必须按数字归位
+        fun slideXml(vararg runs: String) = """<?xml version="1.0" encoding="UTF-8"?>
+            <p:sld xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main"
+                   xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main">
+              <p:cSld><p:spTree>
+                ${runs.joinToString("") { r -> "<p:sp><p:txBody><a:p><a:r><a:t>$r</a:t></a:r></a:p></p:txBody></p:sp>" }}
+              </p:spTree></p:cSld>
+            </p:sld>""".trimIndent()
+        ZipOutputStream(Files.newOutputStream(f)).use { zos ->
+            zos.putNextEntry(ZipEntry("[Content_Types].xml"))
+            zos.write("<Types/>".toByteArray())
+            zos.closeEntry()
+            zos.putNextEntry(ZipEntry("ppt/slides/slide2.xml"))
+            zos.write(slideXml("第二页甲", "第二页乙").toByteArray())
+            zos.closeEntry()
+            zos.putNextEntry(ZipEntry("ppt/slides/slide10.xml"))
+            zos.write(slideXml("第十页").toByteArray())
+            zos.closeEntry()
+            zos.putNextEntry(ZipEntry("ppt/slides/slide1.xml"))
+            zos.write(slideXml("第一页").toByteArray())
+            zos.closeEntry()
+            // 非页资源不应被误吸：同形状路径的备注页/版式不匹配 slideN.xml 整名
+            zos.putNextEntry(ZipEntry("ppt/notesSlides/notesSlide1.xml"))
+            zos.write(slideXml("备注页不进正文").toByteArray())
+            zos.closeEntry()
+        }
+        val text = KbExtractor.extract(f)!!
+        val i1 = text.indexOf("第一页")
+        val i2 = text.indexOf("第二页甲")
+        val i10 = text.indexOf("第十页")
+        assertTrue(i1 >= 0 && i2 > i1 && i10 > i2) // 1 → 2 → 10 数字序，非字典序
+        assertFalse(text.contains("备注页不进正文"))
+    }
+
+    @Test
+    fun `pptx image-only deck returns null`(@TempDir dir: Path) {
+        val f = dir.resolve("img.pptx")
+        ZipOutputStream(Files.newOutputStream(f)).use { zos ->
+            zos.putNextEntry(ZipEntry("ppt/slides/slide1.xml"))
+            zos.write(
+                """<?xml version="1.0" encoding="UTF-8"?>
+                <p:sld xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main">
+                  <p:cSld><p:spTree><p:pic/></p:spTree></p:cSld>
+                </p:sld>""".trimIndent().toByteArray()
+            )
+            zos.closeEntry()
+        }
+        assertEquals(null, KbExtractor.extract(f)) // 全空页 fail-soft：仅元数据参与检索
     }
 
     @Test
