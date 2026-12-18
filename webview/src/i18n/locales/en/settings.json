@@ -303,10 +303,10 @@
     "glmQuotaTitle": "GLM usage",
     "glmQuotaDisplay": {
       "title": "Always show GLM usage",
-      "desc": "Show GLM plan usage in the context popover regardless of the current provider",
-      "hint": "Enable when a routing gateway or other third-party provider actually serves GLM; without plan data the popover keeps its usual placeholder",
+      "desc": "Show GLM plan usage in the context popover regardless of the current provider when quota data is available",
+      "hint": "Enable when a routing gateway or other third-party provider actually serves GLM; the section is hidden when quota data cannot be retrieved",
       "onHint": "Click to go back to provider-based detection",
-      "offHint": "Click to show GLM usage for every provider"
+      "offHint": "Click to show GLM usage for every provider when available"
     },
     "sendTimeoutTitle": "Send confirmation",
     "sendTimeout": {

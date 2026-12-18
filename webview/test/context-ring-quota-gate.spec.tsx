@@ -2,9 +2,9 @@
  * 悬浮窗 GLM 额度区显示门控测试（「始终显示 GLM 用量」开关，utils/glmQuotaDisplayConfig.ts）
  *
  * 覆盖：
- *   1. 第三方渠道（默认配置）：额度区不渲染也不拉取（现状口径）
- *   2. 第三方渠道 + alwaysShow=true：额度区渲染（无数据时「暂无额度数据」占位）
- *   3. bigmodel 系渠道：额度区渲染不受开关影响（回归基线）
+ *   1. 第三方渠道（默认配置）：额度区不渲染也不拉取
+ *   2. 第三方渠道 + alwaysShow=true：有额度数据才渲染；无数据/失败不渲染
+ *   3. bigmodel 系渠道：有额度数据渲染；无数据/失败/加载中同样不渲染（不显示错误占位）
  */
 // @vitest-environment jsdom
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
@@ -18,6 +18,13 @@ vi.mock('@/ipc/bridge', () => ({
 import '@/i18n/config'
 import { useStore } from '@/store/useStore'
 import { ContextRing } from '@/components/ContextRing'
+
+const VALID_QUOTA = {
+  level: 'Max',
+  limits: [
+    { type: 'TOKENS_LIMIT', unit: 3, number: 5, percentage: 40, nextResetTime: 4102444800000 },
+  ],
+}
 
 // autoCompactConfig / glmQuotaDisplayConfig 走 persist kv（window.localStorage）：
 // jsdom 29 是空壳，Map 桩替换
@@ -69,20 +76,45 @@ describe('GLM 额度区显示门控', () => {
     expect(screen.queryByText('GLM 额度剩余')).toBeNull()
   })
 
-  it('第三方渠道 + alwaysShow=true：额度区渲染，无数据显示占位', () => {
+  it('第三方渠道 + alwaysShow=true：无额度数据不渲染', () => {
     storage.set('zcode.glmQuotaDisplay.config', JSON.stringify({ alwaysShow: true }))
     useStore.setState({ currentModel: { providerId: 'custom:my-gateway', modelId: 'combo-x' } as never })
-    // quota 置空 limits + fetchedAt 新鲜：跳过 hover 预取（mock 桥下 loadQuota 恒 loading），
-    // 走「查到但无窗口数据」占位
     useStore.setState({ quota: { limits: [] } as never, quotaFetchedAt: Date.now() })
     openPopover()
-    expect(screen.getByText('GLM 额度剩余')).toBeTruthy()
-    expect(screen.getByText('暂无额度数据')).toBeTruthy()
+    expect(screen.queryByText('GLM 额度剩余')).toBeNull()
   })
 
-  it('bigmodel 系渠道：额度区渲染不受开关影响', () => {
-    useStore.setState({ currentModel: { modelId: 'GLM-5.2', providerId: 'builtin:bigmodel-coding-plan' } })
+  it('第三方渠道 + alwaysShow=true：有额度数据渲染窗口卡', () => {
+    storage.set('zcode.glmQuotaDisplay.config', JSON.stringify({ alwaysShow: true }))
+    useStore.setState({ currentModel: { providerId: 'custom:my-gateway', modelId: 'combo-x' } as never })
+    useStore.setState({ quota: VALID_QUOTA as never, quotaFetchedAt: Date.now() })
     openPopover()
     expect(screen.getByText('GLM 额度剩余')).toBeTruthy()
+    expect(screen.getByText('Max')).toBeTruthy()
+  })
+
+  it('bigmodel 系渠道：有额度数据渲染（回归基线）', () => {
+    useStore.setState({ currentModel: { modelId: 'GLM-5.2', providerId: 'builtin:bigmodel-coding-plan' } })
+    useStore.setState({ quota: VALID_QUOTA as never, quotaFetchedAt: Date.now() })
+    openPopover()
+    expect(screen.getByText('GLM 额度剩余')).toBeTruthy()
+  })
+
+  it('bigmodel 系渠道：查询失败/无数据/加载中均不渲染错误占位', () => {
+    useStore.setState({ currentModel: { modelId: 'GLM-5.2', providerId: 'builtin:bigmodel-coding-plan' } })
+    useStore.setState({ usageError: '额度查询失败：HTTP 404' })
+    openPopover()
+    expect(screen.queryByText('GLM 额度剩余')).toBeNull()
+    expect(screen.queryByText('额度查询失败：HTTP 404')).toBeNull()
+    cleanup()
+
+    useStore.setState({ usageError: null, quota: { limits: [] } as never, quotaFetchedAt: Date.now() })
+    openPopover()
+    expect(screen.queryByText('GLM 额度剩余')).toBeNull()
+    cleanup()
+
+    useStore.setState({ quota: null, quotaLoading: true })
+    openPopover()
+    expect(screen.queryByText('GLM 额度剩余')).toBeNull()
   })
 })
