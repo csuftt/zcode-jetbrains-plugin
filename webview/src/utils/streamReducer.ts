@@ -81,6 +81,9 @@ export function applyStreamEvent(
     case 'tool.updated':
       return handleToolUpdated(messages, streamingMessageId, event.timestamp, payload)
 
+    case 'streamRecovery.updated':
+      return handleStreamRecovery(messages, streamingMessageId, payload)
+
     case 'turn.completed':
     case 'turn.failed': {
       // turn.failed 读取 payload.error 供 UI 展示（此前错误信息被整体丢弃，
@@ -103,7 +106,7 @@ export function applyStreamEvent(
     }
 
     default:
-      // session.updated / session.titleUpdated / streamRecovery.updated 等暂不处理
+      // session.updated / session.titleUpdated 等暂不处理
       return { messages, streamingMessageId, turnEnded: false }
   }
 }
@@ -650,6 +653,71 @@ function handleToolUpdated(
   const newMessages = [...messages]
   newMessages[idx] = { ...msg, parts }
   return { messages: newMessages, streamingMessageId, turnEnded: false }
+}
+
+// ============ streamRecovery.updated：模型流中断重试的尾部丢弃 ============
+
+/**
+ * 模型流中途断网/超时后 CLI 自动重试（zcode.cjs recoverFromModelFailure）：失败尝试
+ * 已吐出的尾部输出被丢弃，事件流发 streamRecovery.updated —— TailDiscarded 那条的
+ * payload 带 discardedReasoningBytes/discardedTextBytes/discardedToolCallIds（其余子类
+ * 如 Started/RetryStarted 无这些字段）。官方桌面端据此把流式文本/思考行关成
+ * interrupted、把 inputStreaming 工具行关成 cancelled。
+ *
+ * 我们这里必须把失败尝试留在尾部的段摘掉（2026-12-18 真机：断网 1 秒后恢复重试）：
+ *   - 失败尝试已发的 tool_input_start/delta 建立的 pending 工具 part（只有 inputRaw）
+ *     永远不会等到 started/result（toolCallId 属于被丢弃的尝试），不清理会一直挂在
+ *     消息里，且让 utils/toolInputStall 的「参数流在途」判定命中 → 黄色横幅消不掉
+ *     （横幅秒数一路涨到 405 秒）；
+ *   - 失败尝试的 reasoning/text 段若不摘，重试的新输出会接着拼进同一段，显示成两段
+ *     思考/正文粘连（持久化转录里被丢弃的尝试本来就不存在）。
+ *
+ * 只从尾部剥「未提交的产出段」（reasoning/text/参数流占位工具 part），遇到已提交的
+ * 工具 part 等就停；注入的 notification 段保留。
+ */
+function handleStreamRecovery(
+  messages: ZCodeMessage[],
+  streamingMessageId: string | null,
+  payload: StreamEventPayload,
+): { messages: ZCodeMessage[]; streamingMessageId: string | null; turnEnded: boolean } {
+  const unchanged = { messages, streamingMessageId, turnEnded: false }
+  const p = payload as {
+    discardedReasoningBytes?: unknown
+    discardedTextBytes?: unknown
+    discardedToolCallIds?: unknown
+  }
+  const tailDiscarded = typeof p.discardedReasoningBytes === 'number'
+    || typeof p.discardedTextBytes === 'number'
+    || Array.isArray(p.discardedToolCallIds)
+  if (!tailDiscarded || !streamingMessageId) return unchanged
+  const idx = messages.findIndex((m) => m.info.id === streamingMessageId)
+  if (idx < 0 || messages[idx].info.role !== 'assistant') return unchanged
+  const msg = messages[idx]
+  const kept: MessagePart[] = []
+  let i = msg.parts.length - 1
+  for (; i >= 0; i--) {
+    const part = msg.parts[i]
+    if (part.type === 'notification') {
+      kept.push(part)
+      continue
+    }
+    if (part.type === 'reasoning' || part.type === 'text') continue
+    if (part.type === 'tool' && isPendingToolInput(part)) continue
+    break
+  }
+  if (i === msg.parts.length - 1 && kept.length === 0) return unchanged
+  const trimmed = [...msg.parts.slice(0, i + 1), ...kept.reverse()]
+  if (trimmed.length === msg.parts.length && trimmed.every((x, k) => x === msg.parts[k])) return unchanged
+  const newMessages = [...messages]
+  newMessages[idx] = { ...msg, parts: trimmed }
+  return { messages: newMessages, streamingMessageId, turnEnded: false }
+}
+
+/** 参数流占位工具 part：pending 且 input 未解析、只有（可能为空的）inputRaw。 */
+function isPendingToolInput(part: ToolPart): boolean {
+  return part.state.input === undefined
+    && part.state.status === 'pending'
+    && part.state.inputRaw !== undefined
 }
 
 function findLastAssistantIdx(messages: ZCodeMessage[]): number {

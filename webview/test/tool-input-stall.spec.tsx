@@ -303,6 +303,60 @@ describe('提示条', () => {
     expect(banner(container)).toBeNull()
   })
 
+  it('断网重试丢弃尾部（streamRecovery.updated）→ 残留参数流占位 part 清掉，横幅消失', () => {
+    act(() => {
+      useStore.setState({ currentSessionId: SID, messages: [], streaming: false, streamingMessageId: null })
+    })
+    renderBanner()
+    act(() => {
+      streamBatchHandler!(SID, [
+        { type: 'turn.started', seq: 0, sessionId: SID, turnId: 'turn_1', timestamp: T0, payload: { messageId: MID } },
+        ev({ kind: 'tool_input_start', toolCallId: CALL, toolName: 'Bash' }),
+        ev({ kind: 'tool_input_delta', toolCallId: CALL, delta: '{"command":"git st' }, T0 + 1),
+      ])
+    })
+    act(() => {
+      vi.advanceTimersByTime(1500)
+    })
+    expect(screen.getByRole('note').textContent).toContain('运行命令')
+
+    // CLI 重试前发尾丢弃：被丢弃尝试的参数流占位 part 清掉，横幅即时消失
+    act(() => {
+      streamBatchHandler!(SID, [
+        {
+          type: 'streamRecovery.updated',
+          seq: 2,
+          sessionId: SID,
+          turnId: 'turn_1',
+          timestamp: T0 + 2000,
+          payload: {
+            assistantMessageId: MID,
+            discardedReasoningBytes: 0,
+            discardedTextBytes: 0,
+            discardedToolCallIds: [],
+          },
+        },
+        ev({ kind: 'reasoning_delta', delta: 'retry' }, T0 + 3000),
+      ])
+    })
+    expect(screen.queryByRole('note')).toBeNull()
+  })
+
+  it('旧尝试残留的参数流 part 后面已有新内容 → 不当在途，横幅不渲染', () => {
+    let msgs = streamingMessages()
+    msgs = applyStreamEvent(
+      msgs,
+      ev({ kind: 'reasoning_delta', delta: 'newer content' }, T0 + TOOL_INPUT_STALL_MS + 5000),
+      MID,
+    ).messages
+    setStateWith(msgs)
+    const { container } = renderBanner()
+    act(() => {
+      vi.advanceTimersByTime(1500)
+    })
+    expect(banner(container)).toBeNull()
+  })
+
   it('没有参数流的普通回合 → 不渲染', () => {
     let msgs = applyStreamEvent(
       baseMessages(),
