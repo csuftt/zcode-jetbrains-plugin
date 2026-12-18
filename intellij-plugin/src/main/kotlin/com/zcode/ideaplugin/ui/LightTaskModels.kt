@@ -165,7 +165,11 @@ object LightTaskModels {
             pid to mids.filter { enabled(pid, it) }
         }.filter { it.second.isNotEmpty() }
         val self = readProviderRules()
-            .filter { it["enabled"]?.jsonPrimitive?.contentOrNull != "false" }
+            .filter { rule ->
+                rule["enabled"]?.jsonPrimitive?.contentOrNull != "false" &&
+                    !com.zcode.ideaplugin.protocol.AccountProviderBridge
+                        .isHiddenOverlay(rule["config"] as? JsonObject)
+            }
             .mapNotNull { rule ->
                 val pid = rule["providerId"]?.jsonPrimitive?.contentOrNull ?: return@mapNotNull null
                 // account:* 规则是账号渠道的 personal 覆盖，模型集已并入上方账号渠道行
@@ -196,6 +200,10 @@ object LightTaskModels {
         }.toMap()
         return com.zcode.ideaplugin.protocol.AccountProviderBridge
             .activatableAccountChannels(zcodePath)
+            // 停用的内置渠道（个人覆盖 visibility=hidden）不进下拉/发送/轻任务兜底
+            .filterNot { e ->
+                com.zcode.ideaplugin.protocol.AccountProviderBridge.isHiddenOverlay(overlay[e.providerId])
+            }
             .map { e -> e.providerId to com.zcode.ideaplugin.protocol.AccountProviderBridge
                 .overlayModelIds(overlay[e.providerId], e.builtinModelIds) }
     }

@@ -172,6 +172,60 @@ object ProviderConfigWriterV2 {
         }
 
     /**
+     * 内置/账号渠道启停：写 personal 覆盖规则的 `config.visibility`（"hidden"=停用，
+     * 移除该键=恢复可见）。
+     *
+     * 账号渠道（zhipu-account）官方已撤销 enabled 总开关（resolver 强制 enabled=true、
+     * 写入边界拒绝 enabled:false），唯一受支持的停用机制是 personal overlay 的
+     * visibility：官方 resolver `selectable = executable && visibility !== "hidden"`，
+     * 模型选择视图/设置视图同步过滤 hidden，registry 仍可按精确引用创建（与官方
+     * "隐藏 Request Auth Provider" 测试一致）。builtin:* 渠道同样支持该键（覆盖
+     * 内置规则），统一走此通道，不再写 enabled。
+     *
+     * 规则不存在时：停用创建最小覆盖 `{providerId, config:{visibility:"hidden"}}`
+     *（不碰 providerOrder/模型成员，官方 schema 允许）；启用无规则即已可见，直接
+     * 返回成功。启用时移除 visibility，若规则退化为空壳（仅 providerId + 空 config）
+     * 则整条移除，保持文件干净。
+     */
+    fun setProviderHidden(path: Path, providerId: String, hidden: Boolean): String? =
+        synchronized(WRITE_LOCK) {
+            if (!providerId.startsWith(AccountProviderBridge.ACCOUNT_RULE_PREFIX) &&
+                !providerId.startsWith("builtin:")
+            ) {
+                return "仅内置渠道支持显示/隐藏切换: $providerId"
+            }
+            updateLocked(path) { root ->
+                val rules = rulesOf(root) ?: throw IllegalStateException("缺少 providerRules")
+                val idx = rules.indexOfFirst { it.str("providerId") == providerId }
+                if (idx < 0) {
+                    if (!hidden) return@updateLocked root
+                    val newRule = buildJsonObject {
+                        put("providerId", providerId)
+                        put("config", buildJsonObject { put("visibility", "hidden") })
+                    }
+                    return@updateLocked rewriteRoot(root, JsonArray(rules + newRule), null, null)
+                }
+                val old = rules[idx]
+                val oldCfg = old["config"] as? JsonObject ?: JsonObject(emptyMap())
+                val nextCfg = buildJsonObject {
+                    oldCfg.forEach { (k, v) -> if (k != "visibility") put(k, v) }
+                    if (hidden) put("visibility", "hidden")
+                }
+                // 启用且无残留内容：若规则只剩 providerId+config 壳则移除整条
+                if (!hidden && nextCfg.isEmpty() && old.keys.all { it == "providerId" || it == "config" }) {
+                    return@updateLocked rewriteRoot(
+                        root, JsonArray(rules.filterIndexed { i, _ -> i != idx }), null, null,
+                    )
+                }
+                val updated = buildJsonObject {
+                    old.forEach { (k, v) -> if (k != "config") put(k, v) }
+                    put("config", nextCfg)
+                }
+                rewriteRoot(root, JsonArray(rules.mapIndexed { i, r -> if (i == idx) updated else r }), null, null)
+            }
+        }
+
+    /**
      * 单模型启停（对齐官方 setPersonalModelEnabled，config-service.ts:416）：
      * upsert providerModelRules 中 {providerId, modelId} 精确条目，config 只 patch
      * 顶层 enabled 叶子（false=停用、true=重开），条目不删，properties/optionSpecs

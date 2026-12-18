@@ -153,6 +153,16 @@ object AccountProviderBridge {
         return builtin.filter { it !in ordered } + ordered + personal.filter { it !in ordered }
     }
 
+    /**
+     * personal 覆盖规则是否隐藏了该渠道（config.visibility="hidden"，内置渠道启停的
+     * 官方机制）。官方 resolver：账号渠道已撤销 enabled 总开关（resolver 强制
+     * enabled=true、写入边界拒绝 enabled:false），隐藏/不可选唯一受支持途径是
+     * personal overlay 的 visibility——`selectable = executable && visibility !== "hidden"`，
+     * 模型选择视图与设置视图也都过滤 hidden。
+     */
+    fun isHiddenOverlay(personalRuleConfig: JsonObject?): Boolean =
+        personalRuleConfig?.get("visibility")?.jsonPrimitive?.contentOrNull == "hidden"
+
     /** account:* 规则前缀（客户端托管的账号渠道 personal 覆盖；插件只读不写） */
     const val ACCOUNT_RULE_PREFIX = "account:"
 

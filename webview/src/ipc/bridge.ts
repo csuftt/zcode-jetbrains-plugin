@@ -1308,11 +1308,8 @@ function mockResponse(req: JavaRequest): JavaResponse | null {
         ],
       }
     case 'modelToggleProvider': {
-      // mock：与生产同口径——内置渠道只读（启停以 ZCode 客户端为准），拒绝写回；
-      // 第三方/自定义就地翻转（模拟 config.json 写回后的读取结果）
-      if (req.providerId.startsWith('builtin:')) {
-        return { op: 'error', message: '内置渠道以 ZCode 客户端配置为准，请在客户端切换后回来刷新' }
-      }
+      // mock：NEW 代内置/账号与自定义渠道都可就地翻转（生产：内置/账号写 personal
+      // overlay visibility，自定义写 rule.enabled；读侧重新读取反映变更）
       const changes: { providerId: string; enabled: boolean }[] = [
         { providerId: req.providerId, enabled: req.enabled },
       ]
@@ -1395,7 +1392,7 @@ function mockResponse(req: JavaRequest): JavaResponse | null {
         configPath: 'C:\\Users\\dev\\.zcode\\v2\\config.json',
         remigrate: true,
         providers: JSON.parse(
-          JSON.stringify(mockModelProviders().filter((p) => !p.providerId.startsWith('builtin:') || p.enabled)),
+          JSON.stringify(mockModelProviders()),
         ),
       }
     case 'modelRemigrateBuiltins':

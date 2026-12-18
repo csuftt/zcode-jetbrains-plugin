@@ -1,6 +1,7 @@
 package com.zcode.ideaplugin.protocol
 
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
@@ -352,6 +353,76 @@ class ProviderConfigWriterV2Test {
         assertEquals(before, p.readText(), "三次被拒后文件逐字节不动")
         // 非账号渠道不受影响
         assertEquals(null, ProviderConfigWriterV2.toggleProvider(p, "deepseek", true))
+    }
+
+    // ============ 内置/账号渠道启停（visibility）============
+
+    @Test
+    fun `setProviderHidden 写 visibility 保留 account 规则其余字段 且不碰 providerOrder`() {
+        val p = tmpProviderConfig()
+        val root = readRoot(p)
+        val accountRule = Json.parseToJsonElement(
+            """{"providerId":"account:bigmodel-individual-coding-plan","config":{
+               "modelOrder":["GLM-5.3","GLM-5.3-Flash"],"personalModelIds":["glm-5.3-flashx"]}}""",
+        ).jsonObject
+        val cfg = root["config"]!!.jsonObject
+        val rules = cfg["providerConfigRules"]!!.jsonObject["providerRules"]!!.jsonArray
+        val merged = buildJsonObject {
+            root.forEach { (k, v) -> if (k != "config") put(k, v) }
+            put("config", buildJsonObject {
+                cfg.forEach { (k, v) -> if (k != "providerConfigRules") put(k, v) }
+                put("providerConfigRules", buildJsonObject {
+                    cfg["providerConfigRules"]!!.jsonObject.forEach { (k, v) ->
+                        if (k != "providerRules") put(k, v)
+                        else put("providerRules", JsonArray(rules + accountRule))
+                    }
+                })
+            })
+        }
+        Files.write(p, merged.toString().toByteArray())
+        val orderBefore = orderOf(p)
+
+        assertEquals(null, ProviderConfigWriterV2.setProviderHidden(p, "account:bigmodel-individual-coding-plan", true))
+        val hiddenRule = rulesOf(p).first { it["providerId"]!!.jsonPrimitive.content == "account:bigmodel-individual-coding-plan" }
+        val hiddenCfg = hiddenRule["config"]!!.jsonObject
+        assertEquals("hidden", hiddenCfg["visibility"]!!.jsonPrimitive.content)
+        assertEquals(listOf("GLM-5.3", "GLM-5.3-Flash"), hiddenCfg["modelOrder"]!!.jsonArray.map { it.jsonPrimitive.content })
+        assertEquals(listOf("glm-5.3-flashx"), hiddenCfg["personalModelIds"]!!.jsonArray.map { it.jsonPrimitive.content })
+        assertEquals(orderBefore, orderOf(p), "providerOrder 不变")
+        assertEquals(3, rulesOf(p).size, "只改目标规则")
+
+        assertEquals(null, ProviderConfigWriterV2.setProviderHidden(p, "account:bigmodel-individual-coding-plan", false))
+        val shownRule = rulesOf(p).first { it["providerId"]!!.jsonPrimitive.content == "account:bigmodel-individual-coding-plan" }
+        val shownCfg = shownRule["config"]!!.jsonObject
+        assertTrue("visibility" !in shownCfg, "恢复可见移除 visibility 键")
+        assertEquals(listOf("GLM-5.3", "GLM-5.3-Flash"), shownCfg["modelOrder"]!!.jsonArray.map { it.jsonPrimitive.content })
+        assertEquals(3, rulesOf(p).size, "非空壳规则保留")
+    }
+
+    @Test
+    fun `setProviderHidden 无规则新建最小覆盖 重开删空壳 自定义渠道拒绝`() {
+        val p = tmpProviderConfig()
+        val orderBefore = orderOf(p)
+        val accountId = "account:bigmodel-individual-coding-plan"
+        assertEquals(null, ProviderConfigWriterV2.setProviderHidden(p, accountId, false))
+        assertEquals(2, rulesOf(p).size, "无规则启用为 no-op")
+
+        assertEquals(null, ProviderConfigWriterV2.setProviderHidden(p, accountId, true))
+        val created = rulesOf(p).first { it["providerId"]!!.jsonPrimitive.content == accountId }
+        val createdCfg = created["config"]!!.jsonObject
+        assertEquals(setOf("visibility"), createdCfg.keys)
+        assertEquals("hidden", createdCfg["visibility"]!!.jsonPrimitive.content)
+        assertEquals(orderBefore, orderOf(p), "新建覆盖不写 providerOrder")
+        assertEquals(3, rulesOf(p).size)
+
+        assertEquals(null, ProviderConfigWriterV2.setProviderHidden(p, accountId, false))
+        assertEquals(2, rulesOf(p).size, "空壳规则整条移除")
+        assertEquals(orderBefore, orderOf(p))
+
+        assertTrue(
+            ProviderConfigWriterV2.setProviderHidden(p, "deepseek", true)!!.contains("仅内置渠道"),
+            "自定义渠道不走 visibility 通道",
+        )
     }
 
     // ============ toggleModel（单模型启停，对齐官方 setPersonalModelEnabled）============

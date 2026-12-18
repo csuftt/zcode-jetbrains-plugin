@@ -5468,11 +5468,9 @@ if (!window.__ZCODE_LOG_HOOK__) {
     /** (pid, mid) 是否为 v2 启用渠道的已登记模型（generateText/标题生成透传前的校验） */
     private fun newCliValidModel(pid: String?, mid: String?): Boolean = LightTaskModels.validModel(pid, mid)
 
-    /** providerId 是否为可激活账号渠道（发送守卫用；判定与模型列表/推送同源） */
+    /** providerId 是否为可激活且未停用的账号渠道（发送守卫用；判定与模型列表/推送同源） */
     private fun accountChannelKnown(providerId: String): Boolean =
-        com.zcode.ideaplugin.protocol.AccountProviderBridge
-            .activatableAccountChannels(com.zcode.ideaplugin.env.ZCodeEnvChecker.resolveCliPathForOps())
-            .any { it.providerId == providerId }
+        LightTaskModels.accountChannelModels().any { it.first == providerId }
 
     /** 账号渠道 plan 徽章映射（前端 PlanBadge，i18n：个人/体验/团队/内置渠道）。
      *  individual=个人套餐、trial=体验套餐（原生徽标不变）；team-coding-plan 是
@@ -5509,6 +5507,10 @@ if (!window.__ZCODE_LOG_HOOK__) {
         }.toMap()
         val perModelRules = newCliModelRules()
         return channels.flatMap { e ->
+            val personalCfg = overlay[e.providerId]
+            // 停用的账号渠道（visibility=hidden）：下拉不可见；管理页渠道卡保留（enabled=false）
+            val hidden = com.zcode.ideaplugin.protocol.AccountProviderBridge.isHiddenOverlay(personalCfg)
+            if (!asProviderCards && hidden) return@flatMap emptyList()
             val plan = accountPlanOf(e.providerId, e.mode)
             // 展示名=品牌短名（官方 picker 形态「BigModel 个人」；全名在 zcode-builtin
             // providerName，徽标走 plan 字段——输入框下拉与设置页渠道卡同源）
@@ -5591,8 +5593,12 @@ if (!window.__ZCODE_LOG_HOOK__) {
     private fun listModelsNewCli(): JsonObject {
         val rules = newCliModelRules()
         val selfRules = readNewCliProviderRules().flatMap { rule ->
-            // disabled 渠道 registry 整体排除（实验 B），下拉同步过滤防选中即 -32031
-            if (rule["enabled"]?.jsonPrimitive?.contentOrNull == "false") return@flatMap emptyList()
+            // disabled 渠道 registry 整体排除（实验 B），下拉同步过滤防选中即 -32031；
+            // visibility=hidden 的内置/账号渠道同样不可选
+            val ruleCfg = rule["config"] as? JsonObject
+            if (rule["enabled"]?.jsonPrimitive?.contentOrNull == "false" ||
+                com.zcode.ideaplugin.protocol.AccountProviderBridge.isHiddenOverlay(ruleCfg)
+            ) return@flatMap emptyList()
             val pid = rule["providerId"]?.jsonPrimitive?.contentOrNull ?: return@flatMap emptyList()
             // account:* 规则 = 客户端写入的账号渠道 personal 覆盖（modelOrder/personalModelIds），
             // 已由 accountModelRows 并入账号渠道行；再展平会拼出同 id 重复模型（2026-09-24 修复）
@@ -5664,12 +5670,15 @@ if (!window.__ZCODE_LOG_HOOK__) {
         val accountProviders = com.zcode.ideaplugin.protocol.AccountProviderBridge
             .activatableAccountChannels(zcodePath)
             .map { e ->
+                val hidden = com.zcode.ideaplugin.protocol.AccountProviderBridge
+                    .isHiddenOverlay(overlay[e.providerId])
                 val mids = com.zcode.ideaplugin.protocol.AccountProviderBridge
                     .overlayModelIds(overlay[e.providerId], e.builtinModelIds)
                 buildJsonObject {
                     put("providerId", e.providerId)
                     put("providerName", com.zcode.ideaplugin.protocol.AccountProviderBridge.brandOf(e.providerId, e.providerName))
-                    put("enabled", true)
+                    // 管理页保留停用渠道卡（enabled=false）供原地重新启用
+                    put("enabled", !hidden)
                     // 管理页渠道卡套餐徽标（2026-10-24 用户要求恢复：PAT 定稿时曾随管理页
                     // 一起撤掉；前端 ModelListView 卡头本就渲染 PlanBadge）
                     accountPlanOf(e.providerId, e.mode)?.let { put("plan", it) }
@@ -5718,7 +5727,10 @@ if (!window.__ZCODE_LOG_HOOK__) {
             buildJsonObject {
                 put("providerId", pid)
                 put("providerName", rule["providerName"]?.jsonPrimitive?.contentOrNull ?: pid)
-                put("enabled", rule["enabled"]?.jsonPrimitive?.contentOrNull?.toBoolean() ?: true)
+                // 自定义渠道看 rule.enabled；内置渠道还看 personal overlay 的 visibility
+                put("enabled",
+                    (rule["enabled"]?.jsonPrimitive?.contentOrNull?.toBoolean() ?: true) &&
+                        !com.zcode.ideaplugin.protocol.AccountProviderBridge.isHiddenOverlay(cfg))
                 kind?.let { put("kind", it) }
                 baseURL?.let { put("baseURL", it) }
                 apiKey?.let {
@@ -5816,16 +5828,22 @@ if (!window.__ZCODE_LOG_HOOK__) {
         }
     }
 
-    /** op=modelToggleProvider — 设置页切换 provider 启用/禁用，写回 config.json。
+    /**
+     * op=modelToggleProvider — 设置页切换 provider 启用/禁用。
      *
-     * 仅对第三方/自定义 provider 开放：内置渠道（builtin: 前缀）的启停以 ZCode
-     * 客户端配置为准（客户端同一时间仅一个生效），插件代写 config 与客户端内存态
-     * 互相覆盖极易出状态错乱（0.2.6 实测反馈），改为只读展示，切换请求直接拒绝。
+     * NEW 代（provider_config.json）：
+     * - 自定义渠道：写 rule.enabled（false 时 registry 整体排除，实验 B）；
+     * - 内置/账号渠道（builtin:/account:）：写 personal 覆盖的 config.visibility
+     *   （hidden=停用，移除=恢复）。账号渠道官方已撤销 enabled 总开关（resolver 强制
+     *   enabled=true、写入边界拒绝 enabled:false），visibility 是官方唯一受支持机制。
+     * 两者都经 app-server watch 热加载；写回走 [ProviderConfigWriterV2]（锁+备份+
+     * 原子替换+保序）。
      *
-     * 写回走 [ProviderConfigWriter.update] 公用通道（锁+备份+原子替换+保序），
-     * 仅改 provider.<id>.enabled 字段，其余节点原样保留。
+     * OLD 代（config.json）：仅对第三方/自定义 provider 开放，内置渠道（builtin:
+     * 前缀）保持只读拒绝（客户端同一时间仅一个生效，插件代写易与客户端内存态互相
+     * 覆盖，0.2.6 实测反馈）。
+     *
      * 回包 changes 携带全部实际变更项，前端按数组刷新。
-     * 禁用后 CLI 下次发现生效；进行中的会话不受影响。
      */
     private fun handleModelToggleProvider(msg: JsonObject): JsonObject {
         val providerId = msg["providerId"]?.jsonPrimitive?.contentOrNull
@@ -5833,15 +5851,23 @@ if (!window.__ZCODE_LOG_HOOK__) {
         val enabled = msg["enabled"]?.jsonPrimitive?.contentOrNull?.toBooleanStrictOrNull()
             ?: return errorResponse("缺少 enabled")
 
-        // v2：provider_config.json 的 rule.enabled（运行中 app-server watch 热加载生效）
+        // v2：provider_config.json（内置/账号走 visibility，自定义走 rule.enabled）
         if (cliGeneration == com.zcode.ideaplugin.protocol.ProtocolGeneration.NEW) {
-            val err = com.zcode.ideaplugin.protocol.ProviderConfigWriterV2
-                .toggleProvider(Credentials.personalProviderConfigPath(), providerId, enabled)
+            val isBuiltinLike = providerId.startsWith(
+                com.zcode.ideaplugin.protocol.AccountProviderBridge.ACCOUNT_RULE_PREFIX
+            ) || providerId.startsWith("builtin:")
+            val err = if (isBuiltinLike) {
+                com.zcode.ideaplugin.protocol.ProviderConfigWriterV2
+                    .setProviderHidden(Credentials.personalProviderConfigPath(), providerId, hidden = !enabled)
+            } else {
+                com.zcode.ideaplugin.protocol.ProviderConfigWriterV2
+                    .toggleProvider(Credentials.personalProviderConfigPath(), providerId, enabled)
+            }
             if (err != null) {
                 log.warn("modelToggleProvider(v2) failed: $err")
                 return errorResponse(err)
             }
-            log.info("modelToggleProvider(v2): $providerId=$enabled written back")
+            log.info("modelToggleProvider(v2): $providerId=$enabled written back (${if (isBuiltinLike) "visibility" else "enabled"})")
             com.zcode.ideaplugin.env.ZCodeEnvChecker.invalidate()
             val changesJson = JsonArray(listOf(buildJsonObject {
                 put("providerId", providerId)

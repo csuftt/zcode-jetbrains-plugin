@@ -1,5 +1,5 @@
 {
-  "toolbarHint": "內建渠道以 Zcode 用戶端為準；自訂渠道可在外掛內增刪改",
+  "toolbarHint": "內建渠道可在此啟用/停用；自訂渠道可在外掛內增刪改",
   "add": "新增渠道",
   "refreshTitle": "重新讀取設定檔",
   "searchPlaceholder": "搜尋模型 / 供應商",
@@ -18,13 +18,15 @@
   },
   "section": {
     "builtin": "內建渠道",
-    "builtinHint": "以 ZCode 客戶端配置為準，同一時間僅一個生效，切換請前往客戶端；體驗套餐需人機驗證，插件無法使用，已從列表剔除",
+    "builtinHint": "內建渠道可在此啟用或停用（停用後不在模型下拉與用戶端中顯示）；體驗套餐需人機驗證，插件無法使用，已從列表剔除",
     "custom": "自訂供應商",
     "reorderHint": "用箭頭調整順序（與用戶端同步）"
   },
   "moveUp": "上移",
   "moveDown": "下移",
   "builtinReadonlyHint": "內建渠道目前生效中（啟停請在 ZCode 客戶端操作）",
+  "builtinDisableHint": "停用該內建渠道（停用後不在模型下拉中顯示）",
+  "builtinEnableHint": "啟用該內建渠道（寫回 provider_config.json，立即恢復）",
   "providerDisabled": "已停用",
   "providerNoModels": "該供應商未設定模型",
   "modelsCount": "{{count}} 個模型",

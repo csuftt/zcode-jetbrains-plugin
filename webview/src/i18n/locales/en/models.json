@@ -1,5 +1,5 @@
 {
-  "toolbarHint": "Built-in channels follow the Zcode client; custom channels can be managed here",
+  "toolbarHint": "Built-in channels can be enabled/disabled here; custom channels can be managed here",
   "add": "Add Channel",
   "refreshTitle": "Reload config file",
   "searchPlaceholder": "Search models / providers",
@@ -28,13 +28,15 @@
   "customKeyApplyHint": "Takes effect immediately (new sessions use this key)",
   "section": {
     "builtin": "Built-in Channels",
-    "builtinHint": "Follows the ZCode client config; only one is active at a time — switch in the client. The trial plan requires human verification (CAPTCHA) and cannot be used in this plugin, so it is excluded",
+    "builtinHint": "Enable or disable built-in channels here (disabled channels are hidden from the model dropdown and the client). The trial plan requires human verification (CAPTCHA) and cannot be used in this plugin, so it is excluded",
     "custom": "Custom Providers",
     "reorderHint": "Use arrows to reorder (synced with the client)"
   },
   "moveUp": "Move up",
   "moveDown": "Move down",
   "builtinReadonlyHint": "Built-in channel active (enable/disable in the ZCode client)",
+  "builtinDisableHint": "Disable this built-in channel (hidden from the model dropdown when disabled)",
+  "builtinEnableHint": "Enable this built-in channel (writes provider_config.json; restored immediately)",
   "providerDisabled": "Disabled",
   "providerNoModels": "No models configured for this provider",
   "modelsCount": "{{count}} models",

@@ -1,5 +1,5 @@
 {
-  "toolbarHint": "내장 채널은 Zcode 클라이언트를 따르고, 사용자 지정 채널은 여기서 관리합니다",
+  "toolbarHint": "내장 채널은 여기서 활성/비활성 전환할 수 있고, 사용자 지정 채널은 여기서 관리합니다",
   "add": "채널 추가",
   "refreshTitle": "설정 파일 다시 읽기",
   "searchPlaceholder": "모델 / 공급자 검색",
@@ -18,13 +18,15 @@
   },
   "section": {
     "builtin": "내장 채널",
-    "builtinHint": "ZCode 클라이언트 설정을 따르며 동시에 하나만 활성화됩니다. 전환은 클라이언트에서 진행하세요. 체험 플랜은 사람 인증(CAPTCHA)이 필요하여 플러그인에서 사용할 수 없어 목록에서 제외됩니다",
+    "builtinHint": "내장 채널은 여기서 활성/비활성 전환할 수 있습니다(비활성화하면 모델 드롭다운과 클라이언트에서 숨겨집니다). 체험 플랜은 사람 인증(CAPTCHA)이 필요하여 플러그인에서 사용할 수 없어 목록에서 제외됩니다",
     "custom": "사용자 지정 공급자",
     "reorderHint": "화살표로 순서를 조정합니다(클라이언트와 동기화)"
   },
   "moveUp": "위로 이동",
   "moveDown": "아래로 이동",
   "builtinReadonlyHint": "내장 채널 활성 상태(활성/비활성 전환은 ZCode 클라이언트에서)",
+  "builtinDisableHint": "이 내장 채널 비활성화(비활성화하면 모델 드롭다운에서 숨김)",
+  "builtinEnableHint": "이 내장 채널 활성화(provider_config.json에 기록, 즉시 복원)",
   "providerDisabled": "비활성화됨",
   "providerNoModels": "이 공급자에는 모델이 없습니다",
   "modelsCount": "모델 {{count}}개",
