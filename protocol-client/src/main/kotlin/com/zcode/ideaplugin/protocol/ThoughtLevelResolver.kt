@@ -61,3 +61,26 @@ internal fun resolveSetModelReasoningLevel(
     }
     return if (hasSpecificRule) catalogDefault else null
 }
+
+/**
+ * 轻任务（润色/标题/提交信息）快速通道的轻量思考档选择（纯函数）。
+ *
+ * 值集必须来自「服务端 registry 同源」的有效配置：个人精确规则（provider_config.json
+ * 的 providerModelRules/manualProviderModelRules）声明优先，其次内置目录专属规则；
+ * 仅 `.*` 兜底规则命中的虚构值集不算（调用方不传）。值集里尽量挑最轻的：
+ * disabled > low > 首值。
+ *
+ * 2026-12-18 实锤：magpie 渠道模型（group/coding 等）内置目录只命中 `.*` 兜底值集
+ * [disabled,enabled]，旧实现据此发 reasoningLevel=disabled；服务端 registry 用个人规则
+ * 值集 [low,...,ultra]，normalizeModelSelection 见非法档直接剥掉 options，随后报
+ * "Reasoning level is required for magpie/group/coding"，v2 标题生成无 CLI 降级 → 前端
+ * 报「标题生成失败（生成通道不可用，请重试）」。
+ */
+internal fun pickLightReasoningLevel(values: List<String>?): String? {
+    if (values.isNullOrEmpty()) return null
+    return when {
+        "disabled" in values -> "disabled"
+        "low" in values -> "low"
+        else -> values.first()
+    }
+}

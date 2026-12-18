@@ -5,13 +5,16 @@ import java.nio.file.Path
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.longOrNull
 
 /**
- * `~/.zcode/v2/provider_config.json` 个人精确模型规则读侧（contextWindow + 输入能力位）。
+ * `~/.zcode/v2/provider_config.json` 个人精确模型规则读侧（contextWindow + 输入能力位 +
+ * reasoningLevel 值集）。
  *
  * 对齐官方 ModelConfigRules.composeEffective（packages/provider/src/config/model-config.ts）：
  * 生效规则链 = 内置目录全部规则（正则链，含 `.*`=200K 兜底，见 [BuiltinModelCatalog]）
@@ -36,6 +39,9 @@ object PersonalModelConfigRules {
         val supportsVideo: Boolean?,
         val supportsPdf: Boolean?,
         val enabled: Boolean?,
+        /** config.optionSpecs.reasoningLevel.values（个人精确规则可覆盖内置目录的档位值集，
+         *  如 magpie 渠道模型 [low,medium,high,xhigh,max,ultra]）；null=未声明 */
+        val reasoningValues: List<String>? = null,
     )
 
     private val json = Json { ignoreUnknownKeys = true }
@@ -68,6 +74,11 @@ object PersonalModelConfigRules {
             input?.get(key)?.jsonPrimitive?.contentOrNull?.toBooleanStrictOrNull()
         // contextWindow 官方落 number；容忍字符串数字，其他形态（对象/布尔）视为未声明
         val ctx = props?.get("contextWindow")?.jsonPrimitive?.longOrNull
+        val reasoningValues = cfg?.get("optionSpecs")?.jsonObject
+            ?.get("reasoningLevel")?.jsonObject
+            ?.get("values")?.jsonArray
+            ?.mapNotNull { (it as? JsonPrimitive)?.contentOrNull }
+            ?.takeIf { it.isNotEmpty() }
         add(
             ModelRule(
                 providerId = pid,
@@ -77,6 +88,7 @@ object PersonalModelConfigRules {
                 supportsVideo = inputFlag("supportsVideo"),
                 supportsPdf = inputFlag("supportsPdf"),
                 enabled = cfg?.get("enabled")?.jsonPrimitive?.contentOrNull?.toBooleanStrictOrNull(),
+                reasoningValues = reasoningValues,
             ),
         )
     }

@@ -119,4 +119,31 @@ class ThoughtLevelResolverTest {
         // 有专属规则时同理走专属默认档
         assertEquals("max", resolveSetModelReasoningLevel("", "", lunaLevels, hasSpecificRule = true, catalogDefault = "max"))
     }
+
+    // ============ 轻任务轻量档选择（2026-12-18 标题生成失败） ============
+
+    @Test
+    fun `轻量档优先 disabled 再 low 否则首值`() {
+        assertEquals("disabled", pickLightReasoningLevel(listOf("disabled", "low", "high")))
+        assertEquals("low", pickLightReasoningLevel(listOf("low", "medium", "high", "max")))
+        // 无 disabled/low 的模型（如只有 medium 起步的档位集）取首值，仍是合法档
+        assertEquals("medium", pickLightReasoningLevel(listOf("medium", "high", "xhigh")))
+    }
+
+    @Test
+    fun `轻量档值集未知返回 null 交目录默认档`() {
+        assertNull(pickLightReasoningLevel(null))
+        assertNull(pickLightReasoningLevel(emptyList()))
+    }
+
+    @Test
+    fun `magpie 个人规则值集不再产出非法 disabled`() {
+        // 旧实现只读内置目录 `.*` 兜底值集 [disabled,enabled] → 选 disabled，被服务端
+        // normalizeModelSelection 剥离 options 后报 Reasoning level is required；
+        // 个人规则值集 [low..ultra] 下应选 low
+        val magpie = listOf("low", "medium", "high", "xhigh", "max", "ultra")
+        assertEquals("low", pickLightReasoningLevel(magpie))
+        // 且这个值经 modelSelection 裁决仍保留（专属值集内）
+        assertEquals("low", resolveSelectionReasoningLevel("low", magpie, "max"))
+    }
 }

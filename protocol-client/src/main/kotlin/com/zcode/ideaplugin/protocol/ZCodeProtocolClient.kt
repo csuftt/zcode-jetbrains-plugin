@@ -321,12 +321,20 @@ class ZCodeProtocolClient private constructor(
     private fun modelSelectionJson(providerId: String, modelId: String, reasoningLevel: String? = null): JsonObject = buildJsonObject {
         put("providerId", providerId)
         put("modelId", modelId)
-        val catalogValues = BuiltinModelCatalog.reasoningValues(modelId, zcodePath)
-            ?.takeIf { BuiltinModelCatalog.hasSpecificModelRule(modelId, zcodePath) }
+        val catalogValues = effectiveReasoningValues(providerId, modelId)
+        // 默认档同源：有效值集已知就用它（max > high > enabled > 首值），未知才回退内置目录默认档
+        val defaultLevel = if (catalogValues != null) {
+            catalogValues.firstOrNull { it == "max" }
+                ?: catalogValues.firstOrNull { it == "high" }
+                ?: catalogValues.firstOrNull { it == "enabled" }
+                ?: catalogValues.first()
+        } else {
+            BuiltinModelCatalog.defaultReasoningLevel(modelId, zcodePath)
+        }
         resolveSelectionReasoningLevel(
             reasoningLevel,
             catalogValues,
-            BuiltinModelCatalog.defaultReasoningLevel(modelId, zcodePath),
+            defaultLevel,
         )?.let {
             put("options", buildJsonObject { put("reasoningLevel", it) })
         }
@@ -2812,13 +2820,22 @@ class ZCodeProtocolClient private constructor(
      * diag 实测：短输入 max 13s vs low 3s，长输入压线 45s 超时），润色/标题类
      * 不需要深思考；模型值集不含两者时回退默认（resolveSelectionReasoningLevel 兜底）。
      */
-    fun lightReasoningLevel(modelId: String): String? {
-        val values = BuiltinModelCatalog.reasoningValues(modelId, zcodePath) ?: return null
-        return when {
-            "disabled" in values -> "disabled"
-            "low" in values -> "low"
-            else -> null
+    fun lightReasoningLevel(modelId: String, providerId: String? = null): String? =
+        pickLightReasoningLevel(effectiveReasoningValues(providerId, modelId))
+
+    /**
+     * 模型在服务端 registry 里的有效档位值集（与官方 composeEffective 同源）：个人精确规则
+     * （provider_config.json，后条覆盖前条）声明了 reasoningLevel.values 优先（覆盖内置目录），
+     * 否则取内置目录专属规则；仅 `.*` 兜底规则命中（虚构值集 disabled/enabled）或全无返回 null。
+     */
+    private fun effectiveReasoningValues(providerId: String?, modelId: String): List<String>? {
+        if (providerId != null) {
+            PersonalModelConfigRules.load(Credentials.personalProviderConfigPath())
+                .lastOrNull { it.providerId == providerId && it.modelId == modelId }
+                ?.reasoningValues?.let { return it }
         }
+        return BuiltinModelCatalog.reasoningValues(modelId, zcodePath)
+            ?.takeIf { BuiltinModelCatalog.hasSpecificModelRule(modelId, zcodePath) }
     }
 
     /**

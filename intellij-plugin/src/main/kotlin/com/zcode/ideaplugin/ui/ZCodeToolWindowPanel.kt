@@ -10494,7 +10494,7 @@ if (!window.__ZCODE_LOG_HOOK__) {
             systemPrompt = enhanceSystemPrompt,
             querySource = "workspace_prompt_enhance",
             timeoutMs = timeoutMs,
-            reasoningLevel = client.lightReasoningLevel(modelId),
+            reasoningLevel = client.lightReasoningLevel(modelId, providerId),
             operationId = operationId,
         )
         val enhanced = result["text"]?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() }
@@ -10694,7 +10694,7 @@ if (!window.__ZCODE_LOG_HOOK__) {
                     systemPrompt = sessionTitleSystemPrompt,
                     querySource = "session_title_regen",
                     timeoutMs = 30_000L,
-                    reasoningLevel = client.lightReasoningLevel(modelId),
+                    reasoningLevel = client.lightReasoningLevel(modelId, providerId),
                 )
             } catch (e: com.zcode.ideaplugin.protocol.ZCodeProtocolException) {
                 // v2 无 workspace 目录/补注册语义（upsertModelProvider 方法已删）：
@@ -10714,7 +10714,7 @@ if (!window.__ZCODE_LOG_HOOK__) {
                     systemPrompt = sessionTitleSystemPrompt,
                     querySource = "session_title_regen",
                     timeoutMs = 30_000L,
-                    reasoningLevel = client.lightReasoningLevel(modelId),
+                    reasoningLevel = client.lightReasoningLevel(modelId, providerId),
                 )
                 log.info("sessionTitleRegen: retry after upsert succeeded (${(retry["text"]?.jsonPrimitive?.contentOrNull?.length ?: 0)} chars)")
                 retry
