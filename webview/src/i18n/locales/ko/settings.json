@@ -274,6 +274,12 @@
     }
   },
   "behavior": {
+    "replyLanguage": {
+      "label": "응답 언어",
+      "placeholder": "비워 두면 대화 언어를 따릅니다(예: 중국어 간체)",
+      "save": "저장",
+      "hint": "Agent가 이 언어로 응답합니다. ZCode 데스크톱과 같은 설정을 공유하며, 비워 두면 대화 언어를 따릅니다. 저장 후 다음 턴부터 적용됩니다"
+    },
     "turnCollapseTitle": "대화 접기",
     "turnCollapseEnabled": {
       "title": "실행 과정 자동 접기",
@@ -293,12 +299,16 @@
     "autoCompactTitle": "컨텍스트 압축",
     "autoCompact": {
       "title": "임계값 도달 시 자동 압축",
-      "desc": "턴 종료 시 컨텍스트 사용률이 임계값에 도달하면 먼저 압축 후 계속 진행",
+      "desc": "컨텍스트 사용률이 임계값에 도달하면 자동 압축(기본은 턴 종료 시, 실시간 강제 선택 가능)",
       "hint": "기본 자동 압축은 컨텍스트 윈도우 상한 근처에서만 동작합니다. 여기서는 설정한 임계값에서 미리 압축합니다",
       "enabledHint": "압축 중에는 세션을 사용할 수 없습니다. 턴 종료 시에만 동작하며, 압축 후에도 임계값을 넘으면 반복하지 않습니다",
       "onHint": "클릭하여 자동 압축 끄기",
       "offHint": "클릭하여 자동 압축 켜기",
-      "thresholdLabel": "임계값 (윈도우 대비 %)"
+      "thresholdLabel": "임계값 (윈도우 대비 %)",
+      "enabledHintImmediate": "턴 진행 중 임계값에 도달하면 현재 턴을 중단→압축→자동 재개합니다. 압축 중에는 세션을 사용할 수 없으며, 압축 후에도 높으면 반복하지 않습니다",
+      "modeLabel": "발동 시점",
+      "modeTurnEnd": "턴 종료 시",
+      "modeImmediate": "실시간 강제(중단 후 재개)"
     },
     "glmQuotaTitle": "GLM 사용량",
     "glmQuotaDisplay": {

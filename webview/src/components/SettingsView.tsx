@@ -87,7 +87,7 @@ export function SettingsView({ onBack }: Props) {
   const pendingSection = useStore((s) => s.pendingSettingsSection)
   const setPendingSection = useStore((s) => s.setPendingSettingsSection)
   useEffect(() => {
-    if (pendingSection === 'agents' || pendingSection === 'models' || pendingSection === 'hooks' || pendingSection === 'pet') {
+    if (pendingSection === 'agents' || pendingSection === 'models' || pendingSection === 'hooks' || pendingSection === 'pet' || pendingSection === 'automation') {
       navigatedRef.current = true
       setTab(pendingSection)
       setPendingSection(null)
@@ -114,7 +114,7 @@ export function SettingsView({ onBack }: Props) {
     { key: 'processes', icon: 'codicon-pulse' },
     { key: 'kb', kbIcon: true },
     { key: 'agents', icon: 'codicon-robot' },
-    { key: 'automation', icon: 'codicon-device-desktop' },
+    { key: 'automation', icon: 'codicon-cursor' },
     { key: 'pet', icon: 'codicon-squirrel' },
     { key: 'other', icon: 'codicon-ellipsis' },
   ]

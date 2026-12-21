@@ -115,7 +115,12 @@
       "increase": "提高閾值",
       "effective": "≈ {{tokens}}",
       "hint": "按視窗總量計算，回合結束時觸發；壓後仍高於閾值不會反覆壓縮",
-      "overThreshold": "目前已超過閾值，回合結束將自動壓縮"
+      "overThreshold": "目前已超過閾值，回合結束將自動壓縮",
+      "hintImmediate": "按視窗總量計算，回合進行中達到閾值會立即中斷目前回合並壓縮，壓縮後自動續跑",
+      "overThresholdImmediate": "目前已超過閾值，將中斷目前回合並壓縮",
+      "modeLabel": "觸發時機",
+      "modeTurnEnd": "回合結束",
+      "modeImmediate": "即時強制"
     },
     "categories": {
       "messages": "訊息",

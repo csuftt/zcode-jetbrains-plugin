@@ -254,6 +254,12 @@ class ZCodeServiceImpl(private val project: Project) : ZCodeService, com.intelli
 
     private val lock = ReentrantLock()
 
+    /** 进程级 Browser Extension Bridge：跨项目窗口共享一个扩展连接 registry。 */
+    private val browserExtensionBridge = com.zcode.ideaplugin.ui.BrowserExtensionBridgeServer(
+        authToken = com.zcode.ideaplugin.ui.BrowserExtensionInstaller.bridgeToken(),
+        logger = { message -> log.info(message) },
+    )
+
     /** 所有已注册面板（多标签页，每个标签一个）*/
     private val panels = java.util.concurrent.CopyOnWriteArrayList<ZCodeToolWindowPanel>()
 
@@ -583,9 +589,15 @@ class ZCodeServiceImpl(private val project: Project) : ZCodeService, com.intelli
                     notifyTurnEndIfWanted(event)
                 }
             }
-            val executor = com.zcode.ideaplugin.ui.ZCodeBrowserExecutor(project)
+            runCatching { browserExtensionBridge.start() }
+                .onFailure { log.warn("[browser-extension-bridge] start failed: ${it.message}") }
+            // 解包随包扩展（~/.zcgui/browser-extension），不等用户点设置页按钮：
+            // 装上插件/重启 IDE 后扩展目录即就位；旧目录 ~/.zcode/cli/browser-extension 不再触碰。
+            runCatching { com.zcode.ideaplugin.ui.BrowserExtensionInstaller.unpack() }
+                .onFailure { log.warn("[browser-extension] auto unpack failed: ${it.message}") }
+            val executor = com.zcode.ideaplugin.ui.ZCodeBrowserExecutor(project, browserExtensionBridge)
             browserExecutor = executor
-            c.browserListHandler = { executor.listBrowsers() }
+            c.browserListHandler = { params -> executor.listBrowsers(params) }
             c.browserExecuteHandler = { params -> executor.execute(params) }
             browserHandlerRegistered = true
             log.info("[browser-use] host handlers bound (interaction/browserList + browserExecute)")
@@ -1096,12 +1108,15 @@ class ZCodeServiceImpl(private val project: Project) : ZCodeService, com.intelli
     }
 
     override fun dispose() {
-        // 项目级服务销毁：先停协议客户端（杀 app-server 进程树）。
+        // 项目级服务销毁：先停协议客户端（杀 app-server 进程树），再断开本项目服务持有的扩展桥。
         // 不停的后果（2026-08-24 实战）：正在执行的回合在无 UI 监督的僵尸进程上自主
         // 续跑，其反向请求打到已 dispose 的容器（browser-use 全废），事件仍被转发、
         // 污染重开项目后的 webview（同会话双流交错）
         try { shutdown() } catch (e: Exception) {
             log.warn("Failed to stop protocol client on project dispose: ${e.message}")
+        }
+        try { browserExtensionBridge.stop() } catch (e: Exception) {
+            log.warn("Failed to stop browser extension bridge: ${e.message}")
         }
         // 从宿主探针聚合集中摘除（先于释放浏览器实例）
         activeInstances.remove(this)

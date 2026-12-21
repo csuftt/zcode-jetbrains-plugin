@@ -1,12 +1,12 @@
 /**
- * InputBox 电脑操作入口 chip 测试（2026-10-10）
+ * InputBox 智能操作入口测试（原电脑操作入口，2026-10-10；入口改弹层后行为扩展）
  *
  * 锁定行为：
  * 1. 显隐双开关：电脑控制启用（cuaEnabled=true，Kotlin 权威）+「在输入框显示
- *    电脑操作按钮」（cuaInputButton，persist kv）两者都开才渲染入口
- * 2. 点击插入 zcgui-computer-use 内联技能 chip（行为同 $ 面板选中），序列化
- *    [$zcgui-computer-use](路径) 随正文发送
- * 3. 技能清单懒加载兜底：slashItems 为空时点击直发 listCommands，commands
+ *    智能操作入口」（cuaInputButton，persist kv）两者都开才渲染入口
+ * 2. 点击入口打开智能操作弹层；弹层第一项「电脑操作」插入 zcgui-computer-use
+ *    内联技能 chip（行为同 $ 面板选中），序列化 [$zcgui-computer-use](路径) 随正文发送
+ * 3. 技能清单懒加载兜底：slashItems 为空时点击第一项直发 listCommands，commands
  *    响应到达后补插（不走 requestCommands 的防抖+缓存短路）
  * 4. 编辑器已有同名技能 chip 时连点不重复插
  */
@@ -126,15 +126,20 @@ describe('InputBox 电脑操作入口 chip', () => {
     expect(container.querySelector('.cua-entry')).toBeNull()
   })
 
-  it('双开：点击后清单未加载 → 直发 listCommands，响应到达补插技能 chip', () => {
+  it('双开：点击入口开弹层，点第一项（清单未加载）→ 直发 listCommands，响应到达补插技能 chip', () => {
     useStore.setState({ cuaEnabled: true, cuaInputButton: true })
     const { container, editor } = setup()
     const entry = container.querySelector('.cua-entry') as HTMLButtonElement
     expect(entry).not.toBeNull()
 
     fireEvent.click(entry)
+    const cuaItem = container.querySelector('.smart-action__cua') as HTMLButtonElement
+    expect(cuaItem).not.toBeNull()
+    fireEvent.click(cuaItem)
     // 走直发通道（listCommands），不是缓存短路
     expect(sentRequests.some((r) => r.op === 'listCommands')).toBe(true)
+    // 点击第一项后弹层关闭
+    expect(container.querySelector('.smart-action-popover')).toBeNull()
 
     // 模拟 Kotlin 实时扫描回包（含 CUA 技能）
     deliverCommands([CUA_SKILL, { name: 'review', kind: 'command' }])
@@ -148,7 +153,7 @@ describe('InputBox 电脑操作入口 chip', () => {
     expect((chip as HTMLElement).getAttribute('data-path')).toBe(CUA_SKILL.path)
   })
 
-  it('清单已在（缓存命中形态）：点击直接插 chip，不再发 listCommands', () => {
+  it('清单已在（缓存命中形态）：点入口第一项直接插 chip，不再发 listCommands', () => {
     useStore.setState({ cuaEnabled: true, cuaInputButton: true })
     const { container, editor } = setup()
     // 预热清单（模拟用户先开过 $ 面板）：直接走 commands 响应
@@ -156,6 +161,7 @@ describe('InputBox 电脑操作入口 chip', () => {
     const before = sentRequests.length
 
     fireEvent.click(container.querySelector('.cua-entry') as HTMLButtonElement)
+    fireEvent.click(container.querySelector('.smart-action__cua') as HTMLButtonElement)
 
     expect(sentRequests.slice(before).some((r) => r.op === 'listCommands')).toBe(false)
     expect(editor.querySelector(`[data-skill="1"][data-cmd="${CUA_SKILL_NAME}"]`)).not.toBeNull()
@@ -170,7 +176,9 @@ describe('InputBox 电脑操作入口 chip', () => {
     const entry = container.querySelector('.cua-entry') as HTMLButtonElement
     deliverCommands([CUA_SKILL])
     fireEvent.click(entry)
+    fireEvent.click(container.querySelector('.smart-action__cua') as HTMLButtonElement)
     fireEvent.click(entry)
+    fireEvent.click(container.querySelector('.smart-action__cua') as HTMLButtonElement)
     expect(editor.querySelectorAll(`[data-skill="1"][data-cmd="${CUA_SKILL_NAME}"]`).length).toBe(1)
   })
 
@@ -178,6 +186,7 @@ describe('InputBox 电脑操作入口 chip', () => {
     useStore.setState({ cuaEnabled: true, cuaInputButton: true })
     const { container, editor } = setup()
     fireEvent.click(container.querySelector('.cua-entry') as HTMLButtonElement)
+    fireEvent.click(container.querySelector('.smart-action__cua') as HTMLButtonElement)
     deliverCommands([{ name: 'review', kind: 'command' }])
     expect(editor.querySelector('[data-skill="1"]')).toBeNull()
     // pending 标记已消费，不会滞留影响下一次
@@ -199,6 +208,7 @@ describe('InputBox 电脑操作入口常亮（会话已进电脑控制上下文�
     const entry = container.querySelector('.cua-entry') as HTMLButtonElement
     deliverCommands([CUA_SKILL])
     fireEvent.click(entry)
+    fireEvent.click(container.querySelector('.smart-action__cua') as HTMLButtonElement)
     const chip = editor.querySelector(`[data-skill="1"][data-cmd="${CUA_SKILL_NAME}"]`)
     expect(chip).not.toBeNull()
     // chip 插入是 DOM 直改，Observer 回调异步——waitFor 等 React 提交

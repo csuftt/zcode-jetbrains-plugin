@@ -1,6 +1,7 @@
 package com.zcode.ideaplugin.ui
 
 import java.io.File
+import com.zcode.ideaplugin.protocol.ReplyLanguageStore
 import java.nio.file.Files
 import java.nio.file.StandardCopyOption
 import kotlinx.serialization.json.Json
@@ -96,6 +97,23 @@ object ZCodeClientSettingStore {
             if (caCertPath.isBlank()) add("httpProxyCaCertPath")
         }
         return writeFields(home, *fields.toTypedArray(), removalKeys = removals)
+    }
+
+    /**
+     * 写回复语言（顶层 replyLanguage，与 ZCode 客户端 3.19+ 设置页同一 schema：
+     * trim 后 1..256 字符的自由字符串）。null/空串 = 清除（删键，回「跟随对话语言」）。
+     * 落盘后清 ReplyLanguageStore 指纹缓存，保证插件当前进程下一个 main_turn 立刻读到新值。
+     */
+    fun writeReplyLanguage(replyLanguage: String?, home: String = System.getProperty("user.home")): Boolean {
+        val normalized = replyLanguage?.trim()?.takeIf { it.isNotEmpty() }
+        if (normalized != null && normalized.length > 256) return false
+        val ok = if (normalized != null) {
+            writeFields(home, "replyLanguage" to JsonPrimitive(normalized))
+        } else {
+            writeFields(home, removalKeys = listOf("replyLanguage"))
+        }
+        if (ok) ReplyLanguageStore.invalidate(home)
+        return ok
     }
 
     /**

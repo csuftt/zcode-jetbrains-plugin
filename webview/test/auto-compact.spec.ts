@@ -109,6 +109,10 @@ function resetToRunning(overrides: Record<string, unknown> = {}): void {
     editReplay: null,
     modelPendingSwitch: null,
     modelSwitchInFlightAt: null,
+    askUser: null,
+    askUserPendingActive: false,
+    permissionRequest: null,
+    exitPlanApproval: null,
     contextUsage: { used: 700_000, size: SIZE, hitRate: null },
     lastError: null,
     lastNotice: null,
@@ -124,7 +128,7 @@ beforeEach(() => {
   stopSubagentStatusPolling()
   resetTurnEndGuardsForTest()
   storage.clear()
-  writeAutoCompactConfig({ enabled: true, thresholdPercent: 60 })
+  writeAutoCompactConfig({ enabled: true, thresholdPercent: 60, mode: 'turnEnd' })
   sentRequests.length = 0
   useStore.getState().init()
   sentRequests.length = 0
@@ -135,9 +139,9 @@ describe('autoCompactDuePercent（纯判定）', () => {
   it('开关关闭 / 用量未知 / 未达阈值 → null；达阈值 → 返回占比', () => {
     const st = () => useStore.getState()
     expect(autoCompactDuePercent(st(), SID)).toBeCloseTo(70)
-    writeAutoCompactConfig({ enabled: false, thresholdPercent: 60 })
+    writeAutoCompactConfig({ enabled: false, thresholdPercent: 60, mode: 'turnEnd' })
     expect(autoCompactDuePercent(st(), SID)).toBeNull()
-    writeAutoCompactConfig({ enabled: true, thresholdPercent: 60 })
+    writeAutoCompactConfig({ enabled: true, thresholdPercent: 60, mode: 'turnEnd' })
     expect(autoCompactDuePercent({ contextUsage: null }, SID)).toBeNull()
     expect(autoCompactDuePercent({ contextUsage: { used: 100, size: 0, hitRate: null } }, SID)).toBeNull()
     useStore.setState({ contextUsage: { used: 590_000, size: SIZE, hitRate: null } })
@@ -146,16 +150,18 @@ describe('autoCompactDuePercent（纯判定）', () => {
     expect(autoCompactDuePercent(st(), SID)).toBeCloseTo(60)
   })
 
-  it('配置读取：缺失/损坏回默认（关闭、60%），越界阈值钳到 10–90', async () => {
+  it('配置读取：缺失/损坏回默认（关闭、60%、回合结束），越界阈值钳到 10–90，未知 mode 回默认', async () => {
     const { readAutoCompactConfig } = await import('@/utils/autoCompactConfig')
     storage.clear()
-    expect(readAutoCompactConfig()).toEqual({ enabled: false, thresholdPercent: 60 })
+    expect(readAutoCompactConfig()).toEqual({ enabled: false, thresholdPercent: 60, mode: 'turnEnd' })
     storage.set('zcode.autoCompact.config', '{broken')
-    expect(readAutoCompactConfig()).toEqual({ enabled: false, thresholdPercent: 60 })
+    expect(readAutoCompactConfig()).toEqual({ enabled: false, thresholdPercent: 60, mode: 'turnEnd' })
     storage.set('zcode.autoCompact.config', JSON.stringify({ enabled: true, thresholdPercent: 150 }))
-    expect(readAutoCompactConfig()).toEqual({ enabled: true, thresholdPercent: 90 })
-    storage.set('zcode.autoCompact.config', JSON.stringify({ enabled: true, thresholdPercent: 1 }))
-    expect(readAutoCompactConfig()).toEqual({ enabled: true, thresholdPercent: 10 })
+    expect(readAutoCompactConfig()).toEqual({ enabled: true, thresholdPercent: 90, mode: 'turnEnd' })
+    storage.set('zcode.autoCompact.config', JSON.stringify({ enabled: true, thresholdPercent: 1, mode: 'bogus' }))
+    expect(readAutoCompactConfig()).toEqual({ enabled: true, thresholdPercent: 10, mode: 'turnEnd' })
+    storage.set('zcode.autoCompact.config', JSON.stringify({ enabled: true, thresholdPercent: 60, mode: 'immediate' }))
+    expect(readAutoCompactConfig()).toEqual({ enabled: true, thresholdPercent: 60, mode: 'immediate' })
   })
 })
 
@@ -179,7 +185,7 @@ describe('回合结束触发（批量路径）', () => {
   })
 
   it('开关关闭 → 照常发出排队消息，不发压缩命令', () => {
-    writeAutoCompactConfig({ enabled: false, thresholdPercent: 60 })
+    writeAutoCompactConfig({ enabled: false, thresholdPercent: 60, mode: 'turnEnd' })
     resetToRunning({ queuedMessages: [{ id: 'q1', text: '下一问', queuedAt: 1 }] })
     pushBatch(ev('turn.completed', 'turn_t1'))
     expect(compactRequests()).toHaveLength(0)
@@ -385,5 +391,139 @@ describe('自动压缩回合的生命周期（单推路径）', () => {
     expect(sendRequests().some((r) => r.text === '压缩完继续这个问题')).toBe(true)
     vi.advanceTimersByTime(400)
     expect(compactRequests()).toHaveLength(0)
+  })
+})
+
+describe('实时强制模式（mode=immediate，中断→压缩→自动续跑）', () => {
+  const stopRequests = () => sentRequests.filter((r) => r.op === 'stop')
+  function useImmediate(): void {
+    writeAutoCompactConfig({ enabled: true, thresholdPercent: 60, mode: 'immediate' })
+  }
+
+  it('回合中达到阈值 → 发 stop 中断；终止帧到后立即压缩；压缩成功自动续跑', () => {
+    useImmediate()
+    pushUsage(700_000)
+    let st = useStore.getState()
+    expect(stopRequests()).toHaveLength(1)
+    expect(stopRequests()[0].sessionId).toBe(SID)
+    expect(st.lastNotice).toBe(i18n.t('chat.compaction.autoForcedStopping', { percent: 70 }))
+    expect(compactRequests()).toHaveLength(0)
+
+    // 停止应答（服务端已收手）与当前回合终止帧先后到达
+    messageHandler!({ op: 'stopped', sessionId: SID })
+    pushEvent('turn.completed', 'turn_t1')
+    st = useStore.getState()
+    expect(st.compacting).toBe(true)
+    expect(st.streaming).toBe(true)
+    expect(st.lastNotice).toBe(i18n.t('chat.compaction.autoStarted', { percent: 70 }))
+    // 压缩命令仍延迟一拍（躲服务端清算窗口）
+    expect(compactRequests()).toHaveLength(0)
+    vi.advanceTimersByTime(300)
+    expect(compactRequests()).toHaveLength(1)
+
+    // 压缩回合起跑并成功结束 → 续跑消息入本地队列，等快照落地后才发出
+    pushEvent('turn.started', COMPACT_TURN, { turnNumber: 2 })
+    pushEvent('turn.completed', COMPACT_TURN)
+    st = useStore.getState()
+    expect(st.compacting).toBe(false)
+    expect(st.queuedMessages).toHaveLength(1)
+    expect(st.queuedMessages[0].text).toBe(i18n.t('chat.compaction.autoResumeMessage'))
+    expect(sendRequests()).toHaveLength(0)
+
+    vi.advanceTimersByTime(400)
+    expect(sentRequests.some((r) => r.op === 'messages' && r.sessionId === SID)).toBe(true)
+    messageHandler!({ op: 'messages', sessionId: SID, messages: [] })
+    expect(sendRequests().some((r) => r.text === i18n.t('chat.compaction.autoResumeMessage'))).toBe(true)
+    expect(useStore.getState().queuedMessages).toHaveLength(0)
+  })
+
+  it('默认回合结束模式：回合中达到阈值不中断，等回合结束再压缩', () => {
+    pushUsage(700_000)
+    expect(stopRequests()).toHaveLength(0)
+    expect(compactRequests()).toHaveLength(0)
+    pushEvent('turn.completed', 'turn_t1')
+    vi.advanceTimersByTime(300)
+    expect(compactRequests()).toHaveLength(1)
+  })
+
+  it('后台任务/交互弹窗进行中不强制中断', () => {
+    useImmediate()
+    resetToRunning({ backgroundTasks: { call_1: { id: 'exec_1', startedAt: 1 } } })
+    pushUsage(700_000)
+    expect(stopRequests()).toHaveLength(0)
+
+    resetToRunning({ askUser: { requestId: 'r1', toolName: 'AskUserQuestion', questions: [] } })
+    sentRequests.length = 0
+    pushUsage(700_000)
+    expect(stopRequests()).toHaveLength(0)
+    expect(compactRequests()).toHaveLength(0)
+  })
+
+  it('停止应答后服务端未补终止帧 → 兜底超时直接起压缩', () => {
+    useImmediate()
+    pushUsage(700_000)
+    expect(stopRequests()).toHaveLength(1)
+    messageHandler!({ op: 'stopped', sessionId: SID })
+    vi.advanceTimersByTime(3500)
+    expect(useStore.getState().compacting).toBe(true)
+    vi.advanceTimersByTime(300)
+    expect(compactRequests()).toHaveLength(1)
+  })
+
+  it('强制压缩被拒（非锁）→ 错误条 + 自动续跑 + 记下限不再反复中断', () => {
+    useImmediate()
+    pushUsage(700_000)
+    messageHandler!({ op: 'stopped', sessionId: SID })
+    pushEvent('turn.completed', 'turn_t1')
+    vi.advanceTimersByTime(300)
+    expect(compactRequests()).toHaveLength(1)
+    messageHandler!({ op: 'contextCompact', sessionId: SID, accepted: false, error: 'model unavailable' })
+    const st = useStore.getState()
+    expect(sendRequests().some((r) => r.text === i18n.t('chat.compaction.autoResumeMessage'))).toBe(true)
+    expect(st.lastError).toBe(i18n.t('chat.compaction.autoFailed', { reason: 'model unavailable' }))
+    // 续跑回合里再次达到同一用量：压后下限挡住，不重复强停
+    sentRequests.length = 0
+    pushUsage(700_000)
+    expect(sentRequests.some((r) => r.op === 'stop')).toBe(false)
+  })
+
+  it('强制压缩遇 compactOperationLock → 不自动续跑（等锁分类黄条）', () => {
+    useImmediate()
+    pushUsage(700_000)
+    messageHandler!({ op: 'stopped', sessionId: SID })
+    pushEvent('turn.completed', 'turn_t1')
+    vi.advanceTimersByTime(300)
+    messageHandler!({ op: 'contextCompact', sessionId: SID, accepted: false, error: 'Compact is already running or queued', reasonCode: 'compactOperationLock' })
+    expect(sendRequests()).toHaveLength(0)
+    expect(useStore.getState().lastError).toBeNull()
+  })
+
+  it('压缩完成时已有用户排队消息 → 不插自动续跑，用户消息照常发出', () => {
+    useImmediate()
+    resetToRunning({ queuedMessages: [{ id: 'q1', text: '我自己的下一问', queuedAt: 1 }] })
+    pushUsage(700_000)
+    messageHandler!({ op: 'stopped', sessionId: SID })
+    pushEvent('turn.completed', 'turn_t1')
+    vi.advanceTimersByTime(300)
+    pushEvent('turn.started', COMPACT_TURN, { turnNumber: 2 })
+    pushEvent('turn.completed', COMPACT_TURN)
+    expect(useStore.getState().queuedMessages).toHaveLength(1)
+    expect(useStore.getState().queuedMessages[0].text).toBe('我自己的下一问')
+    vi.advanceTimersByTime(400)
+    messageHandler!({ op: 'messages', sessionId: SID, messages: [] })
+    expect(sendRequests().map((r) => r.text)).toEqual(['我自己的下一问'])
+  })
+
+  it('压缩回合失败 → 不自动续跑，黄条说明回合已中断', () => {
+    useImmediate()
+    pushUsage(700_000)
+    messageHandler!({ op: 'stopped', sessionId: SID })
+    pushEvent('turn.completed', 'turn_t1')
+    vi.advanceTimersByTime(300)
+    pushEvent('turn.started', COMPACT_TURN, { turnNumber: 2 })
+    pushEvent('turn.failed', COMPACT_TURN, { error: { message: 'boom' } })
+    expect(sendRequests()).toHaveLength(0)
+    expect(useStore.getState().queuedMessages).toHaveLength(0)
+    expect(useStore.getState().lastNotice).toBe(i18n.t('chat.compaction.autoResumeFailed'))
   })
 })

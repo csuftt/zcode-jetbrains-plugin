@@ -77,6 +77,7 @@
   "running": "Running",
   "forkedSession": "Forked session",
   "goalSession": "Goal session",
+  "browserDebugBound": "Browser debugging",
   "pendingBadge": "{{count}} pending",
   "wsChips": {
     "workspace": "Workspace",

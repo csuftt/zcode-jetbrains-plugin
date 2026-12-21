@@ -443,9 +443,33 @@ export function ContextRing() {
               </div>
               {autoCompact.enabled && (
                 <>
-                  <div className="ctx-popover__ac-hint">{t('usage.context.autoCompact.hint')}</div>
+                  <div className="ctx-popover__row ctx-popover__ac-mode-row">
+                    <span className="ctx-popover__label">{t('usage.context.autoCompact.modeLabel')}</span>
+                    <select
+                      className="ctx-popover__ac-select"
+                      value={autoCompact.mode}
+                      onChange={(e) => updateAutoCompact({ mode: e.target.value === 'immediate' ? 'immediate' : 'turnEnd' })}
+                      aria-label={t('usage.context.autoCompact.modeLabel')}
+                    >
+                      <option value="turnEnd">{t('usage.context.autoCompact.modeTurnEnd')}</option>
+                      <option value="immediate">{t('usage.context.autoCompact.modeImmediate')}</option>
+                    </select>
+                  </div>
+                  <div className="ctx-popover__ac-hint">
+                    {t(
+                      autoCompact.mode === 'immediate'
+                        ? 'usage.context.autoCompact.hintImmediate'
+                        : 'usage.context.autoCompact.hint',
+                    )}
+                  </div>
                   {overThreshold && (
-                    <div className="ctx-popover__warn">{t('usage.context.autoCompact.overThreshold')}</div>
+                    <div className="ctx-popover__warn">
+                      {t(
+                        autoCompact.mode === 'immediate'
+                          ? 'usage.context.autoCompact.overThresholdImmediate'
+                          : 'usage.context.autoCompact.overThreshold',
+                      )}
+                    </div>
                   )}
                 </>
               )}

@@ -40,6 +40,7 @@ import { MessageQueue } from './MessageQueue'
 import { ScheduledMessages, AllScheduledPanel } from './ScheduledMessages'
 import type { ScheduledMessageItem } from '@/store/useStore'
 import { AgentSelect, AgentColorDot } from './AgentSelect'
+import { SmartActionPopover } from './SmartActionPopover'
 import { PromptEnhancerDialog } from './PromptEnhancerDialog'
 import { sendToJava, onMessage } from '@/ipc/bridge'
 import type { JavaResponse, SlashCommand, AgentDef, ImageAttachmentInput, SendAttachmentInput, CurrentFileAttachmentInput } from '@/types/messages'
@@ -137,11 +138,13 @@ interface Props {
   onOpenAgentSettings?: () => void
   /** 团队计费提醒条「去配置」：跳设置页模型管理（跳转意图经 store 传递） */
   onOpenModelSettings?: () => void
+  /** 智能操作弹层「浏览器设置」：跳设置页「智能操作」分区 */
+  onOpenAutomationSettings?: () => void
   /** 当前打开文件 ref（`@path` / `@path#L10` / `@path#L10-20`）；null = 无文件 */
   currentFileRef?: string | null
 }
 
-export function InputBox({ onSend, isStreaming = false, onStop, disabled = false, placeholder, currentModel, onModelSelect, onOpenAgentSettings, onOpenModelSettings, currentFileRef = null }: Props) {
+export function InputBox({ onSend, isStreaming = false, onStop, disabled = false, placeholder, currentModel, onModelSelect, onOpenAgentSettings, onOpenModelSettings, onOpenAutomationSettings, currentFileRef = null }: Props) {
   const { t } = useTranslation()
   const editorRef = useRef<HTMLDivElement>(null)
   const wrapperRef = useRef<HTMLDivElement>(null)
@@ -210,10 +213,12 @@ export function InputBox({ onSend, isStreaming = false, onStop, disabled = false
   /** 首次加载缓存（会话切换不重复请求磁盘）*/
   const slashCacheRef = useRef<SlashCommand[] | null>(null)
 
-  // 电脑操作入口 chip（当前文件 chip 左侧，设置页双开关都开才显示）：点击把
-  // zcgui-computer-use 技能提及内联插进输入框，省一次 $ 触发+候选选择
+  // 智能操作入口（当前文件 chip 左侧，设置页双开关都开才显示）：点击开快捷弹层
+  // （第一项=插入 zcgui-computer-use 技能，后面=可认领的浏览器标签页）
   const cuaEnabled = useStore((s) => s.cuaEnabled)
   const cuaInputButton = useStore((s) => s.cuaInputButton)
+  const [smartOpen, setSmartOpen] = useState(false)
+  const smartEntryRef = useRef<HTMLDivElement>(null)
   /** listCommands 在途补插标记：点击时技能清单可能还没拉过（懒加载），响应到达后补插*/
   const pendingCuaInsertRef = useRef(false)
   // 入口常亮（会话已进电脑控制上下文的状态反馈）：输入框装了 CUA 技能 chip，
@@ -235,6 +240,28 @@ export function InputBox({ onSend, isStreaming = false, onStop, disabled = false
     mo.observe(el, { childList: true, subtree: true })
     return () => mo.disconnect()
   }, [])
+
+  // 弹层显隐约束：开关关闭时收起；打开期间点外部/Escape 关闭（点弹层与入口内部不关）
+  useEffect(() => {
+    if (cuaEnabled !== true || !cuaInputButton) setSmartOpen(false)
+  }, [cuaEnabled, cuaInputButton])
+
+  useEffect(() => {
+    if (!smartOpen) return
+    const onMouseDown = (e: MouseEvent) => {
+      if (smartEntryRef.current?.contains(e.target as Node)) return
+      setSmartOpen(false)
+    }
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setSmartOpen(false)
+    }
+    document.addEventListener('mousedown', onMouseDown)
+    document.addEventListener('keydown', onKeyDown)
+    return () => {
+      document.removeEventListener('mousedown', onMouseDown)
+      document.removeEventListener('keydown', onKeyDown)
+    }
+  }, [smartOpen])
 
   /** 历史前缀幽灵补全后缀（cc-gui data-completion-suffix 同款，Tab 采纳）*/
   const [ghostSuffix, setGhostSuffix] = useState('')
@@ -2224,27 +2251,42 @@ export function InputBox({ onSend, isStreaming = false, onStop, disabled = false
                 }`}
               />
             </button>
-            {/* 电脑操作入口（设置页「在输入框显示电脑操作按钮」开且电脑控制已启用）：
-                点击把 zcgui-computer-use 技能提及插进输入框。2026-10-13 用户定稿：
-                从右侧 chip（图标+文字）改为 icon-only 工具键、移到远程按钮右侧，
-                与工具组同规格（context-tool-btn），tooltip 贴左对齐。常亮=会话已进
-                电脑控制上下文（输入框装了技能 chip 或本会话引用过） */}
+            {/* 智能操作入口（设置页「在输入框显示智能操作入口」开且电脑控制已启用）：
+                点击开快捷弹层：第一项插入 zcgui-computer-use 技能（原行为），随后列出
+                可认领的浏览器标签页。常亮=会话已进电脑控制上下文，或弹层打开中 */}
             {cuaEnabled === true && cuaInputButton && (
-              <button
-                type="button"
-                className={`context-tool-btn cua-entry tip-align-left${cuaActive ? ' cua-entry--active' : ''}`}
-                data-tip={t('input.cuaEntry.tip')}
-                onClick={insertCuaSkillRef}
-              >
-                <span className="codicon codicon-device-desktop" />
-              </button>
+              <div className="smart-action-entry" ref={smartEntryRef}>
+                <button
+                  type="button"
+                  className={`context-tool-btn cua-entry tip-align-left${cuaActive || smartOpen ? ' cua-entry--active' : ''}`}
+                  data-tip={t('browser.smartAction.entryTip')}
+                  onClick={() => {
+                    if (!smartOpen) closeSchedulePicker()
+                    setSmartOpen((v) => !v)
+                  }}
+                >
+                  <span className="codicon codicon-cursor" />
+                </button>
+                {smartOpen && (
+                  <SmartActionPopover
+                    cuaInserted={cuaChipLoaded}
+                    onInsertCua={insertCuaSkillRef}
+                    onClose={() => setSmartOpen(false)}
+                    onOpenAutomationSettings={onOpenAutomationSettings}
+                  />
+                )}
+              </div>
             )}
             {/* 引用会话（#）：不设附件栏入口（非高频），输入框 # 直接触发补全 */}
             {/* 定时任务（日历）：上下文圆环左侧排列；角标=待执行任务总数 */}
             <div className="schedule-entry">
               <button
                 className="context-tool-btn"
-                onClick={() => (scheduleOpen ? closeSchedulePicker() : openSchedulePicker())}
+                onClick={() => {
+                  setSmartOpen(false)
+                  if (scheduleOpen) closeSchedulePicker()
+                  else openSchedulePicker()
+                }}
                 disabled={disabled}
                 data-tip={t('input.schedule.button')}
                 type="button"

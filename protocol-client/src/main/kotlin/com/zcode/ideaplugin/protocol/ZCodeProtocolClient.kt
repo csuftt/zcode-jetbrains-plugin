@@ -178,6 +178,15 @@ class ZCodeProtocolClient private constructor(
         { _, _ -> RuntimePreferences.SAFE_DEFAULT }
 
     /**
+     * 回复语言供给（session/readReplyLanguage）：ZCode 3.19+ 在每个 main_turn 上下文
+     * 构建前反向请求，2 秒超时内必须应答。默认只读继承桌面端 ~/.zcode/v2/setting.json
+     * 顶层 replyLanguage（[ReplyLanguageStore] 缓存读取）；测试可注入固定值或抛异常。
+     * 在 reader 线程同步调用，实现必须快（本地小文件缓存级别）。
+     */
+    @Volatile
+    var replyLanguageResponder: (sessionId: String) -> String? = { ReplyLanguageStore.read() }
+
+    /**
      * 宿主子代理运行时配置供给（subagents/readRuntimeConfig；zcode.cjs 实挖 + 开源 v4.0.0
      * bootstrap/src/zcode-protocol/server-operations.ts 对照）。挂上后本客户端在运行时偏好
      * 应答里声明 subagentRuntimeConfigEnabled，运行时随即在**每个会话运行时创建时、以及
@@ -233,7 +242,7 @@ class ZCodeProtocolClient private constructor(
      * null / 未注册时自动应答空列表（app-server 侧 browser-use 优雅降级为不可用）。
      * 详见 docs/设计与调研/browser-use宿主协议接入设计.md
      */
-    var browserListHandler: (() -> JsonObject)? = null
+    var browserListHandler: ((params: JsonObject) -> JsonObject)? = null
 
     /**
      * 宿主浏览器命令执行（interaction/browserExecute）：params 为请求参数
@@ -893,6 +902,22 @@ class ZCodeProtocolClient private constructor(
                 if (subagentRuntimeConfigEnabled) put("subagentRuntimeConfigEnabled", true)
             })
         }
+        // 回复语言（session/readReplyLanguage，ZCode 3.19+）：result schema 是 strict 的
+        // {language: string|null} 单键对象，且带 2s 超时——必须同步应答（本地缓存读极快，
+        // 不占异步池）。responder 异常/空串/超 256 字符一律显式返回 {language:null}，
+        // 绝不回 JSON-RPC error，也不能省略 language 字段
+        else if (method == "session/readReplyLanguage") {
+            val sessionId = params["sessionId"]?.jsonPrimitive?.jsonStringOrNull ?: ""
+            val language = try {
+                ReplyLanguageStore.normalize(replyLanguageResponder(sessionId))
+            } catch (e: Exception) {
+                println("[ZCodeProtocolClient] replyLanguageResponder error (${e.javaClass.simpleName}): ${LogRedactor.redact(e.message ?: "")}, returning null")
+                null
+            }
+            respondToServer(id, buildJsonObject {
+                put("language", language?.let(::JsonPrimitive) ?: JsonNull)
+            })
+        }
         // 子代理运行时配置快照（subagents/readRuntimeConfig）：读盘解析放独立线程（禁止卡
         // reader）。无论成败都回合法应答——供给器未挂/抛异常/返回 null 一律 built-in-fallback，
         // 绝不回 error（运行时收到 error 会让会话创建或整个回合直接失败）
@@ -1039,7 +1064,7 @@ class ZCodeProtocolClient private constructor(
             if (handler != null) {
                 reverseRequestExecutor.execute {
                     try {
-                        respondToServer(id, handler())
+                        respondToServer(id, handler(params))
                     } catch (e: Exception) {
                         println("[ZCodeProtocolClient] browserList handler error (${e.javaClass.simpleName}): ${e.message}")
                         respondToServer(id, error = ProtocolError(ErrorCodes.INTERNAL_ERROR, "browserList 失败: ${e.message}"))

@@ -137,6 +137,29 @@
     cursor: default;
   }
 
+  /* 外部浏览器调试绑定徽标（历史列表：该会话当前占有浏览器标签）*/
+  &__browser-badge {
+    flex-shrink: 0;
+    display: inline-flex;
+    align-items: center;
+    gap: 3px;
+    margin-left: 4px;
+    padding: 0 6px;
+    height: 16px;
+    border-radius: 8px;
+    background: color-mix(in srgb, var(--accent-primary, #4a9eff) 14%, transparent);
+    color: var(--accent-primary, #4a9eff);
+    font-size: 10px;
+    line-height: 16px;
+    font-weight: 500;
+    white-space: nowrap;
+    cursor: default;
+
+    .codicon {
+      font-size: 11px;
+    }
+  }
+
   &__title-text {
     overflow: hidden;
     text-overflow: ellipsis;

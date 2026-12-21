@@ -122,7 +122,7 @@ repositories {
     mavenCentral()
 }
 
-// IntelliJ Platform 配置
+    // IntelliJ Platform 配置
 intellij {
     // 用 Idea Community Edition 2023.3 作为 SDK（编译下限 = sinceBuild 下限，
     // 源码零改动即可对 2023.3 编译通过；后续新功能不得使用 2024.1+ 独有 API，
@@ -142,6 +142,12 @@ intellij {
 }
 
 tasks {
+    processResources {
+        from(rootProject.file("browser-extension")) {
+            into("browser-extension")
+        }
+    }
+
     // 禁用 runIde 默认行为，避免无谓下载（按需手动跑）
     // 但保留任务可用
 
@@ -229,6 +235,12 @@ dependencies {
 
     // kotlinx serialization（运行时也需要）
     implementation("org.jetbrains.kotlinx:kotlinx-serialization-json:1.6.3")
+
+    // 浏览器扩展本地 loopback WebSocket bridge（127.0.0.1:47821..47824）；
+    // slf4j-api 由 IntelliJ 平台提供，排除传递依赖避免重复打包进插件 lib/
+    implementation("org.java-websocket:Java-WebSocket:1.5.7") {
+        exclude(group = "org.slf4j", module = "slf4j-api")
+    }
 
     testImplementation(kotlin("test"))
     testImplementation("org.junit.jupiter:junit-jupiter:5.10.3")

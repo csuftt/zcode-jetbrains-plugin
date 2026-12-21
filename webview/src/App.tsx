@@ -15,6 +15,7 @@ import { useStore, peekSessionTitle } from '@/store/useStore'
 import { useTheme } from '@/hooks/useTheme'
 import { ChatHeader } from '@/components/ChatHeader'
 import { ChatView } from '@/components/ChatView'
+import { BrowserSessionBanner } from '@/components/BrowserSessionBanner'
 import { StatusPanel } from '@/components/StatusPanel'
 import { QuotaBanner } from '@/components/QuotaBanner'
 import { HistoryView } from '@/components/HistoryView'
@@ -448,6 +449,12 @@ export default function App() {
               : { display: 'none' }
           }
         >
+          <BrowserSessionBanner
+            onOpenSettings={() => {
+              setPendingSettingsSection('automation')
+              setCurrentView('settings')
+            }}
+          />
           <ChatView
             messages={messages}
             // 待命态（无会话）不渲染加载圈（缺陷FH 兜底）：loadingMessages 只应由
@@ -480,6 +487,10 @@ export default function App() {
             }}
             onOpenModelSettings={() => {
               setPendingSettingsSection('models')
+              setCurrentView('settings')
+            }}
+            onOpenAutomationSettings={() => {
+              setPendingSettingsSection('automation')
               setCurrentView('settings')
             }}
             currentFileRef={currentFileRef}

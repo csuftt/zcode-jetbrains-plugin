@@ -32,11 +32,12 @@ const LEVEL_LABEL_KEYS: Record<string, string> = {
   extrahigh: 'input.thought.xhigh',
   max: 'input.thought.max',
   highest: 'input.thought.max',
+  ultra: 'input.thought.ultra',
   enabled: 'input.thought.enabled',
 }
 
 /** 级别图标（off/disabled/nothink=禁止圈 / low·enabled=灯泡 / medium·high=灯泡火花 /
- *  xhigh=火焰 / max·highest=火箭）*/
+ *  xhigh=火焰 / max·highest=火箭 / ultra=闪电）*/
 const LEVEL_ICONS: Record<string, string> = {
   off: 'codicon-circle-slash',
   disabled: 'codicon-circle-slash',
@@ -50,6 +51,7 @@ const LEVEL_ICONS: Record<string, string> = {
   extrahigh: 'codicon-flame',
   max: 'codicon-rocket',
   highest: 'codicon-rocket',
+  ultra: 'codicon-zap',
   enabled: 'codicon-lightbulb',
 }
 

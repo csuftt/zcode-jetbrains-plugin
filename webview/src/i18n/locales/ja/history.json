@@ -34,6 +34,7 @@
   "running": "実行中",
   "forkedSession": "フォークされたセッション",
   "goalSession": "ゴールセッション",
+  "browserDebugBound": "ブラウザーデバッグ",
   "pendingBadge": "保留中 {{count}} 件",
   "wsChips": {
     "workspace": "ワークスペース",

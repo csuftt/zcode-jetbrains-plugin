@@ -86,8 +86,9 @@ It is more than a built-in browser — the plugin implements the ZCode app-serve
 - **Tab lifecycle**: markDeliverable / markHandoff / finalize markers and read-back; tab.close really closes
 - **Free-size viewport**: DevTools device-toolbar style — centered virtual screen in a mailbox, zoom levels, size persistence
 - When playwright is unavailable, the AI degrades **gracefully** with title / get_visible_dom / screenshot, so the pipeline always works
+- **Optional Chrome/Edge extension bridge**: JCEF remains the zero-setup default. After loading the bundled MV3 extension, you can explicitly claim a tab in your own browser and reuse its existing login. The AI can operate a claimed page; you can return it at any time, and a user-cancelled Chrome debugger session is not silently reattached.
 
-> The browser column in the screenshot above shows this plugin's own repository page; screenshots, DOM reading and GUI acceptance can all be self-driven by the AI through browser-use.
+> The browser column in the screenshot above shows this plugin's own repository page; screenshots, DOM reading and GUI acceptance can all be self-driven by the AI through browser-use. The optional Chrome/Edge bridge must be unpacked and loaded manually from Settings → Smart Operations → Browser.
 
 **Chat & process visibility** (screenshots below are taken from the real IDE with demo sessions)
 

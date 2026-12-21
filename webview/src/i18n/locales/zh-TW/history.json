@@ -34,6 +34,7 @@
   "running": "執行中",
   "forkedSession": "分叉會話",
   "goalSession": "目標模式會話",
+  "browserDebugBound": "瀏覽器偵錯",
   "pendingBadge": "待應答 {{count}} 條",
   "wsChips": {
     "workspace": "工作區",

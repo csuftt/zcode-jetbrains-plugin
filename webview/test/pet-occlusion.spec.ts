@@ -44,6 +44,7 @@ describe('大弹窗是宠物的遮挡区', () => {
       <div class="input-box__mention input-box__skill" data-rect="40,420,360,640"></div>
       <div class="input-box__slash" data-rect="40,420,360,640"></div>
       <div class="schedule-popover" data-rect="600,380,860,640"></div>
+      <div class="smart-action-popover" data-rect="600,360,900,640"></div>
       <div class="ctx-popover" data-rect="700,380,940,620"></div>
       <div class="ask-user-overlay ask-user-overlay--dock" data-rect="0,0,1000,800"></div>
       <div class="ask-user-overlay ask-user-overlay--dock"><div class="perm-dialog" data-rect="0,0,1000,800"></div></div>
@@ -51,10 +52,11 @@ describe('大弹窗是宠物的遮挡区', () => {
       <div class="chat-input-box" data-rect="0,0,1000,800"></div>
     `)
     const got = mascotOccluderRects(root)
-    expect(got).toHaveLength(11)
+    expect(got).toHaveLength(12)
     // 停靠态的两个若是遮挡区，整屏都会被算进去
     expect(got.filter((r) => r.right - r.left === 1000)).toHaveLength(6)
     expect(got).toContainEqual(rect(120, 300, 400, 620))
+    expect(got).toContainEqual(rect(600, 360, 900, 640))
     expect(got).toContainEqual(rect(700, 380, 940, 620))
   })
 

@@ -49,10 +49,370 @@ import javax.swing.SwingUtilities
  * 协议 schema 详见 docs/设计与调研/browser-use宿主协议接入设计.md（逆向 zcode.cjs v3.7.7）。
  * execute 在 protocol-client 的独立线程调用，可安全阻塞；JCEF 交互按需切 EDT。
  */
-class ZCodeBrowserExecutor(private val project: Project) {
+class ZCodeBrowserExecutor(
+    private val project: Project,
+    private val extensionBridge: BrowserExtensionBridgeServer? = null,
+) {
+
+    private val extensionBackend: BrowserExtensionBackend? = extensionBridge?.let { bridge ->
+        BrowserExtensionBackend(bridge) { SNAPSHOT_SCRIPT }
+    }
 
     companion object {
         const val BROWSER_ID = "idea-iab"
+
+        /**
+         * Playwright selector 引擎（注入后定义 window.__pwq，返回匹配元素数组，文档序）。
+         * 解析客户端编译的引擎语法：internal:role=NAME[name="x"或/re/]、internal:text=、
+         * internal:label=、internal:attr=[placeholder=]、internal:testid=[data-testid=]、
+         * 裸 css，` >> ` 链接后代，过滤器段 visible=/internal:has=/internal:has-not=。
+         * iframe 段（internal:control=enter-frame）不支持，与宿主能力一致。
+         * 同时供 IAB 与扩展后端共用。
+         */
+        internal val PW_SELECTOR_ENGINE: String = """
+            window.__pwq = function(sel) {
+              function roleOf(el) {
+                var a = el.getAttribute('role');
+                if (a) { var t = a.trim().split(/\s+/)[0]; if (t && t !== 'presentation' && t !== 'none') return t; }
+                if (el.isContentEditable) return 'textbox';
+                var tag = el.tagName.toLowerCase();
+                if (tag === 'a' && el.getAttribute('href') != null) return 'link';
+                if (tag === 'button' || tag === 'summary') return 'button';
+                if (tag === 'select') return 'combobox';
+                if (tag === 'option') return 'option';
+                if (tag === 'textarea') return 'textbox';
+                if (tag === 'input') {
+                  var ty = (el.getAttribute('type') || 'text').toLowerCase();
+                  if (ty === 'checkbox') return 'checkbox';
+                  if (ty === 'radio') return 'radio';
+                  if (ty === 'button' || ty === 'submit' || ty === 'reset') return 'button';
+                  if (ty === 'range') return 'slider';
+                  if (ty === 'number') return 'spinbutton';
+                  return 'textbox';
+                }
+                if (tag === 'img') return 'img';
+                if (tag === 'ul' || tag === 'ol') return 'list';
+                if (tag === 'li') return 'listitem';
+                if (tag === 'nav') return 'navigation';
+                if (/^h[1-6]$/.test(tag)) return 'heading';
+                if (tag === 'table') return 'table';
+                if (tag === 'tr') return 'row';
+                if (tag === 'th') return 'columnheader';
+                if (tag === 'td') return 'cell';
+                if (tag === 'form') return 'form';
+                if (tag === 'header') return 'banner';
+                if (tag === 'footer') return 'contentinfo';
+                if (tag === 'main') return 'main';
+                return '';
+              }
+              function accName(el) {
+                var n = el.getAttribute('aria-label'); if (n) return n;
+                if (el.id) {
+                  try { var l = document.querySelector('label[for="' + el.id + '"]'); if (l) return (l.innerText || '').trim(); } catch (e) {}
+                }
+                var p = el.closest ? el.closest('label') : null; if (p && p !== el) return (p.innerText || '').trim();
+                n = el.getAttribute('alt'); if (n) return n;
+                n = el.getAttribute('title'); if (n) return n;
+                n = el.getAttribute('placeholder'); if (n) return n;
+                var tag = el.tagName.toLowerCase();
+                if (tag === 'button' || tag === 'a' || tag === 'summary' || el.getAttribute('role') ||
+                    (tag === 'input' && (el.type === 'button' || el.type === 'submit')))
+                  return (el.innerText || el.value || '').trim();
+                return '';
+              }
+              function parseQuoted(s) {
+                s = s.trim();
+                if (s.charAt(0) === '"') {
+                  // 客户端 Wj 编译产物："x"i（不区分大小写全等）/"x"s（区分大小写全等）/"x"
+                  var m = s.match(/^("(?:[^"\\]|\\.)*")(i|s)?$/);
+                  if (m) {
+                    try {
+                      var lit = JSON.parse(m[1]);
+                      if (m[2] === 'i') return { lit: lit, ci: true };
+                      return { lit: lit };
+                    } catch (e) { return { lit: m[1].slice(1, -1) }; }
+                  }
+                }
+                if (s.charAt(0) === '/' && s.length > 2) {
+                  // 正则 /re/（RegExp.toString 可能带 flags，如 /re/i）
+                  var li = s.lastIndexOf('/');
+                  if (li > 0) {
+                    var body = s.slice(1, li);
+                    var fl = s.slice(li + 1);
+                    if (/^[gimsuy]*$/.test(fl)) {
+                      try { return { re: new RegExp(body, fl.replace('g', '')) }; } catch (e) {}
+                    }
+                  }
+                }
+                return { lit: s, bare: true };
+              }
+              function textMatch(p, text) {
+                if (text == null) text = '';
+                if (p.re) return p.re.test(text);
+                if (p.ci) return String(text).toLowerCase().indexOf(String(p.lit).toLowerCase()) >= 0;
+                if (p.bare) return text.indexOf(p.lit) >= 0;
+                return text === p.lit;
+              }
+              function isVisible(el) {
+                var r = el.getBoundingClientRect();
+                if (r.width <= 0 && r.height <= 0) return false;
+                var s = getComputedStyle(el);
+                return s.visibility !== 'hidden' && s.display !== 'none';
+              }
+              function sortDoc(els) {
+                return els.sort(function(a, b) {
+                  return (a.compareDocumentPosition(b) & 2) ? 1 : -1;
+                });
+              }
+              function applySeg(seg, scopeEls) {
+                seg = seg.trim();
+                if (seg.indexOf('visible=') === 0) {
+                  var want = seg.slice(8) === 'true';
+                  return scopeEls.filter(function(e) { return isVisible(e) === want; });
+                }
+                // nth=（.first()/.last()/.nth(i) 编译产物；负数从尾数）——作用于当前结果集
+                if (seg.indexOf('nth=') === 0) {
+                  var ni = parseInt(seg.slice(4), 10);
+                  var sc = scopeEls || [];
+                  if (isNaN(ni)) return [];
+                  if (ni < 0) ni += sc.length;
+                  return (ni >= 0 && ni < sc.length) ? [sc[ni]] : [];
+                }
+                // internal:and=/internal:or=（.and()/.or() 编译产物）
+                if (seg.indexOf('internal:and=') === 0) {
+                  var ain = '';
+                  try { ain = (JSON.parse(seg.slice(seg.indexOf('=') + 1)) || {}).selector || ''; } catch (e) {}
+                  if (!ain) return [];
+                  var am = window.__pwq(ain);
+                  return (scopeEls || []).filter(function(e) { return am.indexOf(e) >= 0; });
+                }
+                if (seg.indexOf('internal:or=') === 0) {
+                  var oarr = null;
+                  try { oarr = JSON.parse(seg.slice(seg.indexOf('=') + 1)); } catch (e) {}
+                  var olist = Array.isArray(oarr) ? oarr : (oarr ? [oarr] : []);
+                  var uni = [];
+                  olist.forEach(function(it) {
+                    var s2 = (it && it.selector) || '';
+                    if (s2) window.__pwq(s2).forEach(function(m) { if (uni.indexOf(m) < 0) uni.push(m); });
+                  });
+                  (scopeEls || []).forEach(function(m) { if (uni.indexOf(m) < 0) uni.push(m); });
+                  return uni;
+                }
+                if (seg.indexOf('internal:has-not=') === 0 || seg.indexOf('internal:has=') === 0) {
+                  var not = seg.indexOf('internal:has-not=') === 0;
+                  var inner = '';
+                  try { inner = (JSON.parse(seg.slice(seg.indexOf('=') + 1)) || {}).selector || ''; } catch (e) {}
+                  if (!inner) return [];
+                  var matched = window.__pwq(inner);
+                  return scopeEls.filter(function(e) {
+                    var has = matched.some(function(m) { return e !== m && e.contains(m); });
+                    return not ? !has : has;
+                  });
+                }
+                if (seg.indexOf('internal:control=') === 0) {
+                  throw new Error('iframe selector（enter-frame）不支持');
+                }
+                var candidates;
+                if (scopeEls == null) {
+                  candidates = Array.prototype.slice.call(document.querySelectorAll('*'));
+                } else {
+                  candidates = [];
+                  scopeEls.forEach(function(sc) {
+                    if (sc.querySelectorAll) Array.prototype.push.apply(candidates, sc.querySelectorAll('*'));
+                  });
+                  candidates = Array.from(new Set(candidates));
+                }
+                if (seg.indexOf('internal:role=') === 0) {
+                  var rest = seg.slice(14);
+                  var role = rest, namePat = null;
+                  var bi = rest.indexOf('[');
+                  if (bi >= 0) {
+                    role = rest.slice(0, bi);
+                    var inner2 = rest.slice(bi + 1, rest.lastIndexOf(']'));
+                    if (inner2.indexOf('name=') === 0) namePat = parseQuoted(inner2.slice(5));
+                  }
+                  role = role.trim().toLowerCase();
+                  return candidates.filter(function(e) {
+                    if (roleOf(e) !== role) return false;
+                    if (namePat && !textMatch(namePat, accName(e))) return false;
+                    return true;
+                  });
+                }
+                if (seg.indexOf('internal:text=') === 0) {
+                  var pat = parseQuoted(seg.slice(14));
+                  var hits = candidates.filter(function(e) {
+                    return isVisible(e) && textMatch(pat, (e.innerText || '').trim());
+                  });
+                  return hits.filter(function(e) {
+                    return !hits.some(function(o) { return o !== e && e.contains(o); });
+                  });
+                }
+                if (seg.indexOf('internal:label=') === 0) {
+                  var lpat = parseQuoted(seg.slice(15));
+                  return candidates.filter(function(e) {
+                    var tag = e.tagName.toLowerCase();
+                    if (tag !== 'input' && tag !== 'select' && tag !== 'textarea') return false;
+                    return textMatch(lpat, accName(e));
+                  });
+                }
+                if (seg.indexOf('internal:attr=') === 0) {
+                  var arest = seg.slice(14);
+                  if (arest.indexOf('[placeholder=') === 0) {
+                    var ppat = parseQuoted(arest.slice(13).replace(/\]$/, ''));
+                    return candidates.filter(function(e) {
+                      return textMatch(ppat, e.getAttribute('placeholder') || '');
+                    });
+                  }
+                  return [];
+                }
+                if (seg.indexOf('internal:testid=') === 0) {
+                  var m = seg.match(/data-testid="([^"]*)"/) || seg.match(/data-testid=([^\]]*)/);
+                  var tid = m ? m[1] : '';
+                  return candidates.filter(function(e) { return e.getAttribute('data-testid') === tid; });
+                }
+                var cssEls = [];
+                try {
+                  if (scopeEls == null) {
+                    cssEls = Array.prototype.slice.call(document.querySelectorAll(seg));
+                  } else {
+                    scopeEls.forEach(function(sc) {
+                      if (sc.querySelectorAll) Array.prototype.push.apply(cssEls, sc.querySelectorAll(seg));
+                    });
+                    cssEls = Array.from(new Set(cssEls));
+                  }
+                } catch (e) {
+                  // 语法解析失败≠无匹配：静默空结果会诱导 AI 误判"元素不存在"绕远路（08-17 实测踩坑），显式抛错
+                  throw new Error('selector 语法不支持: ' + String(seg).slice(0, 80));
+                }
+                return cssEls;
+              }
+              var parts = String(sel).split(' >> ');
+              var current = null;
+              for (var i = 0; i < parts.length; i++) {
+                var p = parts[i].trim();
+                if (!p) continue;
+                if (current !== null && !current.length) return [];
+                current = applySeg(p, current);
+              }
+              return sortDoc(current || []);
+            };
+    """.trimIndent()
+
+        /**
+         * domSnapshot 生成器：遍历可见元素输出近似 Playwright ariaSnapshot 的 ARIA 树字符串
+         * （AI skill 的主读取通道）。行格式：`- role "name" [attrs]: value`，缩进表层级，
+         * link 附 /url 子行，无 role 的文本块输出 `- text: ...`。上限 600 节点。
+         * 同时供 IAB 与扩展后端共用。
+         */
+        internal val PW_ARIA_SNAPSHOT_SCRIPT: String = """
+            (function() {
+              var out = [];
+              var MAX = 600;
+              var q = function(s) { return JSON.stringify(String(s)); };
+              function roleOf(el) {
+                var a = el.getAttribute('role');
+                if (a) { var t = a.trim().split(/\s+/)[0]; if (t && t !== 'presentation' && t !== 'none') return t; }
+                if (el.isContentEditable) return 'textbox';
+                var tag = el.tagName.toLowerCase();
+                if (tag === 'a' && el.getAttribute('href') != null) return 'link';
+                if (tag === 'button' || tag === 'summary') return 'button';
+                if (tag === 'select') return 'combobox';
+                if (tag === 'option') return 'option';
+                if (tag === 'textarea') return 'textbox';
+                if (tag === 'input') {
+                  var ty = (el.getAttribute('type') || 'text').toLowerCase();
+                  if (ty === 'checkbox') return 'checkbox';
+                  if (ty === 'radio') return 'radio';
+                  if (ty === 'button' || ty === 'submit' || ty === 'reset') return 'button';
+                  if (ty === 'range') return 'slider';
+                  if (ty === 'number') return 'spinbutton';
+                  return 'textbox';
+                }
+                if (tag === 'img') return 'img';
+                if (tag === 'ul' || tag === 'ol') return 'list';
+                if (tag === 'li') return 'listitem';
+                if (tag === 'nav') return 'navigation';
+                if (/^h[1-6]$/.test(tag)) return 'heading';
+                if (tag === 'table') return 'table';
+                if (tag === 'form') return 'form';
+                if (tag === 'header') return 'banner';
+                if (tag === 'footer') return 'contentinfo';
+                if (tag === 'main') return 'main';
+                return '';
+              }
+              function accName(el) {
+                var n = el.getAttribute('aria-label'); if (n) return n;
+                if (el.id) {
+                  try { var l = document.querySelector('label[for="' + el.id + '"]'); if (l) return (l.innerText || '').trim(); } catch (e) {}
+                }
+                var p = el.closest ? el.closest('label') : null; if (p && p !== el) return (p.innerText || '').trim();
+                n = el.getAttribute('alt'); if (n) return n;
+                n = el.getAttribute('title'); if (n) return n;
+                n = el.getAttribute('placeholder'); if (n) return n;
+                var tag = el.tagName.toLowerCase();
+                if (tag === 'button' || tag === 'a' || tag === 'summary' || el.getAttribute('role') ||
+                    (tag === 'input' && (el.type === 'button' || el.type === 'submit')))
+                  return (el.innerText || el.value || '').trim();
+                return '';
+              }
+              function visible(el) {
+                var r = el.getBoundingClientRect();
+                if (r.width <= 0 && r.height <= 0) return false;
+                var s = getComputedStyle(el);
+                return s.visibility !== 'hidden' && s.display !== 'none';
+              }
+              function walk(el, depth) {
+                if (out.length >= MAX) return;
+                var tag = el.tagName.toLowerCase();
+                if (tag === 'script' || tag === 'style' || tag === 'noscript' || tag === 'link' || tag === 'meta') return;
+                if (!visible(el)) return;
+                var indent = new Array(depth + 1).join('  ');
+                var role = roleOf(el);
+                var name = accName(el);
+                if (role) {
+                  var line = indent + '- ' + role + (name ? ' ' + q(name) : '');
+                  var attrs = [];
+                  var hm = tag.match(/^h([1-6])$/);
+                  if (hm) attrs.push('level=' + hm[1]);
+                  if (el.disabled === true || el.getAttribute('aria-disabled') === 'true') attrs.push('disabled');
+                  if (tag === 'input' && (el.type === 'checkbox' || el.type === 'radio'))
+                    attrs.push(el.checked ? 'checked' : 'unchecked');
+                  if (el.getAttribute('aria-expanded')) attrs.push('expanded=' + el.getAttribute('aria-expanded'));
+                  if (el.getAttribute('aria-selected') === 'true') attrs.push('selected');
+                  if (attrs.length) line += ' [' + attrs.join(', ') + ']';
+                  var val = (tag === 'input' || tag === 'textarea') && el.value ? String(el.value).slice(0, 80) : '';
+                  if (tag === 'select' && el.selectedOptions && el.selectedOptions.length)
+                    val = el.selectedOptions[0].text.slice(0, 80);
+                  if (val) line += ': ' + q(val);
+                  out.push(line);
+                  if (role === 'link') {
+                    var href = el.getAttribute('href');
+                    if (href) out.push(indent + '  - /url: ' + href.slice(0, 120));
+                  }
+                  var kids = el.children;
+                  var kidOut = out.length;
+                  for (var i = 0; i < kids.length; i++) walk(kids[i], depth + 1);
+                  if (out.length === kidOut) {
+                    var t = (el.innerText || '').trim();
+                    if (t && !name && role !== 'textbox' && role !== 'combobox') out.push(indent + '  - text: ' + q(t.slice(0, 120)));
+                  }
+                } else {
+                  var own = '';
+                  for (var n2 = el.firstChild; n2; n2 = n2.nextSibling) if (n2.nodeType === 3) own += n2.textContent;
+                  own = own.trim();
+                  if (own && el.children.length === 0) {
+                    out.push(indent + '- text: ' + q(own.slice(0, 120)));
+                  } else {
+                    var kids2 = el.children;
+                    for (var j = 0; j < kids2.length; j++) walk(kids2[j], depth);
+                  }
+                }
+              }
+              var body = document.body;
+              if (body) walk(body, 0);
+              return out.slice(0, MAX).join('\n');
+            })()
+    """.trimIndent()
         /** JCEF CDP 远程调试默认端口（registry ide.browser.jcef.debug.port 的默认值）*/
         private const val CDP_PORT = 9222
         /**
@@ -72,6 +432,8 @@ class ZCodeBrowserExecutor(private val project: Project) {
          * 文件存在但端口连不通 = server 已死文件残留（cef_server 被强杀后常见），
          * 调用方（ToolWindowFactory 的旧 cef_server 清理）据此决定是否需要清理重启。
          */
+        internal fun isExtensionBrowserId(browserId: String?): Boolean = browserId?.startsWith("extension:") == true
+
         fun hasReachableCdpEndpoint(): Boolean =
             findDevToolsActivePortFiles().any { probePortFile(it) != null }
 
@@ -289,12 +651,76 @@ class ZCodeBrowserExecutor(private val project: Project) {
 
     // ============ browserList ============
 
+    fun extensionBridgeStatus(): BridgeStatus? = extensionBackend?.bridgeStatus()
+
+    fun extensionDescriptors(params: JsonObject = JsonObject(emptyMap())): List<JsonObject> =
+        extensionBackend?.descriptors(params).orEmpty()
+
+    fun ensureExtensionBridgeStarted(): BridgeStatus? = extensionBackend?.ensureStarted()
+
+    fun extensionDirectory(): java.io.File? = extensionBackend?.extensionDirectory()
+
+    fun unpackExtension(): java.io.File? = extensionBackend?.unpackExtension()
+
+    fun openExtensionDirectory(): Boolean = extensionBackend?.openExtensionDirectory() ?: false
+
+    fun openChromeExtensionsPage(): String? {
+        val backend = extensionBackend ?: return "浏览器扩展后端未初始化"
+        return backend.openExtensionsPage("Google Chrome")
+    }
+
+    fun openEdgeExtensionsPage(): String? {
+        val backend = extensionBackend ?: return "浏览器扩展后端未初始化"
+        return backend.openExtensionsPage("Microsoft Edge")
+    }
+
+    fun extensionUserTabs(
+        browserId: String,
+        sessionId: String,
+        workspaceKey: String,
+        managedWorkspaces: List<String>? = null,
+    ): JsonArray? = extensionBackend?.userTabs(browserId, sessionId, workspaceKey, managedWorkspaces)
+
+    fun claimExtensionFromSettings(browserId: String, tabId: String, sessionId: String, workspaceKey: String): JsonObject? =
+        extensionBackend?.claimFromSettings(browserId, tabId, sessionId, workspaceKey)
+
+    fun releaseExtensionFromSettings(
+        browserId: String,
+        tabId: String,
+        sessionId: String,
+        workspaceKey: String,
+        force: Boolean = false,
+    ): JsonObject? =
+        extensionBackend?.releaseFromSettings(browserId, tabId, sessionId, workspaceKey, force)
+
+    fun claimExtensionTab(browserId: String, tabId: String, sessionId: String, workspaceKey: String): JsonObject? =
+        extensionBackend?.claimFromSettings(browserId, tabId, sessionId, workspaceKey)
+
+    fun releaseExtensionTab(
+        browserId: String,
+        tabId: String,
+        sessionId: String,
+        workspaceKey: String,
+        force: Boolean = false,
+    ): JsonObject? =
+        extensionBackend?.releaseFromSettings(browserId, tabId, sessionId, workspaceKey, force)
+
+    fun bindUnboundClaims(sessionId: String, workspaceKey: String) {
+        extensionBackend?.bindUnboundClaims(sessionId, workspaceKey)
+    }
+
+    fun releaseExtensionSessionClaims(sessionId: String): Int =
+        extensionBackend?.releaseSessionClaims(sessionId) ?: 0
+
+    fun extensionClaimedSessions(): List<String> =
+        extensionBackend?.claimedSessionIds().orEmpty()
+
+    fun extensionSessionStatus(sessionId: String, workspaceKey: String): JsonObject? =
+        extensionBackend?.sessionStatus(sessionId, workspaceKey)
+
     /** interaction/browserList：CDP 端口可达才报浏览器，否则空列表（browser-use 优雅降级）*/
-    fun listBrowsers(): JsonObject {
-        if (cdpBaseUrl() == null) {
-            log.info("[browser-use] CDP $CDP_PORT unreachable (both IPv4/IPv6 failed), browserList returns empty (AI browser tools unavailable)")
-            return buildJsonObject { put("browsers", JsonArray(emptyList())) }
-        }
+    fun listBrowsers(params: JsonObject = JsonObject(emptyMap())): JsonObject {
+        val iabAvailable = cdpBaseUrl() != null
         val browserCaps = listOf(
             "navigate" to "加载 URL（等待导航生效）",
             "back" to "后退",
@@ -333,7 +759,8 @@ class ZCodeBrowserExecutor(private val project: Project) {
             "finalize", "markDeliverable", "markHandoff",
         ).map { capJson(it, it) }
         return buildJsonObject {
-            put("browsers", JsonArray(listOf(buildJsonObject {
+            put("browsers", JsonArray(buildList {
+                if (iabAvailable) add(buildJsonObject {
                 put("id", BROWSER_ID)
                 put("generation", 0)
                 put("type", "iab")
@@ -349,8 +776,7 @@ class ZCodeBrowserExecutor(private val project: Project) {
                     put("Tab.markHandoff", true)
                     put("Tab.finalize", true)
                     put("Tabs.finalize", true)
-                    // 无用户浏览器集成：面板全部 tab 均可直接 tabId 控制（tabs.list），
-                    // claim 无意义——对齐官方 headless 后端把 BrowserUser 面整个隐藏
+                    // IAB 也支持从自身面板认领用户主动打开的 tab；本插件当前只开放扩展后端认领。
                     put("BrowserUser.claimTab", false)
                     put("BrowserUser.openTabs", false)
                     put("BrowserUser.history", false)
@@ -366,7 +792,9 @@ class ZCodeBrowserExecutor(private val project: Project) {
                 sessionName?.let {
                     put("metadata", buildJsonObject { put("sessionName", it) })
                 }
-            })))
+                })
+                extensionBackend?.descriptors(params)?.forEach { add(it) }
+            }))
         }
     }
 
@@ -390,7 +818,16 @@ class ZCodeBrowserExecutor(private val project: Project) {
             ?: return errorResult("missing command.method", command, start)
         log.info("[browser-use] execute command=$method")
         return try {
-            val body: JsonObject = when (method) {
+            val browserId = params["browserId"]?.jsonPrimitive?.contentOrNull
+            val routedExtension = isExtensionBrowserId(browserId)
+            if (routedExtension && extensionBackend == null) {
+                return errorResult("Browser extension backend unavailable", params, start)
+            }
+            val extensionResult = if (routedExtension) extensionBackend?.execute(params) else null
+            if (routedExtension && extensionResult == null) {
+                return errorResult("Browser extension backend unavailable", params, start)
+            }
+            val body: JsonObject = extensionResult ?: when (method) {
                 // JCEF 原生导航（tabId 可选，缺省路由到激活 tab）
                 "navigate" -> cmdNavigate(command)
                 "back" -> cmdGo(command, "goBack")
@@ -452,7 +889,8 @@ class ZCodeBrowserExecutor(private val project: Project) {
                     put("ok", false)
                     put("error", buildJsonObject {
                         put("code", "capability_unsupported")
-                        put("message", "claimTab 在插件 iab 后端不可用：无用户浏览器集成，面板 tab 全部可经 tabs.list + tabId 直接控制")
+                        put("message", "claimTab 在插件 iab 后端不可用：面板 tab 全部可经 tabs.list + tabId 直接控制")
+                        put("sideEffect", "none")
                     })
                 }
                 // app-server 批量生命周期命令（turn 结束/会话关闭/中止）：幂等空应答
@@ -470,12 +908,12 @@ class ZCodeBrowserExecutor(private val project: Project) {
             }
             buildJsonObject {
                 body.forEach { (k, v) -> put(k, v) }
-                put("meta", metaFromPanel(command))
+                put("meta", metaFromPanel(params))
                 put("elapsedMs", System.currentTimeMillis() - start)
             }
         } catch (e: Exception) {
             log.warn("[browser-use] command $method failed: ${e.javaClass.simpleName}: ${e.message}")
-            errorResult("${e.javaClass.simpleName}: ${e.message}", command, start)
+            errorResult("${e.javaClass.simpleName}: ${e.message}", params, start)
         }
     }
 
@@ -495,7 +933,18 @@ class ZCodeBrowserExecutor(private val project: Project) {
      * tabId/currentUrl/lifecycle 跟随命令路由（无 tabId 取激活 tab）。
      */
     private fun metaFromPanel(command: JsonObject?): JsonObject {
-        val tabId = command?.get("tabId")?.jsonPrimitive?.contentOrNull
+        val nested = command?.get("command")?.jsonObject ?: command
+        val browserId = command?.get("browserId")?.jsonPrimitive?.contentOrNull
+        if (isExtensionBrowserId(browserId)) {
+            return extensionBackend?.meta(command) ?: buildJsonObject {
+                put("browserUse", true)
+                put("backendType", "extension")
+                put("browserId", browserId)
+                put("browserGeneration", 0)
+                put("openTabIds", JsonArray(emptyList()))
+            }
+        }
+        val tabId = nested?.get("tabId")?.jsonPrimitive?.contentOrNull
         var openIds: List<String> = emptyList()
         var activeId: String? = null
         var currentUrl: String? = null
@@ -2442,357 +2891,6 @@ class ZCodeBrowserExecutor(private val project: Project) {
         }
     }
 
-    /**
-     * Playwright selector 引擎（注入后定义 window.__pwq，返回匹配元素数组，文档序）。
-     * 解析客户端编译的引擎语法：internal:role=NAME[name="x"或/re/]、internal:text=、
-     * internal:label=、internal:attr=[placeholder=]、internal:testid=[data-testid=]、
-     * 裸 css，` >> ` 链接后代，过滤器段 visible=/internal:has=/internal:has-not=。
-     * iframe 段（internal:control=enter-frame）不支持，与宿主能力一致。
-     */
-    private val PW_SELECTOR_ENGINE = """
-        window.__pwq = function(sel) {
-          function roleOf(el) {
-            var a = el.getAttribute('role');
-            if (a) { var t = a.trim().split(/\s+/)[0]; if (t && t !== 'presentation' && t !== 'none') return t; }
-            if (el.isContentEditable) return 'textbox';
-            var tag = el.tagName.toLowerCase();
-            if (tag === 'a' && el.getAttribute('href') != null) return 'link';
-            if (tag === 'button' || tag === 'summary') return 'button';
-            if (tag === 'select') return 'combobox';
-            if (tag === 'option') return 'option';
-            if (tag === 'textarea') return 'textbox';
-            if (tag === 'input') {
-              var ty = (el.getAttribute('type') || 'text').toLowerCase();
-              if (ty === 'checkbox') return 'checkbox';
-              if (ty === 'radio') return 'radio';
-              if (ty === 'button' || ty === 'submit' || ty === 'reset') return 'button';
-              if (ty === 'range') return 'slider';
-              if (ty === 'number') return 'spinbutton';
-              return 'textbox';
-            }
-            if (tag === 'img') return 'img';
-            if (tag === 'ul' || tag === 'ol') return 'list';
-            if (tag === 'li') return 'listitem';
-            if (tag === 'nav') return 'navigation';
-            if (/^h[1-6]$/.test(tag)) return 'heading';
-            if (tag === 'table') return 'table';
-            if (tag === 'tr') return 'row';
-            if (tag === 'th') return 'columnheader';
-            if (tag === 'td') return 'cell';
-            if (tag === 'form') return 'form';
-            if (tag === 'header') return 'banner';
-            if (tag === 'footer') return 'contentinfo';
-            if (tag === 'main') return 'main';
-            return '';
-          }
-          function accName(el) {
-            var n = el.getAttribute('aria-label'); if (n) return n;
-            if (el.id) {
-              try { var l = document.querySelector('label[for="' + el.id + '"]'); if (l) return (l.innerText || '').trim(); } catch (e) {}
-            }
-            var p = el.closest ? el.closest('label') : null; if (p && p !== el) return (p.innerText || '').trim();
-            n = el.getAttribute('alt'); if (n) return n;
-            n = el.getAttribute('title'); if (n) return n;
-            n = el.getAttribute('placeholder'); if (n) return n;
-            var tag = el.tagName.toLowerCase();
-            if (tag === 'button' || tag === 'a' || tag === 'summary' || el.getAttribute('role') ||
-                (tag === 'input' && (el.type === 'button' || el.type === 'submit')))
-              return (el.innerText || el.value || '').trim();
-            return '';
-          }
-          function parseQuoted(s) {
-            s = s.trim();
-            if (s.charAt(0) === '"') {
-              // 客户端 Wj 编译产物："x"i（不区分大小写全等）/"x"s（区分大小写全等）/"x"
-              var m = s.match(/^("(?:[^"\\]|\\.)*")(i|s)?$/);
-              if (m) {
-                try {
-                  var lit = JSON.parse(m[1]);
-                  if (m[2] === 'i') return { lit: lit, ci: true };
-                  return { lit: lit };
-                } catch (e) { return { lit: m[1].slice(1, -1) }; }
-              }
-            }
-            if (s.charAt(0) === '/' && s.length > 2) {
-              // 正则 /re/（RegExp.toString 可能带 flags，如 /re/i）
-              var li = s.lastIndexOf('/');
-              if (li > 0) {
-                var body = s.slice(1, li);
-                var fl = s.slice(li + 1);
-                if (/^[gimsuy]*$/.test(fl)) {
-                  try { return { re: new RegExp(body, fl.replace('g', '')) }; } catch (e) {}
-                }
-              }
-            }
-            return { lit: s, bare: true };
-          }
-          function textMatch(p, text) {
-            if (text == null) text = '';
-            if (p.re) return p.re.test(text);
-            if (p.ci) return String(text).toLowerCase() === String(p.lit).toLowerCase();
-            if (p.bare) return text.indexOf(p.lit) >= 0;
-            return text === p.lit;
-          }
-          function isVisible(el) {
-            var r = el.getBoundingClientRect();
-            if (r.width <= 0 && r.height <= 0) return false;
-            var s = getComputedStyle(el);
-            return s.visibility !== 'hidden' && s.display !== 'none';
-          }
-          function sortDoc(els) {
-            return els.sort(function(a, b) {
-              return (a.compareDocumentPosition(b) & 2) ? 1 : -1;
-            });
-          }
-          function applySeg(seg, scopeEls) {
-            seg = seg.trim();
-            if (seg.indexOf('visible=') === 0) {
-              var want = seg.slice(8) === 'true';
-              return scopeEls.filter(function(e) { return isVisible(e) === want; });
-            }
-            // nth=（.first()/.last()/.nth(i) 编译产物；负数从尾数）——作用于当前结果集
-            if (seg.indexOf('nth=') === 0) {
-              var ni = parseInt(seg.slice(4), 10);
-              var sc = scopeEls || [];
-              if (isNaN(ni)) return [];
-              if (ni < 0) ni += sc.length;
-              return (ni >= 0 && ni < sc.length) ? [sc[ni]] : [];
-            }
-            // internal:and=/internal:or=（.and()/.or() 编译产物）
-            if (seg.indexOf('internal:and=') === 0) {
-              var ain = '';
-              try { ain = (JSON.parse(seg.slice(seg.indexOf('=') + 1)) || {}).selector || ''; } catch (e) {}
-              if (!ain) return [];
-              var am = window.__pwq(ain);
-              return (scopeEls || []).filter(function(e) { return am.indexOf(e) >= 0; });
-            }
-            if (seg.indexOf('internal:or=') === 0) {
-              var oarr = null;
-              try { oarr = JSON.parse(seg.slice(seg.indexOf('=') + 1)); } catch (e) {}
-              var olist = Array.isArray(oarr) ? oarr : (oarr ? [oarr] : []);
-              var uni = [];
-              olist.forEach(function(it) {
-                var s2 = (it && it.selector) || '';
-                if (s2) window.__pwq(s2).forEach(function(m) { if (uni.indexOf(m) < 0) uni.push(m); });
-              });
-              (scopeEls || []).forEach(function(m) { if (uni.indexOf(m) < 0) uni.push(m); });
-              return uni;
-            }
-            if (seg.indexOf('internal:has-not=') === 0 || seg.indexOf('internal:has=') === 0) {
-              var not = seg.indexOf('internal:has-not=') === 0;
-              var inner = '';
-              try { inner = (JSON.parse(seg.slice(seg.indexOf('=') + 1)) || {}).selector || ''; } catch (e) {}
-              if (!inner) return [];
-              var matched = window.__pwq(inner);
-              return scopeEls.filter(function(e) {
-                var has = matched.some(function(m) { return e !== m && e.contains(m); });
-                return not ? !has : has;
-              });
-            }
-            if (seg.indexOf('internal:control=') === 0) {
-              throw new Error('iframe selector（enter-frame）不支持');
-            }
-            var candidates;
-            if (scopeEls == null) {
-              candidates = Array.prototype.slice.call(document.querySelectorAll('*'));
-            } else {
-              candidates = [];
-              scopeEls.forEach(function(sc) {
-                if (sc.querySelectorAll) Array.prototype.push.apply(candidates, sc.querySelectorAll('*'));
-              });
-              candidates = Array.from(new Set(candidates));
-            }
-            if (seg.indexOf('internal:role=') === 0) {
-              var rest = seg.slice(14);
-              var role = rest, namePat = null;
-              var bi = rest.indexOf('[');
-              if (bi >= 0) {
-                role = rest.slice(0, bi);
-                var inner2 = rest.slice(bi + 1, rest.lastIndexOf(']'));
-                if (inner2.indexOf('name=') === 0) namePat = parseQuoted(inner2.slice(5));
-              }
-              role = role.trim().toLowerCase();
-              return candidates.filter(function(e) {
-                if (roleOf(e) !== role) return false;
-                if (namePat && !textMatch(namePat, accName(e))) return false;
-                return true;
-              });
-            }
-            if (seg.indexOf('internal:text=') === 0) {
-              var pat = parseQuoted(seg.slice(14));
-              var hits = candidates.filter(function(e) {
-                return isVisible(e) && textMatch(pat, (e.innerText || '').trim());
-              });
-              return hits.filter(function(e) {
-                return !hits.some(function(o) { return o !== e && e.contains(o); });
-              });
-            }
-            if (seg.indexOf('internal:label=') === 0) {
-              var lpat = parseQuoted(seg.slice(15));
-              return candidates.filter(function(e) {
-                var tag = e.tagName.toLowerCase();
-                if (tag !== 'input' && tag !== 'select' && tag !== 'textarea') return false;
-                return textMatch(lpat, accName(e));
-              });
-            }
-            if (seg.indexOf('internal:attr=') === 0) {
-              var arest = seg.slice(14);
-              if (arest.indexOf('[placeholder=') === 0) {
-                var ppat = parseQuoted(arest.slice(13).replace(/\]$/, ''));
-                return candidates.filter(function(e) {
-                  return textMatch(ppat, e.getAttribute('placeholder') || '');
-                });
-              }
-              return [];
-            }
-            if (seg.indexOf('internal:testid=') === 0) {
-              var m = seg.match(/data-testid="([^"]*)"/) || seg.match(/data-testid=([^\]]*)/);
-              var tid = m ? m[1] : '';
-              return candidates.filter(function(e) { return e.getAttribute('data-testid') === tid; });
-            }
-            var cssEls = [];
-            try {
-              if (scopeEls == null) {
-                cssEls = Array.prototype.slice.call(document.querySelectorAll(seg));
-              } else {
-                scopeEls.forEach(function(sc) {
-                  if (sc.querySelectorAll) Array.prototype.push.apply(cssEls, sc.querySelectorAll(seg));
-                });
-                cssEls = Array.from(new Set(cssEls));
-              }
-            } catch (e) {
-              // 语法解析失败≠无匹配：静默空结果会诱导 AI 误判"元素不存在"绕远路（08-17 实测踩坑），显式抛错
-              throw new Error('selector 语法不支持: ' + String(seg).slice(0, 80));
-            }
-            return cssEls;
-          }
-          var parts = String(sel).split(' >> ');
-          var current = null;
-          for (var i = 0; i < parts.length; i++) {
-            var p = parts[i].trim();
-            if (!p) continue;
-            if (current !== null && !current.length) return [];
-            current = applySeg(p, current);
-          }
-          return sortDoc(current || []);
-        };
-    """.trimIndent()
-
-    /**
-     * domSnapshot 生成器：遍历可见元素输出近似 Playwright ariaSnapshot 的 ARIA 树字符串
-     * （AI skill 的主读取通道）。行格式：`- role "name" [attrs]: value`，缩进表层级，
-     * link 附 /url 子行，无 role 的文本块输出 `- text: ...`。上限 600 节点。
-     */
-    private val PW_ARIA_SNAPSHOT_SCRIPT = """
-        (function() {
-          var out = [];
-          var MAX = 600;
-          var q = function(s) { return JSON.stringify(String(s)); };
-          function roleOf(el) {
-            var a = el.getAttribute('role');
-            if (a) { var t = a.trim().split(/\s+/)[0]; if (t && t !== 'presentation' && t !== 'none') return t; }
-            if (el.isContentEditable) return 'textbox';
-            var tag = el.tagName.toLowerCase();
-            if (tag === 'a' && el.getAttribute('href') != null) return 'link';
-            if (tag === 'button' || tag === 'summary') return 'button';
-            if (tag === 'select') return 'combobox';
-            if (tag === 'option') return 'option';
-            if (tag === 'textarea') return 'textbox';
-            if (tag === 'input') {
-              var ty = (el.getAttribute('type') || 'text').toLowerCase();
-              if (ty === 'checkbox') return 'checkbox';
-              if (ty === 'radio') return 'radio';
-              if (ty === 'button' || ty === 'submit' || ty === 'reset') return 'button';
-              if (ty === 'range') return 'slider';
-              if (ty === 'number') return 'spinbutton';
-              return 'textbox';
-            }
-            if (tag === 'img') return 'img';
-            if (tag === 'ul' || tag === 'ol') return 'list';
-            if (tag === 'li') return 'listitem';
-            if (tag === 'nav') return 'navigation';
-            if (/^h[1-6]$/.test(tag)) return 'heading';
-            if (tag === 'table') return 'table';
-            if (tag === 'form') return 'form';
-            if (tag === 'header') return 'banner';
-            if (tag === 'footer') return 'contentinfo';
-            if (tag === 'main') return 'main';
-            return '';
-          }
-          function accName(el) {
-            var n = el.getAttribute('aria-label'); if (n) return n;
-            if (el.id) {
-              try { var l = document.querySelector('label[for="' + el.id + '"]'); if (l) return (l.innerText || '').trim(); } catch (e) {}
-            }
-            var p = el.closest ? el.closest('label') : null; if (p && p !== el) return (p.innerText || '').trim();
-            n = el.getAttribute('alt'); if (n) return n;
-            n = el.getAttribute('title'); if (n) return n;
-            n = el.getAttribute('placeholder'); if (n) return n;
-            var tag = el.tagName.toLowerCase();
-            if (tag === 'button' || tag === 'a' || tag === 'summary' || el.getAttribute('role') ||
-                (tag === 'input' && (el.type === 'button' || el.type === 'submit')))
-              return (el.innerText || el.value || '').trim();
-            return '';
-          }
-          function visible(el) {
-            var r = el.getBoundingClientRect();
-            if (r.width <= 0 && r.height <= 0) return false;
-            var s = getComputedStyle(el);
-            return s.visibility !== 'hidden' && s.display !== 'none';
-          }
-          function walk(el, depth) {
-            if (out.length >= MAX) return;
-            var tag = el.tagName.toLowerCase();
-            if (tag === 'script' || tag === 'style' || tag === 'noscript' || tag === 'link' || tag === 'meta') return;
-            if (!visible(el)) return;
-            var indent = new Array(depth + 1).join('  ');
-            var role = roleOf(el);
-            var name = accName(el);
-            if (role) {
-              var line = indent + '- ' + role + (name ? ' ' + q(name) : '');
-              var attrs = [];
-              var hm = tag.match(/^h([1-6])$/);
-              if (hm) attrs.push('level=' + hm[1]);
-              if (el.disabled === true || el.getAttribute('aria-disabled') === 'true') attrs.push('disabled');
-              if (tag === 'input' && (el.type === 'checkbox' || el.type === 'radio'))
-                attrs.push(el.checked ? 'checked' : 'unchecked');
-              if (el.getAttribute('aria-expanded')) attrs.push('expanded=' + el.getAttribute('aria-expanded'));
-              if (el.getAttribute('aria-selected') === 'true') attrs.push('selected');
-              if (attrs.length) line += ' [' + attrs.join(', ') + ']';
-              var val = (tag === 'input' || tag === 'textarea') && el.value ? String(el.value).slice(0, 80) : '';
-              if (tag === 'select' && el.selectedOptions && el.selectedOptions.length)
-                val = el.selectedOptions[0].text.slice(0, 80);
-              if (val) line += ': ' + q(val);
-              out.push(line);
-              if (role === 'link') {
-                var href = el.getAttribute('href');
-                if (href) out.push(indent + '  - /url: ' + href.slice(0, 120));
-              }
-              var kids = el.children;
-              var kidOut = out.length;
-              for (var i = 0; i < kids.length; i++) walk(kids[i], depth + 1);
-              if (out.length === kidOut) {
-                var t = (el.innerText || '').trim();
-                if (t && !name && role !== 'textbox' && role !== 'combobox') out.push(indent + '  - text: ' + q(t.slice(0, 120)));
-              }
-            } else {
-              var own = '';
-              for (var n2 = el.firstChild; n2; n2 = n2.nextSibling) if (n2.nodeType === 3) own += n2.textContent;
-              own = own.trim();
-              if (own && el.children.length === 0) {
-                out.push(indent + '- text: ' + q(own.slice(0, 120)));
-              } else {
-                var kids2 = el.children;
-                for (var j = 0; j < kids2.length; j++) walk(kids2[j], depth);
-              }
-            }
-          }
-          var body = document.body;
-          if (body) walk(body, 0);
-          return out.slice(0, MAX).join('\n');
-        })()
-    """.trimIndent()
-
     // ============ viewport 自由尺寸（UI 与协议双通道；Emulation + CSS 注入）============
 
     /**
@@ -2908,6 +3006,8 @@ class ZCodeBrowserExecutor(private val project: Project) {
         SwingUtilities.invokeAndWait { panel.setViewportSize(width, height) }
         return buildJsonObject { put("ok", true) }
     }
+
+    internal fun browserSnapshotScript(): String = SNAPSHOT_SCRIPT
 
     /** browserViewportReset：退出自由尺寸（页面恢复随面板自适应）*/
     private fun cmdViewportReset(command: JsonObject): JsonObject {

@@ -360,7 +360,26 @@
 .basic-settings__path-row {
   display: flex;
   gap: 8px;
-  align-items: stretch;
+  align-items: center;
+}
+
+/* 与路径输入并用的下拉（自动压缩触发时机等）*/
+.basic-settings__path-select {
+  flex: 1;
+  min-width: 0;
+  padding: 7px 10px;
+  border: 1px solid var(--border-secondary);
+  border-radius: 4px;
+  background: var(--bg-tertiary);
+  color: var(--text-primary);
+  font-size: var(--fs-body);
+  font-family: inherit;
+  cursor: pointer;
+
+  &:focus {
+    outline: none;
+    border-color: var(--accent-primary);
+  }
 }
 
 .basic-settings__path-input {

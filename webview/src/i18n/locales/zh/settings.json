@@ -274,6 +274,12 @@
     }
   },
   "behavior": {
+    "replyLanguage": {
+      "label": "回复语言",
+      "placeholder": "留空时跟随对话语言，如：简体中文",
+      "save": "保存",
+      "hint": "Agent 用这个语言回复。与 ZCode 客户端共用同一份设置；留空时跟随对话语言，保存后下一轮对话生效"
+    },
     "turnCollapseTitle": "对话折叠",
     "turnCollapseEnabled": {
       "title": "自动折叠执行过程",
@@ -293,12 +299,16 @@
     "autoCompactTitle": "上下文压缩",
     "autoCompact": {
       "title": "达到阈值自动压缩",
-      "desc": "回合结束时上下文占比达到阈值，先压缩再继续",
+      "desc": "上下文占比达到阈值后自动压缩：默认在回合结束时触发，也可设为实时强制",
       "hint": "官方自动压缩要接近窗口上限才触发，这里按你设的阈值提前压",
       "enabledHint": "压缩期间会话暂不可用；只在回合结束触发，压后仍高于阈值不会反复压缩",
       "onHint": "点击关闭自动压缩",
       "offHint": "点击开启自动压缩",
-      "thresholdLabel": "阈值（窗口占比 %）"
+      "thresholdLabel": "阈值（窗口占比 %）",
+      "enabledHintImmediate": "回合进行中达到阈值会立即中断当前回合→压缩→自动续跑；压缩期间会话暂不可用；压后仍高于阈值不会反复压缩",
+      "modeLabel": "触发时机",
+      "modeTurnEnd": "回合结束时",
+      "modeImmediate": "实时强制（中断并续跑）"
     },
     "glmQuotaTitle": "GLM 用量",
     "glmQuotaDisplay": {

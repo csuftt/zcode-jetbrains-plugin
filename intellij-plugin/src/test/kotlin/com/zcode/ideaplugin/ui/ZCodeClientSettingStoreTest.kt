@@ -159,4 +159,44 @@ class ZCodeClientSettingStoreTest {
         assertTrue(root["httpProxyNoProxy"] == null)
         assertTrue(root["httpProxyCaCertPath"] == null)
     }
+
+    // ============ 回复语言 replyLanguage（与客户端设置页同一 schema）============
+
+    @Test
+    fun `写回复语言 trim 落盘并可经 ReplyLanguageStore 读回（缓存失效闭环）`() {
+        writeSetting("""{"locale": "zh-CN", "memoryEnabled": true}""")
+        // 先读一次填充 ReplyLanguageStore 缓存，验证写入后同 JVM 立即看到新值（不依赖 mtime 精度）
+        assertEquals(null, com.zcode.ideaplugin.protocol.ReplyLanguageStore.read(home.absolutePath))
+
+        assertTrue(ZCodeClientSettingStore.writeReplyLanguage("  简体中文  ", home.absolutePath))
+        assertEquals("简体中文", com.zcode.ideaplugin.protocol.ReplyLanguageStore.read(home.absolutePath))
+
+        val root = Json.parseToJsonElement(
+            ZCodeClientSettingStore.settingPath(home.absolutePath).readText(Charsets.UTF_8)
+        ).jsonObject
+        assertEquals("简体中文", root["replyLanguage"]?.jsonPrimitive?.content)
+        assertEquals("zh-CN", root["locale"]?.jsonPrimitive?.content)
+        assertEquals("true", root["memoryEnabled"]?.jsonPrimitive?.content)
+    }
+
+    @Test
+    fun `清空回复语言删键并回到跟随对话语言（null）`() {
+        writeSetting("""{"replyLanguage": "English", "locale": "en"}""")
+        assertEquals("English", com.zcode.ideaplugin.protocol.ReplyLanguageStore.read(home.absolutePath))
+
+        assertTrue(ZCodeClientSettingStore.writeReplyLanguage("   ", home.absolutePath))
+        val root = Json.parseToJsonElement(
+            ZCodeClientSettingStore.settingPath(home.absolutePath).readText(Charsets.UTF_8)
+        ).jsonObject
+        assertTrue(root["replyLanguage"] == null)
+        assertEquals("en", root["locale"]?.jsonPrimitive?.content)
+        assertTrue(com.zcode.ideaplugin.protocol.ReplyLanguageStore.read(home.absolutePath) == null)
+    }
+
+    @Test
+    fun `回复语言超过 256 字符拒绝写入`() {
+        writeSetting("""{"replyLanguage": "简体中文"}""")
+        assertFalse(ZCodeClientSettingStore.writeReplyLanguage("a".repeat(257), home.absolutePath))
+        assertEquals("简体中文", com.zcode.ideaplugin.protocol.ReplyLanguageStore.read(home.absolutePath))
+    }
 }

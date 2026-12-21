@@ -50,5 +50,31 @@
     "tagEmpty": "방문 흔적만 있음",
     "note": "크기는 디스크 기준 근사치이며 브라우저 실행 중 변동됩니다. 정리 후에도 사용 중인 페이지는 리소스를 즉시 다시 캐시하므로 값이 다시 오르는 것은 정상입니다. Cookie는 전체 개수이고 캐시/저장 개수는 열린 탭만 포함하며, 디스크 사이트는 과거 데이터 표시입니다."
   },
-  "loading": "로드 중…"
+  "external": {"title": "Chrome / Edge 확장", "hint": "사용자가 설치한 확장만 연결하며 일반 브라우저 인스턴스는 검색하지 않습니다.", "extensionTitle": "Chrome/Edge 확장 브리지", "bridgeRunning": "로컬 브리지 실행 중 (포트 {{port}})", "bridgeDown": "로컬 브리지가 실행되지 않음", "extensionDirectory": "확장 디렉터리: {{path}}", "unpack": "확장 폴더 준비", "openDirectory": "확장 폴더 열기", "openChrome": "Chrome 확장 페이지 열기", "openEdge": "Edge 확장 페이지 열기", "installGuide": "확장 폴더가 자동으로 준비됩니다. 브라우저의 확장 페이지를 열고 개발자 모드를 켠 뒤 위 폴더를 로드하세요.", "refresh": "탭 새로 고침", "tabs": "사용 가능한 탭", "claim": "AI 제어 허용", "claimed": "제어 중", "claiming": "제어 요청 중…", "release": "사용자에게 반환", "connected": "{{browser}} {{version}} 연결됨 (확장 {{extVersion}})", "disconnected": "연결되지 않음", "noSession": "AI가 탭을 제어하기 전에 채팅에서 세션을 열거나 새로 만드세요", "unboundClaimHint": "활성 세션이 없습니다. 이 작업공간의 첫 세션에서 인계됩니다.", "claimFailed": "탭 제어 권한 요청 실패", "releaseFailed": "탭 반환 실패", "tabCount": "탭 {{count}}개", "tabsEmpty": "사용 가능한 탭이 없습니다", "occupiedBy": "사용 중: {{owner}}", "occupied": "사용 중", "occupiedHint": "다른 세션이 사용 중인 탭은 제어할 수 없습니다", "occupiedRelease": "점유 해제", "occupiedReleaseConfirmTitle": "이 탭의 점유를 해제할까요?", "occupiedReleaseConfirmMessage": "현재 점유자의 이 탭에 대한 브라우저 제어가 중단됩니다. 탭 자체는 닫히지 않습니다.", "openSession": "세션 열기", "ownerSession": "세션 {{session}}", "ownerWorkspace": "작업공간 {{workspace}}", "ownerFallback": "다른 세션", "nativeDebugHint": "탭을 디버깅하는 동안 Chrome은 단일 탭이 아닌 브라우저 전체에 기본 디버그 표시줄을 표시합니다. 거기서 '취소'를 누르면 중지됩니다."},
+  "smartAction": {
+    "entryTip": "스마트 조작: 컴퓨터 작업 스킬 전송 또는 브라우저 탭 인계",
+    "title": "스마트 조작",
+    "refresh": "새로고침",
+    "cuaTitle": "컴퓨터 작업",
+    "cuaDesc": "스킬 이름 zcgui-computer-use를 보내 AI가 이 데스크톱을 조작하게 합니다",
+    "cuaAction": "삽입",
+    "cuaInserted": "삽입됨",
+    "browserTabs": "브라우저 탭",
+    "browserSettings": "브라우저 설정",
+    "checking": "브라우저 확장 프로그램 확인 중…",
+    "bridgeDown": "브라우저 확장 브리지가 실행되지 않음",
+    "notConnected": "연결된 Chrome / Edge 확장 프로그램이 없습니다",
+    "connectHint": "브라우저에서 확장 프로그램을 로드하고 연결을 유지하면 인계 가능한 탭이 여기에 표시됩니다",
+    "openSettings": "브라우저 설정 열기",
+    "tabsLoading": "탭 읽는 중…"
+  },
+  "loading": "로드 중…",
+  "session": {
+    "openSettings": "브라우저 설정",
+    "debuggerOn": "디버거 연결됨",
+    "debuggerOff": "디버거 연결 안 됨",
+    "unknownBrowser": "외부 브라우저",
+    "unknownTab": "제목 없는 탭",
+    "bindPending": "메시지를 보내 세션을 만들면 연결됩니다"
+  }
 }

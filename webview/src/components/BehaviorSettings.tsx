@@ -53,8 +53,12 @@
  * AI 提交信息附加要求（utils/commitPromptConfig.ts）：IDE 提交框「AI 生成提交
  * 信息」按钮的附加要求，失焦即存（内容有变化才写 kv）；追加在内置规约之后优先
  * 遵循，并自动读取本仓库近期提交主题作为风格参照。留空只用默认风格。
+ *
+ * 回复语言（默认留空=跟随对话语言）：与 ZCode 客户端 3.19+ 共享 setting.json 顶层
+ * replyLanguage（不是 persist kv）——进入行为页签拉取、保存走 IPC 直写共享文件，
+ * 插件 app-server 每个 main_turn 反向读取，桌面端同样生效。
  */
-import { useMemo, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { SettingToggle } from './SettingToggle'
 import { PlanBadge } from './PlanBadge'
@@ -202,6 +206,7 @@ export function BehaviorSettings() {
 
   return (
     <>
+      <ReplyLanguageSetting />
       <section className="basic-settings__section">
         <div className="basic-settings__field-header">
           <span className="basic-settings__field-label">{t('settings.behavior.turnCollapseTitle')}</span>
@@ -266,31 +271,52 @@ export function BehaviorSettings() {
           offHint={t('settings.behavior.autoCompact.offHint')}
         />
         {autoCompact.enabled && (
-          <div className="basic-settings__path-row">
-            <span className="basic-settings__field-label">
-              {t('settings.behavior.autoCompact.thresholdLabel')}
-            </span>
-            <input
-              type="number"
-              className="basic-settings__path-input"
-              min={AUTO_COMPACT_PERCENT_MIN}
-              max={AUTO_COMPACT_PERCENT_MAX}
-              value={autoCompactInput}
-              onChange={(e) => {
-                setAutoCompactInput(e.target.value)
-                const v = Number(e.target.value)
-                if (e.target.value !== '' && Number.isInteger(v) && v >= AUTO_COMPACT_PERCENT_MIN) {
-                  updateAutoCompact({ thresholdPercent: Math.min(v, AUTO_COMPACT_PERCENT_MAX) })
-                }
-              }}
-              onBlur={() => setAutoCompactInput(String(autoCompact.thresholdPercent))}
-            />
-          </div>
+          <>
+            <div className="basic-settings__path-row">
+              <span className="basic-settings__field-label">
+                {t('settings.behavior.autoCompact.thresholdLabel')}
+              </span>
+              <input
+                type="number"
+                className="basic-settings__path-input"
+                min={AUTO_COMPACT_PERCENT_MIN}
+                max={AUTO_COMPACT_PERCENT_MAX}
+                value={autoCompactInput}
+                onChange={(e) => {
+                  setAutoCompactInput(e.target.value)
+                  const v = Number(e.target.value)
+                  if (e.target.value !== '' && Number.isInteger(v) && v >= AUTO_COMPACT_PERCENT_MIN) {
+                    updateAutoCompact({ thresholdPercent: Math.min(v, AUTO_COMPACT_PERCENT_MAX) })
+                  }
+                }}
+                onBlur={() => setAutoCompactInput(String(autoCompact.thresholdPercent))}
+              />
+            </div>
+            <div className="basic-settings__path-row">
+              <span className="basic-settings__field-label">
+                {t('settings.behavior.autoCompact.modeLabel')}
+              </span>
+              <select
+                className="basic-settings__path-select"
+                value={autoCompact.mode}
+                onChange={(e) => updateAutoCompact({ mode: e.target.value === 'immediate' ? 'immediate' : 'turnEnd' })}
+              >
+                <option value="turnEnd">{t('settings.behavior.autoCompact.modeTurnEnd')}</option>
+                <option value="immediate">{t('settings.behavior.autoCompact.modeImmediate')}</option>
+              </select>
+            </div>
+          </>
         )}
         <small className="basic-settings__hint">
           <span className="codicon codicon-info" />
           <span>
-            {t(autoCompact.enabled ? 'settings.behavior.autoCompact.enabledHint' : 'settings.behavior.autoCompact.hint')}
+            {t(
+              autoCompact.enabled
+                ? (autoCompact.mode === 'immediate'
+                    ? 'settings.behavior.autoCompact.enabledHintImmediate'
+                    : 'settings.behavior.autoCompact.enabledHint')
+                : 'settings.behavior.autoCompact.hint',
+            )}
           </span>
         </small>
       </section>
@@ -567,5 +593,70 @@ export function BehaviorSettings() {
         </small>
       </section>
     </>
+  )
+}
+
+/**
+ * 回复语言设置：共享 setting.json 顶层 replyLanguage（空=跟随对话语言）。
+ * 挂载拉取回显；输入框仅在未被用户编辑时跟随快照刷新（同 ProxySettings 快照比较），
+ * 保存走 IPC 直写共享文件，由 app-server 下一轮反向读取生效。
+ */
+function ReplyLanguageSetting() {
+  const { t } = useTranslation()
+  const replyLanguage = useStore((s) => s.replyLanguage)
+  const saving = useStore((s) => s.replyLanguageSaving)
+  const loadReplyLanguage = useStore((s) => s.loadReplyLanguage)
+  const saveReplyLanguage = useStore((s) => s.saveReplyLanguage)
+  const [input, setInput] = useState('')
+  const lastSyncRef = useRef('')
+
+  useEffect(() => {
+    loadReplyLanguage()
+  }, [loadReplyLanguage])
+
+  useEffect(() => {
+    if (replyLanguage === null) return
+    const last = lastSyncRef.current
+    lastSyncRef.current = replyLanguage
+    setInput((cur) => (cur === last ? replyLanguage : cur))
+  }, [replyLanguage])
+
+  const handleSave = () => {
+    const trimmed = input.trim()
+    setInput(trimmed)
+    saveReplyLanguage(trimmed)
+  }
+
+  const label = t('settings.behavior.replyLanguage.label')
+  return (
+    <section className="basic-settings__section">
+      <div className="basic-settings__field-header">
+        <span className="codicon codicon-comment-discussion" />
+        <span className="basic-settings__field-label">{label}</span>
+      </div>
+      <div className="basic-settings__path-row">
+        <input
+          type="text"
+          className="basic-settings__path-input basic-settings__reply-language-input"
+          aria-label={label}
+          maxLength={256}
+          value={input}
+          onChange={(e) => setInput(e.target.value)}
+          onKeyDown={(e) => {
+            if (e.key === 'Enter' && !saving) handleSave()
+          }}
+          placeholder={t('settings.behavior.replyLanguage.placeholder')}
+          spellCheck={false}
+        />
+        <button type="button" className="basic-settings__save-btn" onClick={handleSave} disabled={saving}>
+          {saving && <span className="codicon codicon-loading codicon-modifier-spin" />}
+          {t('settings.behavior.replyLanguage.save')}
+        </button>
+      </div>
+      <small className="basic-settings__hint">
+        <span className="codicon codicon-info" />
+        <span>{t('settings.behavior.replyLanguage.hint')}</span>
+      </small>
+    </section>
   )
 }

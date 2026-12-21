@@ -2964,6 +2964,12 @@ flowchart LR
         op: 'getPathEnvResult',
         vars: { TEMP: 'C:/Users/demo/AppData/Local/Temp', TMP: 'C:/Users/demo/AppData/Local/Temp', HOME: 'C:/Users/demo' },
       }
+    case 'getReplyLanguage':
+      // mock：dev 回显用固定值（真实源=共享 ~/.zcode/v2/setting.json）
+      return { op: 'replyLanguage', replyLanguage: '简体中文' }
+    case 'setReplyLanguage':
+      // mock：回显 trim 后的值（空串=清除/跟随对话语言）
+      return { op: 'replyLanguageSaved', replyLanguage: req.replyLanguage.trim() }
     case 'openFileSystem':
       // mock：生产走 Java Desktop.open 调系统默认程序，dev 无真实产物文件仅记日志
       console.info('[mock] openFileSystem', req.filePath)

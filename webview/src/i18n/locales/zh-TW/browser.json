@@ -50,5 +50,31 @@
     "tagEmpty": "僅有存取痕跡",
     "note": "佔用為磁碟近似值（瀏覽器執行中會變化）；清理後仍在使用的頁面會立即重新快取資源，數值回升屬正常現象。Cookie 為全量計數，快取/儲存筆數僅統計目前已開啟的分頁，磁碟站點為歷史資料標記。"
   },
-  "loading": "載入中…"
+  "external": {"title": "接管使用者 Chrome / Edge", "hint": "只連接使用者安裝的擴充功能，不會掃描一般瀏覽器執行個體。", "extensionTitle": "Chrome/Edge 擴充功能橋接", "bridgeRunning": "本機橋接服務執行中（連接埠 {{port}}）", "bridgeDown": "本機橋接服務未執行", "extensionDirectory": "擴充功能資料夾：{{path}}", "unpack": "準備擴充功能資料夾", "openDirectory": "開啟擴充功能資料夾", "openChrome": "開啟 Chrome 擴充功能頁面", "openEdge": "開啟 Edge 擴充功能頁面", "installGuide": "擴充功能資料夾已自動準備：開啟對應瀏覽器的擴充功能頁面，啟用開發人員模式並載入上方資料夾。", "refresh": "重新整理分頁", "tabs": "可用分頁", "claim": "交由 AI 控制", "claimed": "已認領", "claiming": "正在認領…", "release": "交還使用者", "connected": "已連接 {{browser}} {{version}}（擴充功能 {{extVersion}}）", "disconnected": "未連接", "noSession": "請先在聊天中開啟或新建會話，再交由 AI 控制分頁", "unboundClaimHint": "目前沒有使用中的會話；此分頁會交由此工作區的第一個會話接管。", "claimFailed": "認領分頁失敗", "releaseFailed": "交還分頁失敗", "tabCount": "{{count}} 個分頁", "tabsEmpty": "暫無可用分頁", "occupiedBy": "佔用中：{{owner}}", "occupied": "已被佔用", "occupiedHint": "此分頁正被其他會話佔用，無法重複認領", "occupiedRelease": "釋放佔用", "occupiedReleaseConfirmTitle": "要釋放此分頁的佔用嗎？", "occupiedReleaseConfirmMessage": "將中斷佔用者對此分頁的瀏覽器控制，分頁本身不會關閉。", "openSession": "開啟會話", "ownerSession": "會話 {{session}}", "ownerWorkspace": "工作區 {{workspace}}", "ownerFallback": "其他會話", "nativeDebugHint": "偵錯分頁時，Chrome 會對整個瀏覽器（而非單一分頁）顯示原生偵錯提示列；點擊其中的「取消」即可停止。"},
+  "smartAction": {
+    "entryTip": "智慧操作：傳送電腦操作技能或認領瀏覽器分頁",
+    "title": "智慧操作",
+    "refresh": "重新整理",
+    "cuaTitle": "電腦操作",
+    "cuaDesc": "傳送技能名 zcgui-computer-use，讓 AI 操作本機桌面",
+    "cuaAction": "插入",
+    "cuaInserted": "已插入",
+    "browserTabs": "瀏覽器分頁",
+    "browserSettings": "瀏覽器設定",
+    "checking": "正在偵測瀏覽器擴充功能…",
+    "bridgeDown": "瀏覽器擴充功能橋接未執行",
+    "notConnected": "未偵測到已連線的 Chrome / Edge 擴充功能",
+    "connectHint": "在瀏覽器中載入擴充功能並保持連線後，這裡會顯示可認領的分頁",
+    "openSettings": "開啟瀏覽器設定",
+    "tabsLoading": "正在讀取分頁…"
+  },
+  "loading": "載入中…",
+  "session": {
+    "openSettings": "瀏覽器設定",
+    "debuggerOn": "偵錯已連接",
+    "debuggerOff": "偵錯未連接",
+    "unknownBrowser": "外部瀏覽器",
+    "unknownTab": "未命名分頁",
+    "bindPending": "傳送訊息建立工作階段後綁定"
+  }
 }

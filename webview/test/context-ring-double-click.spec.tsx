@@ -174,6 +174,16 @@ describe('弹层内自动压缩阈值', () => {
     fireEvent.blur(input()!)
     expect(saved().thresholdPercent).toBe(10)
   })
+
+  it('触发时机下拉默认回合结束，可切换为实时强制并写回配置', () => {
+    storage.set('zcode.autoCompact.config', JSON.stringify({ enabled: true, thresholdPercent: 60, mode: 'turnEnd' }))
+    render(<ContextRing />)
+    fireEvent.mouseEnter(ring())
+    const select = screen.getByLabelText('触发时机') as HTMLSelectElement
+    expect(select.value).toBe('turnEnd')
+    fireEvent.change(select, { target: { value: 'immediate' } })
+    expect(saved().mode).toBe('immediate')
+  })
 })
 
 describe('弹层内容与动作', () => {

@@ -47,6 +47,7 @@ import com.zcode.ideaplugin.protocol.ImageArtifactMapper
 import com.zcode.ideaplugin.protocol.ModelIoTrajectoryReader
 import com.zcode.ideaplugin.protocol.ProxyConfig
 import com.zcode.ideaplugin.protocol.ProxyConfigStore
+import com.zcode.ideaplugin.protocol.ReplyLanguageStore
 import com.zcode.ideaplugin.protocol.ZCodeProtocolClient
 import com.zcode.ideaplugin.protocol.ZCodeProtocolException
 import com.zcode.ideaplugin.protocol.SessionStat
@@ -1450,10 +1451,21 @@ if (!window.__ZCODE_LOG_HOOK__) {
                         "getCuaIcon" -> handleGetCuaIcon(msg)
                         "getProxyConfig" -> handleGetProxyConfig()
                         "setProxyConfig" -> handleSetProxyConfig(msg)
+                        "getReplyLanguage" -> handleGetReplyLanguage()
+                        "setReplyLanguage" -> handleSetReplyLanguage(msg)
                         "restartAppServer" -> handleRestartAppServer()
                         "getNodeProcesses" -> handleGetNodeProcesses()
                         "killNodeProcess" -> handleKillNodeProcess(msg)
                         "browserConfig" -> handleBrowserConfig()
+                        "browserExtensionStatus" -> handleBrowserExtensionStatus()
+                        "browserExtensionUnpack" -> handleBrowserExtensionUnpack()
+                        "browserExtensionOpenDirectory" -> handleBrowserExtensionOpenDirectory()
+                        "browserExtensionOpenPage" -> handleBrowserExtensionOpenPage(msg)
+                        "browserExtensionClaimTab" -> handleBrowserExtensionClaimTab(msg)
+                        "browserExtensionReleaseTab" -> handleBrowserExtensionReleaseTab(msg)
+                        "browserExtensionRefreshTabs" -> handleBrowserExtensionRefreshTabs(msg)
+                        "browserExtensionSessionStatus" -> handleBrowserExtensionSessionStatus(msg)
+                        "browserExtensionClaimedSessions" -> handleBrowserExtensionClaimedSessions()
                         "clearBrowserData" -> handleClearBrowserData(msg)
                         "browserDataOverview" -> handleBrowserDataOverview()
                         "listSkills" -> handleListSkills(msg)
@@ -3393,12 +3405,14 @@ if (!window.__ZCODE_LOG_HOOK__) {
         )
         val result = try {
             creator.create(source, startRef, createSession = { cwd ->
-                client.createSession(
+                val sid = client.createSession(
                     com.zcode.ideaplugin.protocol.model.Workspace(cwd.toString()),
                     com.zcode.ideaplugin.protocol.model.PermissionMode.YOLO,
                     thoughtLevel = thoughtLevel,
                     mcpServers = mcpSpecs,
                 )
+                bindExtensionClaimsForSession(sid, cwd.toString(), workspacePath)
+                sid
             })
         } catch (e: GitWorktreeCli.GitWorktreeException) {
             log.warn("worktree create failed: ${e.code} ${e.detail}")
@@ -3523,6 +3537,7 @@ if (!window.__ZCODE_LOG_HOOK__) {
             thoughtLevel = thoughtLevel,
             mcpServers = mcpSpecs
         )
+        bindExtensionClaimsForSession(sid, createWs)
         lastSessionWorkspace = createWs
         refreshTabColorIcon() // 会话归属目录确定 → 色块跟随（createSession 落位目录）
         return buildJsonObject {
@@ -3558,6 +3573,7 @@ if (!window.__ZCODE_LOG_HOOK__) {
             thoughtLevel = thoughtLevel,
             mcpServers = mcpSpecs,
         )
+        bindExtensionClaimsForSession(sid, spec.worktreeRoot, spec.sourceWorkspace)
         val info = spec.copy(sessionId = sid, createdAt = System.currentTimeMillis())
         worktreeRegistry.upsert(info)
         pendingWorktree = null // 绑定消费掉：后续本标签的建会话（重置待命态等）走普通路径
@@ -4303,6 +4319,12 @@ if (!window.__ZCODE_LOG_HOOK__) {
         }
     }
 
+    /** 会话删除/归档/软删后解除其外部浏览器标签占用，避免 worker 占用一直残留。 */
+    private fun releaseBrowserClaimsForSession(sessionId: String) {
+        runCatching { extensionExecutor()?.releaseExtensionSessionClaims(sessionId) }
+            .onFailure { log.warn("release browser claims failed for $sessionId: ${it.message}") }
+    }
+
     /** session/close — 删除会话 */
     private fun handleDeleteSession(msg: JsonObject): JsonObject {
         val sessionId = msg["sessionId"]?.jsonPrimitive?.content
@@ -4317,6 +4339,7 @@ if (!window.__ZCODE_LOG_HOOK__) {
         }
         // 从已 subscribe 集合中移除
         subscribedSessions.remove(sessionId)
+        releaseBrowserClaimsForSession(sessionId)
         // worktree 会话删除联动注册表清条目（0.4.6；worktree 目录本体不动，走 ZCGUIWorktrees 管理删除）
         worktreeRegistry.remove(sessionId)
         // 会话删除：连带丢弃其全部待发定时消息（对齐 webview 侧清理）
@@ -4351,6 +4374,7 @@ if (!window.__ZCODE_LOG_HOOK__) {
         }
         // 归档=用户把会话收起：待发定时消息一并丢弃（到点给归档会话发消息属惊吓行为）
         ZCodeScheduledMessageService.getInstance(project).dropForSession(sessionId)
+        releaseBrowserClaimsForSession(sessionId)
         // 标签联动收尾（参照 worktree 移除/删除会话同款，0.4.6）：宿着该会话的标签不再
         // 保留——其他标签一并关闭，选中标签由 closeSessionTabs 推 sessionDeleted 回待命态。
         // 不卸内存（区别于 worktree 移除的 unloadSession）：归档可恢复，app-server 上下文
@@ -4940,6 +4964,7 @@ if (!window.__ZCODE_LOG_HOOK__) {
         // 订阅簿记移除（会话不可再达，残留条目无意义）
         ZCodeScheduledMessageService.getInstance(project).dropForSession(sessionId)
         subscribedSessions.remove(sessionId)
+        releaseBrowserClaimsForSession(sessionId)
         // 标签联动收尾（对齐删除会话/归档同款）：软删后彻底不可达，宿着的标签
         // 一并关闭、选中标签回待命态——死会话界面残留徒增困惑
         com.intellij.openapi.application.ApplicationManager.getApplication().invokeLater {
@@ -10131,6 +10156,45 @@ if (!window.__ZCODE_LOG_HOOK__) {
         }
     }
 
+    // ============ 回复语言（与 ZCode 客户端 3.19+ 设置页同源共享 setting.json）============
+
+    /**
+     * op=getReplyLanguage — 回显共享 setting.json 顶层 replyLanguage（空串=未配置/跟随对话语言）。
+     * 读走 ReplyLanguageStore（2s 应答同款缓存读，客户端/其他 IDE 改完按 mtime 自动刷新）。
+     */
+    private fun handleGetReplyLanguage(): JsonObject {
+        return buildJsonObject {
+            put("op", "replyLanguage")
+            put("replyLanguage", ReplyLanguageStore.read() ?: "")
+        }
+    }
+
+    /**
+     * op=setReplyLanguage — 保存回复语言（空串=清除，跟随对话语言）。写共享 setting.json：
+     * 桌面端同样生效；app-server 每个 main_turn 反向请求 session/readReplyLanguage，
+     * 下一轮即读到新值（无需发 reply-language-changed 通知）。
+     */
+    private fun handleSetReplyLanguage(msg: JsonObject): JsonObject {
+        val raw = msg["replyLanguage"]?.jsonPrimitive?.takeIf { it.isString }?.content
+            ?: return errorResponse("缺少 replyLanguage")
+        val trimmed = raw.trim()
+        if (trimmed.length > 256) return errorResponse("回复语言不能超过 256 个字符")
+        val language = trimmed.takeIf { it.isNotEmpty() }
+        if (!ZCodeClientSettingStore.writeReplyLanguage(language)) {
+            return errorResponse("写入 setting.json 失败")
+        }
+        val effective = ReplyLanguageStore.read() ?: ""
+        log.info(
+            "Reply language saved (shared with ZCode client): " +
+                if (effective.isEmpty()) "<follow conversation>"
+                else LogRedactor.redact(effective).take(40)
+        )
+        return buildJsonObject {
+            put("op", "replyLanguageSaved")
+            put("replyLanguage", effective)
+        }
+    }
+
     /**
      * op=restartAppServer — 重启 app-server 吃新配置（代理保存后生效动作）。
      * shutdown 走 ZCodeService：handler 重挂/账本清零等换代簿记都在里面；下次任何
@@ -10180,6 +10244,120 @@ if (!window.__ZCODE_LOG_HOOK__) {
             put("op", "browserConfig")
             put("browserControlEnabled", ZCodeBrowserSettingStore.isBrowserControlEnabled())
             put("pluginInstalled", ZCodeBrowserSettingStore.isPluginInstalled())
+        }
+    }
+
+    private fun extensionExecutor() = project.zCodeService().getBrowserExecutor()
+    private fun handleBrowserExtensionStatus(): JsonObject {
+        val executor = extensionExecutor()
+        val status = executor?.ensureExtensionBridgeStarted()
+        val directory = executor?.extensionDirectory()?.absolutePath ?: ""
+        return buildJsonObject {
+            put("op", "browserExtensionStatus")
+            put("running", status?.running ?: false)
+            status?.port?.let { put("port", it) }
+            status?.error?.let { put("error", it) }
+            put("directory", directory)
+            put("connections", kotlinx.serialization.json.JsonArray((status?.connections ?: emptyList()).map { client ->
+                buildJsonObject {
+                    put("browserId", client.browserId)
+                    put("instanceId", client.instanceId)
+                    put("extensionVersion", client.extensionVersion)
+                    put("generation", client.generation)
+                    client.browserName?.let { put("browserName", it) }
+                    client.browserVersion?.let { put("browserVersion", it) }
+                }
+            }))
+        }
+    }
+
+    private fun handleBrowserExtensionUnpack(): JsonObject = runCatching {
+        val dir = extensionExecutor()?.unpackExtension() ?: throw IllegalStateException("浏览器 backend 尚未初始化")
+        buildJsonObject { put("op", "browserExtensionAction"); put("action", "unpack"); put("ok", true); put("directory", dir.absolutePath) }
+    }.getOrElse { buildJsonObject { put("op", "browserExtensionAction"); put("action", "unpack"); put("ok", false); put("error", it.message ?: "解包扩展失败") } }
+
+    private fun handleBrowserExtensionOpenDirectory(): JsonObject {
+        val ok = extensionExecutor()?.openExtensionDirectory() == true
+        return buildJsonObject { put("op", "browserExtensionAction"); put("action", "openDirectory"); put("ok", ok) }
+    }
+
+    private fun handleBrowserExtensionOpenPage(msg: JsonObject): JsonObject {
+        val name = msg["browserName"]?.jsonPrimitive?.contentOrNull ?: "Google Chrome"
+        val executor = extensionExecutor()
+        // open*ExtensionsPage returns null on success; do not fold that into the missing-executor error.
+        val error = if (executor == null) "浏览器扩展未初始化"
+        else if (name == "Microsoft Edge") executor.openEdgeExtensionsPage()
+        else executor.openChromeExtensionsPage()
+        return buildJsonObject {
+            put("op", "browserExtensionAction"); put("action", "openPage"); put("ok", error == null)
+            error?.let { put("error", it) }
+        }
+    }
+
+    private fun handleBrowserExtensionRefreshTabs(msg: JsonObject): JsonObject {
+        val id = msg["browserId"]?.jsonPrimitive?.contentOrNull ?: return errorResponse("缺少 browserId")
+        return try {
+            val tabs = extensionExecutor()?.extensionUserTabs(
+                id,
+                msg["sessionId"]?.jsonPrimitive?.contentOrNull ?: "",
+                msg["workspaceKey"]?.jsonPrimitive?.contentOrNull ?: project.basePath.orEmpty(),
+                (msg["managedWorkspaces"] as? kotlinx.serialization.json.JsonArray)
+                    ?.mapNotNull { it.jsonPrimitive.contentOrNull },
+            ) ?: kotlinx.serialization.json.JsonArray(emptyList())
+            buildJsonObject { put("op", "browserExtensionRefreshTabs"); put("browserId", id); put("userTabs", tabs) }
+        } catch (e: Exception) {
+            buildJsonObject { put("op", "browserExtensionRefreshTabs"); put("browserId", id); put("userTabs", kotlinx.serialization.json.JsonArray(emptyList())); put("error", e.message ?: "读取标签失败") }
+        }
+    }
+
+    private fun handleBrowserExtensionSessionStatus(msg: JsonObject): JsonObject {
+        val sessionId = msg["sessionId"]?.jsonPrimitive?.contentOrNull ?: ""
+        val workspace = msg["workspaceKey"]?.jsonPrimitive?.contentOrNull ?: project.basePath.orEmpty()
+        return extensionExecutor()?.extensionSessionStatus(sessionId, workspace)
+            ?: buildJsonObject {
+                put("op", "browserExtensionSessionStatus")
+                put("connected", false)
+                put("debugging", false)
+                put("userCancelled", false)
+            }
+    }
+
+    private fun handleBrowserExtensionClaimedSessions(): JsonObject {
+        val ids = runCatching { extensionExecutor()?.extensionClaimedSessions().orEmpty() }
+            .getOrElse { emptyList() }
+        return buildJsonObject {
+            put("op", "browserExtensionClaimedSessions")
+            put("sessionIds", kotlinx.serialization.json.JsonArray(ids.map { kotlinx.serialization.json.JsonPrimitive(it) }))
+        }
+    }
+
+    private fun handleBrowserExtensionClaimTab(msg: JsonObject): JsonObject {
+        val browserId = msg["browserId"]?.jsonPrimitive?.contentOrNull ?: return errorResponse("缺少 browserId")
+        val tabId = msg["tabId"]?.jsonPrimitive?.contentOrNull ?: return errorResponse("缺少 tabId")
+        val sessionId = msg["sessionId"]?.jsonPrimitive?.contentOrNull ?: ""
+        val workspace = msg["workspaceKey"]?.jsonPrimitive?.contentOrNull ?: project.basePath.orEmpty()
+        return extensionExecutor()?.claimExtensionTab(browserId, tabId, sessionId, workspace)
+            ?: errorResponse("浏览器扩展未连接")
+    }
+
+    private fun handleBrowserExtensionReleaseTab(msg: JsonObject): JsonObject {
+        val browserId = msg["browserId"]?.jsonPrimitive?.contentOrNull ?: return errorResponse("缺少 browserId")
+        val tabId = msg["tabId"]?.jsonPrimitive?.contentOrNull ?: return errorResponse("缺少 tabId")
+        val sessionId = msg["sessionId"]?.jsonPrimitive?.contentOrNull ?: ""
+        val workspace = msg["workspaceKey"]?.jsonPrimitive?.contentOrNull ?: project.basePath.orEmpty()
+        val force = msg["force"]?.jsonPrimitive?.booleanOrNull == true
+        return extensionExecutor()?.releaseExtensionTab(browserId, tabId, sessionId, workspace, force)
+            ?: errorResponse("浏览器扩展未连接")
+    }
+
+    /** Newly created sessions adopt any settings-claimed (unbound) extension tabs before responding. */
+    private fun bindExtensionClaimsForSession(sessionId: String, vararg workspaceKeys: String?) {
+        val seen = LinkedHashSet<String>()
+        for (key in workspaceKeys) {
+            val ws = key?.trim().orEmpty()
+            if (ws.isEmpty() || !seen.add(ws)) continue
+            runCatching { extensionExecutor()?.bindUnboundClaims(sessionId, ws) }
+                .onFailure { log.warn("bindExtensionClaims failed: ${it.message}") }
         }
     }
 

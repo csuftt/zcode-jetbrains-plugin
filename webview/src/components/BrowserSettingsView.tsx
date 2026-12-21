@@ -16,7 +16,7 @@ import { useStore } from '@/store/useStore'
 import { onMessage, sendToJava } from '@/ipc/bridge'
 import { ConfirmDialog } from './ConfirmDialog'
 import { SettingToggle } from './SettingToggle'
-import type { BrowserDataOverview, BrowserOverviewSite, EnvStatus } from '@/types/messages'
+import type { BrowserDataOverview, BrowserOverviewSite, BrowserTabOwner, EnvStatus } from '@/types/messages'
 import type { TFunction } from 'i18next'
 import '../styles/browser-settings.less'
 
@@ -40,6 +40,36 @@ function siteTags(t: TFunction, s: BrowserOverviewSite): string[] {
   if (s.hasIndexedDb) tags.push(t('browser.overview.tagIdb', { size: fmtBytes(s.indexedDbBytes) }))
   if (!tags.length) tags.push(t('browser.overview.tagEmpty'))
   return tags
+}
+
+/** 外部标签页占用者短文案（会话/工作区短名，后端已脱敏） */
+function tabOwnerLabel(t: TFunction, owner: BrowserTabOwner | undefined): string {
+  if (!owner) return t('browser.external.ownerFallback')
+  const parts: string[] = []
+  if (owner.sessionId) parts.push(t('browser.external.ownerSession', { session: owner.sessionId }))
+  if (owner.workspace) parts.push(t('browser.external.ownerWorkspace', { workspace: owner.workspace }))
+  if (parts.length === 0 && owner.browserId) parts.push(owner.browserId)
+  return parts.length > 0 ? parts.join(' · ') : t('browser.external.ownerFallback')
+}
+
+function normalizeOwnerPath(path: string): string {
+  return path.replace(/\\/g, '/').replace(/\/+$/, '').toLowerCase()
+}
+
+/**
+ * 占用者会话是否归属本当前项目 / 已关联的多工作区（仅这类会话在本 IDE 可打开）。
+ * 远程窗口占用只带短摘要，没有完整 sessionId/workspacePath，不显示打开按钮。
+ */
+function canOpenOwnerSession(
+  owner: BrowserTabOwner | undefined,
+  projectPath: string,
+  linkedWorkspaces: string[],
+): boolean {
+  if (!owner?.sessionIdFull || !owner.workspacePath) return false
+  const target = normalizeOwnerPath(owner.workspacePath)
+  if (!target) return false
+  const managed = [projectPath, ...linkedWorkspaces].filter(Boolean).map(normalizeOwnerPath)
+  return managed.includes(target)
 }
 
 /** 浏览器调试通道降级档位（EnvBanner 撤出后状态在此常驻展示）*/
@@ -209,6 +239,18 @@ function OverviewDialog({ all, data, onClose }: { all: boolean; data: BrowserDat
 export function BrowserSettingsView() {
   const { t } = useTranslation()
   const config = useStore((s) => s.browserConfig)
+  const bridge = useStore((s) => s.browserExtensionState)
+  const extensionTabs = useStore((s) => s.extensionTabsByBrowser)
+  const extensionClaims = useStore((s) => s.extensionClaims)
+  const extensionPendingTab = useStore((s) => s.extensionPendingTab)
+  const loadBrowserExtensionStatus = useStore((s) => s.loadBrowserExtensionStatus)
+  const loadBrowserExtensionSessionStatus = useStore((s) => s.loadBrowserExtensionSessionStatus)
+  const currentSessionId = useStore((s) => s.currentSessionId)
+  const openBrowserExtensionDirectory = useStore((s) => s.openBrowserExtensionDirectory)
+  const openBrowserExtensionPage = useStore((s) => s.openBrowserExtensionPage)
+  const claimBrowserExtensionTab = useStore((s) => s.claimBrowserExtensionTab)
+  const releaseBrowserExtensionTab = useStore((s) => s.releaseBrowserExtensionTab)
+  const refreshBrowserExtensionTabs = useStore((s) => s.refreshBrowserExtensionTabs)
   const busy = useStore((s) => s.browserBusy)
   const error = useStore((s) => s.browserError)
   const cleared = useStore((s) => s.browserCleared)
@@ -219,11 +261,13 @@ export function BrowserSettingsView() {
   const loadBrowserConfig = useStore((s) => s.loadBrowserConfig)
   const clearBrowserData = useStore((s) => s.clearBrowserData)
   const loadBrowserOverview = useStore((s) => s.loadBrowserOverview)
-  const clearBrowserError = useStore((s) => s.clearBrowserError)
   const currentWorkspacePath = useStore((s) => s.currentWorkspacePath)
   const projectPath = useStore((s) => s.projectPath)
+  const linkedWorkspaces = useStore((s) => s.linkedWorkspaces)
+  const openSessionNewTab = useStore((s) => s.openSessionNewTab)
   const workspace = currentWorkspacePath || projectPath
   const [confirmAll, setConfirmAll] = useState(false)
+  const [releaseConfirm, setReleaseConfirm] = useState<{ browserId: string; tabId: string; tabLabel: string } | null>(null)
   /** 概览弹窗档位（null=关闭；打开时每次重拉）*/
   const [overviewFor, setOverviewFor] = useState<'cache' | 'all' | null>(null)
   // 浏览器控制启停（官方 plugins/setEnabled；与 ZCode 客户端写同一份配置）
@@ -233,7 +277,11 @@ export function BrowserSettingsView() {
 
   useEffect(() => {
     loadBrowserConfig()
-  }, [loadBrowserConfig])
+    loadBrowserExtensionStatus()
+    loadBrowserExtensionSessionStatus()
+    const timer = window.setInterval(loadBrowserExtensionStatus, 3000)
+    return () => window.clearInterval(timer)
+  }, [loadBrowserConfig, loadBrowserExtensionStatus, loadBrowserExtensionSessionStatus])
 
   // 启停回执（pluginsOperation）；15s 无回包兜底复位，防开关永远转圈
   useEffect(() => {
@@ -293,6 +341,161 @@ export function BrowserSettingsView() {
 
   return (
     <div className="browser-settings">
+      <section className="browser-settings__section">
+        <h3 className="browser-settings__section-title">{t('browser.external.title')}</h3>
+        <p className="browser-settings__hint">{t('browser.external.hint')}</p>
+        <div className="browser-settings__external-head">
+          <div className="browser-settings__action-body">
+            <div className="browser-settings__action-name">
+              <span>{t('browser.external.extensionTitle')}</span>
+              <span className={`browser-settings__bridge-pill${bridge?.running ? ' is-on' : ''}`}>
+                <span className={`codicon ${bridge?.running ? 'codicon-check' : 'codicon-circle-slash'}`} aria-hidden="true" />
+                {bridge?.running
+                  ? t('browser.external.bridgeRunning', { port: bridge.port })
+                  : t('browser.external.bridgeDown')}
+              </span>
+            </div>
+            <div
+              className="browser-settings__action-desc browser-settings__path"
+              title={bridge?.directory ?? ''}
+            >
+              {t('browser.external.extensionDirectory', { path: bridge?.directory ?? '' })}
+            </div>
+            {bridge?.error && <div className="browser-settings__op-error">{bridge.error}</div>}
+          </div>
+          <div className="browser-settings__action-buttons browser-settings__action-buttons--wrap">
+            <button type="button" className="browser-settings__secondary-btn browser-settings__mini-btn" onClick={openBrowserExtensionDirectory}>
+              {t('browser.external.openDirectory')}
+            </button>
+            <button type="button" className="browser-settings__secondary-btn browser-settings__mini-btn" onClick={() => openBrowserExtensionPage('Google Chrome')}>
+              {t('browser.external.openChrome')}
+            </button>
+            <button type="button" className="browser-settings__secondary-btn browser-settings__mini-btn" onClick={() => openBrowserExtensionPage('Microsoft Edge')}>
+              {t('browser.external.openEdge')}
+            </button>
+          </div>
+        </div>
+        <small className="browser-settings__hint">{t('browser.external.installGuide')}</small>
+        <small className="browser-settings__hint">{t('browser.external.nativeDebugHint')}</small>
+        {!currentSessionId && (
+          <div className="browser-settings__no-session">
+            <span className="codicon codicon-info" aria-hidden="true" />
+            <span>{t('browser.external.unboundClaimHint')}</span>
+          </div>
+        )}
+        {error && (
+          <div className="browser-settings__op-error browser-settings__external-error" role="alert">
+            <span className="codicon codicon-error" aria-hidden="true" />
+            <span>{error}</span>
+          </div>
+        )}
+        {bridge?.connections.map((connection) => {
+          const tabs = extensionTabs[connection.browserId] ?? []
+          const claimed = extensionClaims[connection.browserId]
+          return (
+            <div key={connection.browserId} className="browser-settings__external-connection">
+              <div className="browser-settings__connection-head">
+                <div className="browser-settings__connection-title">
+                  <span className="codicon codicon-plug" aria-hidden="true" />
+                  <span className="browser-settings__connection-name">
+                    {t('browser.external.connected', { browser: connection.browserName ?? 'Chromium', version: connection.browserVersion ?? '', extVersion: connection.extensionVersion })}
+                  </span>
+                  <span className="browser-settings__count-badge">
+                    {t('browser.external.tabCount', { count: tabs.length })}
+                  </span>
+                </div>
+                <button
+                  type="button"
+                  className="browser-settings__secondary-btn browser-settings__mini-btn"
+                  onClick={() => refreshBrowserExtensionTabs(connection.browserId)}
+                  aria-label={t('browser.external.refresh')}
+                  title={t('browser.external.refresh')}
+                >
+                  <span className="codicon codicon-refresh" aria-hidden="true" />
+                  {t('browser.external.refresh')}
+                </button>
+              </div>
+              {tabs.length === 0 ? (
+                <div className="browser-settings__tabs-empty">{t('browser.external.tabsEmpty')}</div>
+              ) : (
+                <div className="browser-settings__external-tab-list" role="list" aria-label={t('browser.external.tabs')}>
+                  {tabs.map((tab) => {
+                    const tabLabel = tab.title || tab.url || tab.id
+                    const pendingKey = `${connection.browserId}:${tab.id}`
+                    const claimedHere = claimed === tab.id || tab.claimed === true
+                    const occupiedBy = claimedHere ? undefined : tab.occupiedBy
+                    return (
+                      <div key={tab.id} className="browser-settings__external-tab" role="listitem">
+                        <div className="browser-settings__external-tab-info">
+                          <span className="browser-settings__external-tab-title" title={tabLabel}>{tabLabel}</span>
+                          <small className="browser-settings__external-tab-url" title={tab.url}>{tab.url}</small>
+                          {occupiedBy && (
+                            <small
+                              className="browser-settings__external-tab-owner"
+                              title={t('browser.external.occupiedHint')}
+                            >
+                              <span className="codicon codicon-lock" aria-hidden="true" />
+                              {t('browser.external.occupiedBy', { owner: tabOwnerLabel(t, occupiedBy) })}
+                            </small>
+                          )}
+                        </div>
+                        {claimedHere ? (
+                          <button
+                            type="button"
+                            className="browser-settings__secondary-btn browser-settings__mini-btn browser-settings__release-btn"
+                            disabled={extensionPendingTab === pendingKey}
+                            onClick={() => releaseBrowserExtensionTab(connection.browserId, tab.id)}
+                            aria-label={`${t('browser.external.release')} ${tabLabel}`}
+                            title={`${t('browser.external.release')} ${tabLabel}`}
+                          >
+                            {t('browser.external.release')}
+                          </button>
+                        ) : occupiedBy ? (
+                          <div className="browser-settings__external-tab-actions">
+                            {canOpenOwnerSession(occupiedBy, projectPath, linkedWorkspaces) && (
+                              <button
+                                type="button"
+                                className="browser-settings__secondary-btn browser-settings__mini-btn browser-settings__open-session-btn"
+                                onClick={() => openSessionNewTab(occupiedBy.sessionIdFull!, occupiedBy.workspacePath)}
+                                aria-label={`${t('browser.external.openSession')} ${tabLabel}`}
+                                title={`${t('browser.external.openSession')} ${tabLabel}`}
+                              >
+                                {t('browser.external.openSession')}
+                              </button>
+                            )}
+                            <button
+                              type="button"
+                              className="browser-settings__secondary-btn browser-settings__mini-btn browser-settings__release-btn"
+                              disabled={releaseConfirm != null || extensionPendingTab === pendingKey}
+                              onClick={() => setReleaseConfirm({ browserId: connection.browserId, tabId: tab.id, tabLabel })}
+                              aria-label={`${t('browser.external.occupiedRelease')} ${tabLabel}`}
+                              title={`${t('browser.external.occupiedRelease')} ${tabLabel}`}
+                            >
+                              {t('browser.external.occupiedRelease')}
+                            </button>
+                          </div>
+                        ) : (
+                          <button
+                            type="button"
+                            className="browser-settings__secondary-btn browser-settings__mini-btn browser-settings__claim-btn"
+                            disabled={releaseConfirm != null || extensionPendingTab === pendingKey}
+                            onClick={() => claimBrowserExtensionTab(connection.browserId, tab.id)}
+                            aria-label={`${t('browser.external.claim')} ${tabLabel}`}
+                            title={`${t('browser.external.claim')} ${tabLabel}`}
+                          >
+                            {extensionPendingTab === pendingKey ? t('browser.external.claiming') : t('browser.external.claim')}
+                          </button>
+                        )}
+                      </div>
+                    )
+                  })}
+                </div>
+              )}
+            </div>
+          )
+        })}
+      </section>
+
       {/* 浏览器控制（官方 plugins/setEnabled 开关；与 ZCode 客户端共用配置） */}
       <section className="browser-settings__section">
         <h3 className="browser-settings__section-title">{t('browser.control.title')}</h3>
@@ -370,12 +573,6 @@ export function BrowserSettingsView() {
         </div>
       </section>
 
-      {error && (
-        <div className="browser-settings__error" onClick={() => clearBrowserError()}>
-          <span className="codicon codicon-error" />
-          <span>{error}</span>
-        </div>
-      )}
       {clearedVisible && cleared && (
         <div className="browser-settings__cleared">
           <span className="codicon codicon-pass" />
@@ -387,6 +584,21 @@ export function BrowserSettingsView() {
             })}
           </span>
         </div>
+      )}
+
+      {releaseConfirm && (
+        <ConfirmDialog
+          title={t('browser.external.occupiedReleaseConfirmTitle')}
+          message={t('browser.external.occupiedReleaseConfirmMessage')}
+          confirmText={t('browser.external.occupiedRelease')}
+          danger
+          onConfirm={() => {
+            const target = releaseConfirm
+            setReleaseConfirm(null)
+            releaseBrowserExtensionTab(target.browserId, target.tabId, true)
+          }}
+          onCancel={() => setReleaseConfirm(null)}
+        />
       )}
 
       {confirmAll && (
