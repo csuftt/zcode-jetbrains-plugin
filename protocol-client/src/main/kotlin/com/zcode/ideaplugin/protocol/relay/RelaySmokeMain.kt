@@ -300,6 +300,8 @@ private fun handleChannel(
             "info" -> buildJsonObject {
                 put("platform", "win32"); put("arch", "x64"); put("hostname", "smoke")
                 put("release", "10.0.22631"); put("cwd", workspacePath)
+                // H5 设置页裸读 homedir 调 .trim()：缺字段即错误边界（与宿主同修）
+                put("homedir", System.getProperty("user.home") ?: "")
             }
             else -> null
         }

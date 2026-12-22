@@ -2,13 +2,19 @@ package com.zcode.ideaplugin.remote
 
 import com.intellij.openapi.diagnostic.Logger
 import com.intellij.openapi.project.Project
+import com.zcode.ideaplugin.protocol.BuiltinModelCatalog
+import com.zcode.ideaplugin.protocol.Credentials
+import com.zcode.ideaplugin.protocol.PersonalModelConfigRules
 import com.zcode.ideaplugin.protocol.ZCodeProtocolClient
 import com.zcode.ideaplugin.protocol.model.Workspace
 import com.zcode.ideaplugin.protocol.relay.ChannelCodec
 import com.zcode.ideaplugin.protocol.relay.ChannelCodec.ChValue
 import com.zcode.ideaplugin.protocol.relay.RelayClient
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.contentOrNull
@@ -115,6 +121,155 @@ internal fun formatZCodeModelRef(ref: JsonObject): String {
 /** 官方 cP（normalizeAvailableZCodeMode）：不在可用 mode 集时回退 build */
 internal fun normalizeRemoteMode(current: String?): String =
     if (REMOTE_MODE_OPTIONS.any { it.first == current }) current!! else "build"
+
+/** 本机 OS 平台名（Node process.platform 口径）：system.info.platform，H5 按 win32 判 Windows */
+internal fun remoteOsPlatformName(osName: String = System.getProperty("os.name") ?: ""): String = when {
+    osName.startsWith("Windows", ignoreCase = true) -> "win32"
+    osName.startsWith("Mac", ignoreCase = true) || osName.startsWith("Darwin", ignoreCase = true) -> "darwin"
+    else -> "linux"
+}
+
+/** 本机 CPU 架构名（Node os.arch 口径）：system.info.arch */
+internal fun remoteOsArchName(arch: String = System.getProperty("os.arch") ?: ""): String = when (arch.lowercase()) {
+    "amd64", "x86_64" -> "x64"
+    "aarch64", "arm64" -> "arm64"
+    "x86", "i386", "i686" -> "ia32"
+    else -> arch.lowercase()
+}
+
+/**
+ * 手机远程模型档位有效值集（2026-12-22 缺陷JE）：与官方 registry 同源——个人精确规则
+ * （provider_config.json 的 providerModelRules/manualProviderModelRules，后条覆盖）
+ * 声明了 optionSpecs.reasoningLevel.values 优先，否则回退内置目录值集；都无/空返回 null。
+ *
+ * 服务端对 magpie/group/coding 这类目录无专属条目的模型按个人规则校验档位
+ * （state.updated prompt_failed patch 实证 levels=(low,medium,high,xhigh,max,ultra)
+ * defaultLevel=ultra），而内置目录只命中 `.*` 兜底虚构值集 disabled/enabled——直接
+ * 拿目录值集给 H5 会把默认档落成 enabled（缺陷IY 手机面同根：H5 的校验/发送都以宿主
+ * 给的模型视图值集为准，宿主不归一则非法档原样进 v4 命令信封 → 服务端拒收回合失败）。
+ */
+internal fun effectiveReasoningValuesFor(
+    providerId: String?,
+    modelId: String,
+    personalRules: List<PersonalModelConfigRules.ModelRule>,
+    catalogValues: List<String>?,
+): List<String>? {
+    if (providerId != null) {
+        personalRules.lastOrNull { it.providerId == providerId && it.modelId == modelId }
+            ?.reasoningValues?.takeIf { it.isNotEmpty() }
+            ?.let { return it }
+    }
+    return catalogValues?.takeIf { it.isNotEmpty() }
+}
+
+/** 有效值集默认档 = 末位（对齐服务端 registry defaultLevel 与 H5 Gb values.at(-1)） */
+internal fun defaultRemoteReasoningLevel(values: List<String>?): String? = values?.lastOrNull()
+
+/**
+ * v4 命令信封思考档位归一（手机远程宿主侧兜底，2026-12-22 缺陷JE）：
+ * H5 发来的 modelSelection/thought 按自身已加载的模型视图校验，旧视图/缓存档位可能带
+ * 目录兜底虚构档（如 magpie/group/coding 的 enabled）；服务端 registry 按有效值集拒收
+ * → 回合失败（state.updated prompt_failed 实锤 current.options.reasoningLevel=enabled）。
+ * 透传 app-server 前统一归一：
+ * - 任意 modelSelection 对象：options.reasoningLevel 缺失/非法 → 有效默认档
+ * - 带 provider+model+thought 的对象（draft config / switchModelConfig）：thought 同规则
+ * - 同时带 modelSelection 与 thought 的对象（createSession config）：thought 跟随归一档
+ * [valuesOf] 返回 null/空（模型档位未知）时原样透传交服务端裁决。纯函数不落 IO。
+ */
+internal fun normalizeRemoteEnvelopeReasoning(
+    envelope: JsonObject,
+    valuesOf: (providerId: String, modelId: String) -> List<String>?,
+): JsonObject {
+    val payload = envelope["payload"] as? JsonObject ?: return envelope
+    val normalized = normalizeReasoningObject(payload, valuesOf)
+    if (normalized === payload) return envelope
+    return JsonObject(envelope.toMutableMap().apply { put("payload", normalized) })
+}
+
+private fun normalizeReasoningObject(
+    obj: JsonObject,
+    valuesOf: (String, String) -> List<String>?,
+): JsonObject {
+    var cur = obj
+    // 1) 本对象带 modelSelection 字段：归一选择，同层 thought 跟随（draft config 形态）
+    val selection = cur["modelSelection"] as? JsonObject
+    if (selection != null) {
+        val fixedSel = normalizeSelectionObject(selection, valuesOf)
+        if (fixedSel !== selection) {
+            cur = JsonObject(cur.toMutableMap().apply { put("modelSelection", fixedSel) })
+        }
+        if (cur.containsKey("thought")) {
+            val selLevel = ((fixedSel["options"] as? JsonObject)?.get("reasoningLevel") as? JsonPrimitive)?.contentOrNull
+            if (selLevel != null && (cur["thought"] as? JsonPrimitive)?.contentOrNull != selLevel) {
+                cur = JsonObject(cur.toMutableMap().apply { put("thought", JsonPrimitive(selLevel)) })
+            }
+        }
+    }
+    // 2) 本对象是带 provider+model+thought 的 config/命令体（无 modelSelection 时）
+    if (!cur.containsKey("modelSelection") && cur.containsKey("thought")) {
+        val pid = (cur["provider"] as? JsonPrimitive)?.contentOrNull
+        val mid = (cur["model"] as? JsonPrimitive)?.contentOrNull
+        if (pid != null && mid != null) {
+            val levels = valuesOf(pid, mid)?.takeIf { it.isNotEmpty() }
+            if (levels != null) {
+                val curThought = (cur["thought"] as? JsonPrimitive)?.contentOrNull ?: ""
+                val fixed = curThought.takeIf { it in levels } ?: defaultRemoteReasoningLevel(levels)
+                if (fixed != null && fixed != curThought) {
+                    cur = JsonObject(cur.toMutableMap().apply { put("thought", JsonPrimitive(fixed)) })
+                }
+            }
+        }
+    }
+    // 3) 递归子节点（payload.firstInput.modelSelection / config.modelSelection 等任意深度）
+    var changed = false
+    val out = LinkedHashMap<String, JsonElement>(cur.size)
+    for ((k, v) in cur) {
+        val nv: JsonElement = when (v) {
+            is JsonObject -> normalizeReasoningObject(v, valuesOf)
+            is JsonArray -> normalizeReasoningArray(v, valuesOf)
+            else -> v
+        }
+        if (nv !== v) changed = true
+        out[k] = nv
+    }
+    return if (changed) JsonObject(out) else cur
+}
+
+private fun normalizeReasoningArray(
+    arr: JsonArray,
+    valuesOf: (String, String) -> List<String>?,
+): JsonArray {
+    var changed = false
+    val out = ArrayList<JsonElement>(arr.size)
+    for (el in arr) {
+        val nv: JsonElement = when (el) {
+            is JsonObject -> normalizeReasoningObject(el, valuesOf)
+            is JsonArray -> normalizeReasoningArray(el, valuesOf)
+            else -> el
+        }
+        if (nv !== el) changed = true
+        out.add(nv)
+    }
+    return if (changed) JsonArray(out) else arr
+}
+
+/** 单个 modelSelection 对象（providerId+modelId+options.reasoningLevel）档位归一 */
+private fun normalizeSelectionObject(
+    sel: JsonObject,
+    valuesOf: (String, String) -> List<String>?,
+): JsonObject {
+    val pid = (sel["providerId"] as? JsonPrimitive)?.contentOrNull ?: return sel
+    val mid = (sel["modelId"] as? JsonPrimitive)?.contentOrNull ?: return sel
+    val levels = valuesOf(pid, mid)?.takeIf { it.isNotEmpty() } ?: return sel
+    val opts = sel["options"] as? JsonObject
+    val requested = (opts?.get("reasoningLevel") as? JsonPrimitive)?.contentOrNull
+    val fixed = requested?.takeIf { it in levels } ?: defaultRemoteReasoningLevel(levels) ?: return sel
+    if (fixed == requested) return sel
+    val newOpts = JsonObject((opts ?: JsonObject(emptyMap())).toMutableMap().apply {
+        put("reasoningLevel", JsonPrimitive(fixed))
+    })
+    return JsonObject(sel.toMutableMap().apply { put("options", newOpts) })
+}
 
 /**
  * 官方 BL（zcodeSessionSettingsToZCodeConfigOptions）：workspace settings →
@@ -664,8 +819,8 @@ class RemoteChannelHandlers(private val service: ZCodeRemoteService) {
                 put("models", kotlinx.serialization.json.JsonArray(viewModels))
             }
         }
-        val selection = resolveModelSelection(levelsByKey, zcodePath)
-        val effective = resolveRequestedSelection(input["selection"] as? JsonObject, levelsByKey, zcodePath)
+        val selection = resolveModelSelection(levelsByKey)
+        val effective = resolveRequestedSelection(input["selection"] as? JsonObject, levelsByKey)
             ?: selection
         return buildJsonObject {
             put("revision", modelViewRevision.incrementAndGet())
@@ -694,17 +849,15 @@ class RemoteChannelHandlers(private val service: ZCodeRemoteService) {
     private fun resolveRequestedSelection(
         req: JsonObject?,
         levelsByKey: Map<Pair<String, String>, List<String>>,
-        zcodePath: java.nio.file.Path?,
     ): JsonObject? {
         if (req == null) return null
         val pid = req["providerId"]?.jsonPrimitive?.contentOrNull ?: return null
         val mid = req["modelId"]?.jsonPrimitive?.contentOrNull ?: return null
         val values = levelsByKey[pid to mid] ?: return null
         val reqLevel = (req["options"] as? JsonObject)?.get("reasoningLevel")?.jsonPrimitive?.contentOrNull
+        // 回退用有效值集默认档（last）：旧实现取目录默认档，对个人规则覆盖模型是非法档
         val level = reqLevel?.takeIf { it in values }
-            ?: runCatching {
-                com.zcode.ideaplugin.protocol.BuiltinModelCatalog.defaultReasoningLevel(mid, zcodePath)
-            }.getOrNull()?.takeIf { it in values }
+            ?: defaultRemoteReasoningLevel(values)
             ?: values.lastOrNull()
         return buildJsonObject {
             put("providerId", pid)
@@ -771,12 +924,11 @@ class RemoteChannelHandlers(private val service: ZCodeRemoteService) {
         levelsByKey: MutableMap<Pair<String, String>, List<String>>,
     ): JsonObject {
         val mid = m["modelId"]?.jsonPrimitive?.contentOrNull ?: ""
-        val values = runCatching {
-            com.zcode.ideaplugin.protocol.BuiltinModelCatalog.reasoningValues(mid, zcodePath)
-        }.getOrNull()
-        val default = runCatching {
-            com.zcode.ideaplugin.protocol.BuiltinModelCatalog.defaultReasoningLevel(mid, zcodePath)
-        }.getOrNull()
+        // 有效值集（个人规则 overlay 内置目录）：目录 `.*` 兜底虚构值集不能直接给 H5，
+        // 否则默认档落成 enabled（缺陷JE，magpie/group/coding 发送回合失败）
+        val values = effectiveReasoningValues(providerId, mid, zcodePath)
+        val default = defaultRemoteReasoningLevel(values)
+            ?: runCatching { BuiltinModelCatalog.defaultReasoningLevel(mid, zcodePath) }.getOrNull()
         val levels = values?.takeIf { it.isNotEmpty() } ?: listOf(default ?: "max")
         levelsByKey[providerId to mid] = levels
         val caps = runCatching {
@@ -830,7 +982,6 @@ class RemoteChannelHandlers(private val service: ZCodeRemoteService) {
      */
     private fun resolveModelSelection(
         levelsByKey: Map<Pair<String, String>, List<String>>,
-        zcodePath: java.nio.file.Path?,
     ): JsonObject? {
         var ref: Pair<String, String>? = null
         var kvLevel: String? = null
@@ -852,16 +1003,30 @@ class RemoteChannelHandlers(private val service: ZCodeRemoteService) {
         if (ref0 == null || !levelsByKey.containsKey(ref0)) return null
         val (providerId, modelId) = ref0
         val values = levelsByKey[ref0].orEmpty()
+        // kv 档位不在有效值集（如旧视图残留 enabled）→ 回退有效值集默认档（last）
         val level = kvLevel?.takeIf { it in values }
-            ?: runCatching {
-                com.zcode.ideaplugin.protocol.BuiltinModelCatalog.defaultReasoningLevel(modelId, zcodePath)
-            }.getOrNull()?.takeIf { it in values }
-            ?: values.lastOrNull()
+            ?: defaultRemoteReasoningLevel(values)
         return buildJsonObject {
             put("providerId", providerId)
             put("modelId", modelId)
             if (level != null) put("options", buildJsonObject { put("reasoningLevel", level) })
         }
+    }
+
+    /**
+     * 模型档位有效值集（个人精确规则 overlay 内置目录，见 [effectiveReasoningValuesFor]）。
+     * 覆盖 magpie/group/coding 等目录仅 `.*` 兜底命中、但个人规则声明了真实值集的模型——
+     * 旧实现直接取目录兜底值集 disabled/enabled，默认档 enabled 被 H5 当合法档发回。
+     */
+    private fun effectiveReasoningValues(
+        providerId: String?,
+        modelId: String,
+        zcodePath: java.nio.file.Path?,
+    ): List<String>? {
+        val personal = runCatching { PersonalModelConfigRules.load(Credentials.personalProviderConfigPath()) }
+            .getOrDefault(emptyList())
+        val catalog = runCatching { BuiltinModelCatalog.reasoningValues(modelId, zcodePath) }.getOrNull()
+        return effectiveReasoningValuesFor(providerId, modelId, personal, catalog)
     }
 
     /**
@@ -1012,7 +1177,17 @@ class RemoteChannelHandlers(private val service: ZCodeRemoteService) {
                 // 官方 params={envelope, clientMode?, workspacePath?...}；envelope 缺失时
                 // 防御性把 args 本身当信封（H5 版本差异兜底）
                 val envelope = args["envelope"] as? JsonObject ?: args
-                val ack = runCatching { client.v4CommandRaw(envelope) }.getOrElse { e ->
+                // 透传前思考档位归一（缺陷JE）：H5 按已加载的模型视图校验并发送档位，
+                // 若视图仍是目录兜底虚构值集（或会话/草稿缓存残留），非法档（如 enabled）
+                // 原样进 v4/command 被服务端 registry 拒收 → 回合失败。未知档位原样透传。
+                val zcodePath = runCatching { com.zcode.ideaplugin.protocol.ZCodeLocator.detect() }.getOrNull()
+                val normalized = normalizeRemoteEnvelopeReasoning(envelope) { pid, mid ->
+                    effectiveReasoningValues(pid, mid, zcodePath)
+                }
+                if (normalized !== envelope) {
+                    log.info("remote v4 command reasoning normalized: type=${envelope["type"]?.jsonPrimitive?.contentOrNull} commandId=${envelope["commandId"]?.jsonPrimitive?.contentOrNull}")
+                }
+                val ack = runCatching { client.v4CommandRaw(normalized) }.getOrElse { e ->
                     return responder.error("command failed: ${e.message?.take(160)}")
                 }
                 emitRemoteUserBubble(client, envelope)
@@ -1506,6 +1681,98 @@ class RemoteChannelHandlers(private val service: ZCodeRemoteService) {
                     put("hasMore", false)
                 }))
             }
+            // 4.2.1 H5 任务列表操作统一走 controller.mutateTask({address,mutation})：
+            // 归档/恢复、置顶、重命名、软删、已读/未读（2026-12-22 真机日志 id=216
+            // 归档点击落这里，此前 Method not found → H5 catch 弹「归档任务失败」）。
+            // 语义与官方 createWindowHostControllerRuntime.executeMutation 对齐，底层
+            // 落共享 tasks-index.sqlite（client.archiveSession/setSessionPinned/
+            // markSessionUnread/deleteArchivedSession，客户端侧栏同步可见）；返回任务
+            // meta（H5 mark-unread 依赖 unreadAt 非空；归档刷新后从列表消失靠任务行缓存失效）。
+            "mutateTask" -> {
+                val address = args["address"] as? JsonObject
+                val mutation = args["mutation"] as? JsonObject
+                val taskId = address?.get("taskId")?.jsonPrimitive?.contentOrNull
+                val kind = mutation?.get("kind")?.jsonPrimitive?.contentOrNull
+                if (taskId.isNullOrBlank() || kind.isNullOrBlank()) {
+                    return responder.error("taskId/mutation.kind required")
+                }
+                val client = service.appServer(project)
+                    ?: return responder.error("app-server unavailable")
+                try {
+                    when (kind) {
+                        "archive" -> {
+                            if (mutation["archived"]?.jsonPrimitive?.content?.toBoolean() == true) {
+                                client.archiveSession(taskId)
+                            } else {
+                                client.restoreSession(taskId)
+                            }
+                        }
+                        "pin" -> client.setSessionPinned(
+                            taskId,
+                            mutation["pinned"]?.jsonPrimitive?.content?.toBoolean() == true,
+                        )
+                        "mark-unread" -> client.markSessionUnread(taskId)
+                        "mark-read" -> client.clearSessionUnread(taskId)
+                        "delete" -> client.deleteArchivedSession(taskId)
+                        "rename" -> {
+                            val title = mutation["title"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
+                            if (title.isEmpty()) return responder.error("title required")
+                            client.renameSessionViaV4(taskId, title)
+                        }
+                        else -> return responder.error("unsupported mutation: $kind")
+                    }
+                    invalidateTaskRowsCache()
+                    val row = runCatching {
+                        client.taskIndex.listTasks().firstOrNull { it.taskId == taskId }
+                    }.getOrNull()
+                    responder.success(ChValue.Obj(buildJsonObject {
+                        put("taskId", taskId)
+                        address?.get("workspacePath")?.jsonPrimitive?.contentOrNull?.let {
+                            put("workspacePath", it.replace('\\', '/'))
+                        }
+                        if (row != null) {
+                            put("archived", row.archived)
+                            put("deleted", row.deleted)
+                            put("pinned", row.pinned)
+                            put("updatedAt", row.updatedAt)
+                            row.unreadAt?.let { put("unreadAt", it) }
+                        }
+                    }))
+                } catch (e: Exception) {
+                    responder.error("mutateTask failed: ${e.message?.take(150)}")
+                }
+            }
+            // H5 侧栏未读流转（前台/后台完成补记）读任务 meta 取 unreadAt
+            "getTaskMeta" -> {
+                val address = args["address"] as? JsonObject
+                val taskId = address?.get("taskId")?.jsonPrimitive?.contentOrNull
+                if (taskId.isNullOrBlank()) return responder.error("taskId required")
+                val client = service.appServer(project)
+                    ?: return responder.error("app-server unavailable")
+                val ws = address["workspacePath"]?.jsonPrimitive?.contentOrNull ?: project?.basePath ?: ""
+                val session = runCatching { client.listSessions(ws).firstOrNull { it.sessionId == taskId } }.getOrNull()
+                val indexRow = runCatching {
+                    client.taskIndex.listTasks().firstOrNull { it.taskId == taskId }
+                }.getOrNull()
+                if (session == null && indexRow == null) {
+                    responder.success(ChValue.Obj(kotlinx.serialization.json.JsonNull))
+                } else if (session != null) {
+                    responder.success(ChValue.Obj(flatTaskRow(
+                        session, ws, projectId = ws,
+                        archived = indexRow?.archived == true,
+                        pinned = indexRow?.pinned == true,
+                        unreadAt = indexRow?.unreadAt,
+                    )))
+                } else {
+                    responder.success(ChValue.Obj(buildJsonObject {
+                        put("taskId", taskId)
+                        put("workspacePath", ws.replace('\\', '/'))
+                        put("archived", indexRow?.archived == true)
+                        put("pinned", indexRow?.pinned == true)
+                        indexRow?.unreadAt?.let { put("unreadAt", it) }
+                    }))
+                }
+            }
             else -> responder.error("Method not found: window-controller.$method")
         }
     }
@@ -1557,7 +1824,11 @@ class RemoteChannelHandlers(private val service: ZCodeRemoteService) {
         // app-server 请求严格串行（server-serial-request-queue），逐工作区 3 查询在
         // 多工作区下线性放大——hidden/archived 全局性查询提出循环外
         val client = service.appServer(null)
-        val hidden = client?.let { runCatching { it.hiddenSessionIds() }.getOrDefault(emptySet()) } ?: emptySet()
+        // 任务索引一次读全：隐藏集（归档/软删）+ 行级 pinned/unreadAt 覆写（置顶/未读
+        // 写的是共享 tasks-index.sqlite，session/list 不带这些字段——H5 列表要看到）
+        val indexRows = client?.let { runCatching { it.taskIndex.listTasks() }.getOrDefault(emptyList()) } ?: emptyList()
+        val hidden = indexRows.filter { it.archived || it.deleted }.map { it.taskId }.toSet()
+        val indexById = indexRows.associateBy { it.taskId }
         for (ws in projects) {
             if (client == null) break
             val sessions = runCatching { client.listSessions(ws) }.getOrDefault(emptyList())
@@ -1565,12 +1836,20 @@ class RemoteChannelHandlers(private val service: ZCodeRemoteService) {
             for (s in sessions) {
                 if (s.sessionId in seen || s.sessionId in hidden) continue
                 seen.add(s.sessionId)
-                rows.add(flatTaskRow(s, ws, projectId = ws, archived = false))
+                rows.add(flatTaskRow(
+                    s, ws, projectId = ws, archived = false,
+                    pinned = indexById[s.sessionId]?.pinned == true,
+                    unreadAt = indexById[s.sessionId]?.unreadAt,
+                ))
             }
             for (s in archived) {
                 if (s.sessionId in seen) continue
                 seen.add(s.sessionId)
-                rows.add(flatTaskRow(s, ws, projectId = ws, archived = true))
+                rows.add(flatTaskRow(
+                    s, ws, projectId = ws, archived = true,
+                    pinned = indexById[s.sessionId]?.pinned == true,
+                    unreadAt = indexById[s.sessionId]?.unreadAt,
+                ))
             }
         }
         val sorted = rows.sortedByDescending {
@@ -1585,6 +1864,8 @@ class RemoteChannelHandlers(private val service: ZCodeRemoteService) {
         workspacePath: String,
         projectId: String,
         archived: Boolean,
+        pinned: Boolean = false,
+        unreadAt: Long? = null,
     ) = buildJsonObject {
         put("taskId", s.sessionId)
         s.traceId?.let { put("traceId", it) }
@@ -1596,10 +1877,11 @@ class RemoteChannelHandlers(private val service: ZCodeRemoteService) {
         // 运行中覆写（taskIndexRow 同口径）：session/list 快照滞后于回合事件
         put("status", if (s.status == "running" || service.isSessionRunning(s.sessionId)) "running" else "completed")
         put("mode", s.mode.ifBlank { "default" })
-        put("pinned", false)
+        put("pinned", pinned)
         put("archived", archived)
         put("projectId", projectId)
         put("hostId", "local")
+        unreadAt?.let { put("unreadAt", it) }
     }
 
     private fun handleProjectChannel(project: Project?, method: String, args: JsonObject, responder: RelayClient.ChannelResponder) {
@@ -1703,7 +1985,25 @@ class RemoteChannelHandlers(private val service: ZCodeRemoteService) {
                 "getCurrentOwnerKey", "getSnapshot", "prepareTurn" -> responder.success(ChValue.Obj(Json.parseToJsonElement("null")))
                 else -> responder.error("Method not found: highspeed-card.$method")
             }
-            "system" -> responder.success(ChValue.Obj(buildJsonObject {}))
+            // system.info：4.2.1 H5 设置页/工作区路径展示裸读 homedir 后 .trim()
+            // （systemService.info().then(info => een(info.homedir))）；此前一律回 {}
+            // 导致 undefined.trim() 抛 unhandledrejection、点设置整面错误边界（2026-12-22
+            // 外接浏览器复现堆栈 een@index-BEYg3P9J.js:443）。homedir/platform 必带，
+            // 其余为 Node os 同形容错字段。
+            "system" -> when (method) {
+                "info" -> responder.success(ChValue.Obj(buildJsonObject {
+                    put("homedir", System.getProperty("user.home") ?: "")
+                    put("platform", remoteOsPlatformName())
+                    put("arch", remoteOsArchName())
+                    put("release", System.getProperty("os.version") ?: "")
+                    put("cwd", System.getProperty("user.dir") ?: "")
+                }))
+                // 4.2.1 H5 设置页在 platform=win32 时调用，期望裸数组（每项
+                // {dialect,id,label,path}）；回对象会让设置页 f.filter 崩，空数组合法
+                // （下拉仍含 auto 项）。IDE 宿主不暴露终端 shell 枚举，回空集。
+                "listIntegratedTerminalShells" -> responder.success(ChValue.Obj(JsonArray(emptyList())))
+                else -> responder.success(ChValue.Obj(buildJsonObject {}))
+            }
             else -> responder.error("Method not found: $channel.$method")
         }
     }
