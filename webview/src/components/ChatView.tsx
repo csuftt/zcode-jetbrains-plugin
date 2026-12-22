@@ -245,7 +245,16 @@ export function ChatView({ messages, loading, waiting, waitingSince, streamingMe
             // 通知桥接链分组（缺陷EG）：通知唤醒的续跑回复与被切的前段合并为一个
             // 视觉轮组（一条折叠栏一个结论），通知卡内联在组内时序位置
             const chains = buildTurnChains(visible)
-            return chains.map((chain) => {
+            // 仅最新助手轮组保留「无结论默认展开」：无结论段属于已过去的轮次时直接折叠
+            // （纯 timeline 分隔卡/空流式壳不算一轮助手输出）
+            let lastAssistantChainIdx = -1
+            chains.forEach((chain, idx) => {
+              const head = chain[0]
+              if (head.info.role === 'assistant' && head.parts.some((p) => p.type !== 'timeline')) {
+                lastAssistantChainIdx = idx
+              }
+            })
+            return chains.map((chain, chainIdx) => {
               const lead = chain[0]
               if (isNotificationBridgedChain(chain)) {
                 return (
@@ -256,6 +265,7 @@ export function ChatView({ messages, loading, waiting, waitingSince, streamingMe
                     streamingId={streamingMessageId ?? undefined}
                     absorbed={chain.slice(1)}
                     searchActive={!!searchOpen}
+                    autoExpandNoConclusion={chainIdx === lastAssistantChainIdx}
                   />
                 )
               }
@@ -267,6 +277,7 @@ export function ChatView({ messages, loading, waiting, waitingSince, streamingMe
                   anchorAttr={lead.info.role === 'user' && !isAgentNotification(lead.info) ? lead.info.id : undefined}
                   searchActive={!!searchOpen}
                   editable={lead.info.id === editableMsgId}
+                  autoExpandNoConclusion={chainIdx === lastAssistantChainIdx}
                 />
               )
             })

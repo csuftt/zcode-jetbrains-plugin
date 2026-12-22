@@ -80,9 +80,11 @@ interface Props {
   searchActive?: boolean
   /** 该 user 消息是最后一轮可编辑消息（编辑按钮的显示条件；官方 Edit History 语义）*/
   editable?: boolean
+  /** 无结论段是否允许默认展开（仅最新助手轮组为 true；ChatView 按消息序列计算）*/
+  autoExpandNoConclusion?: boolean
 }
 
-export const MessageBubble = memo(function MessageBubble({ message, streaming, streamingId, absorbed, anchorAttr, searchActive, editable }: Props) {
+export const MessageBubble = memo(function MessageBubble({ message, streaming, streamingId, absorbed, anchorAttr, searchActive, editable, autoExpandNoConclusion = true }: Props) {
   const { info, parts } = message
   const isUser = info.role === 'user'
   const time = clockTime(info.time?.created)
@@ -145,6 +147,7 @@ export const MessageBubble = memo(function MessageBubble({ message, streaming, s
       streamingId={streamingId}
       absorbed={absorbed}
       searchActive={searchActive}
+      autoExpandNoConclusion={autoExpandNoConclusion}
     />
   )
 })
@@ -728,11 +731,13 @@ function UserTextPreviewDialog({
  * 折叠态只渲染结论+尾部，过程不进 DOM（性能收益 + 老会话减负）；
  * 会话内搜索靠 searchActive 强制展开兜底（与 UserBubble 长文折叠同策略）。
  *
- * 无结论态（lastTextIdx=-1 且 collapsible=true）：last text 之后还挂着成片过程件
- * （工具/思考 > CONCLUSION_TAIL_EPSILON 个），说明它是过程性插播而非结论——典型形态：
- * 回合开头的进度说明 + 大段工具执行，真结论在被排队消息隔开的下一段合并 run 里
- * （2026-12-02 用户反馈「只有一个思考过程就折叠了，后面全是展开的」）。此时整体折叠：
- * 折叠栏收全部过程（含该 text），折叠态不出「结论」，避免误把进度说明当结论外露。
+ * 无结论态（lastTextIdx=-1 且 collapsible=true）：
+ *   - 纯思考/工具段（没有任何 text）：last text 不存在但过程可见，同样可整体折叠，折叠栏
+ *     统计全部过程；是否默认展开由「是否最新助手轮组」决定（旧轮折叠、最新轮保留上下文）。
+ *   - last text 之后还挂着成片过程件（工具/思考 > CONCLUSION_TAIL_EPSILON 个）：说明它是
+ *     过程性插播而非结论——典型形态：回合开头的进度说明 + 大段工具执行，真结论在被排队
+ *     消息隔开的下一段合并 run 里（2026-12-02 用户反馈「只有一个思考过程就折叠了，后面
+ *     全是展开的」）。此时可整体折叠：折叠栏收全部过程（含该 text），折叠态不出「结论」。
  */
 const PROCESS_TYPES: ReadonlySet<string> = new Set(['text', 'reasoning', 'tool', 'image', 'file'])
 
@@ -747,7 +752,13 @@ function turnCollapseInfo(parts: MessagePart[]): { lastTextIdx: number; collapsi
       break
     }
   }
-  if (lastTextIdx < 0) return { lastTextIdx, collapsible: false }
+  if (lastTextIdx < 0) {
+    // 纯思考/工具段（无 text）同样可折叠；仅图片/文件不作过程折叠，避免隐藏唯一内容
+    return {
+      lastTextIdx,
+      collapsible: parts.some((p) => p.type === 'reasoning' || p.type === 'tool'),
+    }
+  }
   const tailProcess = parts
     .slice(lastTextIdx + 1)
     .filter((p) => p.type !== 'text' && PROCESS_TYPES.has(p.type)).length
@@ -955,6 +966,7 @@ function AssistantBubble({
   streamingId,
   absorbed,
   searchActive,
+  autoExpandNoConclusion,
 }: {
   message: ZCodeMessage
   time: string
@@ -962,6 +974,7 @@ function AssistantBubble({
   streamingId?: string
   absorbed?: ZCodeMessage[]
   searchActive?: boolean
+  autoExpandNoConclusion: boolean
 }) {
   const { info, parts } = message
 
@@ -1052,7 +1065,7 @@ function AssistantBubble({
     [units, parts, streaming, info.id],
   )
 
-  // 完成轮折叠（流式期间全渲染，turn 结束起默认只留结论）；
+  // 完成轮折叠（流式期间全渲染，有可见结论时才自动折叠）；
   // 「自动折叠执行过程」设置控制默认态，手动点折叠栏的意图优先于设置；
   // 搜索面板激活时强制展开，保 TreeWalker 能扫到过程文本。
   // 折的是结论之前的过程；结论之后挂的收尾动作（工具/思考）不折，保留在结论后面
@@ -1068,13 +1081,20 @@ function AssistantBubble({
   // wake 分界轮组：仍是一个视觉轮组/一个执行过程栏；折叠时按段保留各自有效结论
   // 与尾部收尾动作（原序），各段思考/工具/通知收进过程栏，展开还原原始时序
   const collapsible = wakeMode ? true : legacyCollapsible
-  // 无结论态（lastTextIdx=-1 且可折叠）：整体折叠，折叠态只出折叠栏不出「结论」
+  // 无结论态（lastTextIdx=-1 且可折叠）：手动整体折叠时只出折叠栏
   const foldAll = !wakeMode && legacyCollapsible && lastTextIdx < 0
+  const hasVisibleConclusion = wakeMode
+    ? wakePlans.some((plan) => plan.renderFull || plan.conclusionText != null)
+    : !foldAll
   const autoCollapse = useAutoCollapseConfig()
   const [manualExpand, setManualExpand] = useState<boolean | null>(null)
-  // 设置开 → 默认收起；手动点击过的意图（非 null）优先于设置默认值
-  const expanded = manualExpand ?? !autoCollapse
+  // 无结论段仅最新助手轮组默认展开；出现后续轮次后旧段直接折叠，仍尊重手动意图
+  const expanded = manualExpand ?? (!autoCollapse || (autoExpandNoConclusion && !hasVisibleConclusion))
   const collapsed = collapsible && !streaming && !expanded && !searchActive
+  // 用户主动中断提示：以末段（视觉轮组最后助手消息）为准；持久化 id 兜底冷读取
+  const interruptSeg = lastSeg ? lastSeg.msg : message
+  const persistedInterrupted = useStore((s) => s.userInterruptedMessageIds.includes(interruptSeg.info.id))
+  const userInterrupted = !!(interruptSeg.info.userInterrupted || persistedInterrupted)
   // 折叠栏概览只统计结论之前的过程（尾部收尾动作不折，不计数）；无结论态统计全部
   const processParts = useMemo(
     () => {
@@ -1251,6 +1271,12 @@ function AssistantBubble({
           renderedUnits
         )}
       </div>
+      {userInterrupted && (
+        <div className="msg__user-interrupted" role="status">
+          <span className="codicon codicon-circle-slash" aria-hidden="true" />
+          <span>{t('chat.message.userInterrupted')}</span>
+        </div>
+      )}
       {/* 逐轮更改条：轮末才出（CLI 4.1+ 回合中增量投影 fileChanges，Java 侧已按
           state=running 过滤；此处再挡流式壳/乐观壳 id——轮末事件可能先于权威重拉
           到达，壳 id 查询必 targetGone，与产物卡同款守卫） */}

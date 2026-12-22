@@ -175,4 +175,40 @@ describe('mergeTurnMessages', () => {
     expect(out).toHaveLength(2)
     expect(out[1].parts.some((p: any) => p.type === 'step-start')).toBe(true)
   })
+
+  it('steer 后两段 step：parent 分别指 steer 消息与原始 user，归一后合并为同一执行过程', () => {
+    const U = 'u1'
+    const S = 'msg_steer_1'
+    const steerUser: ZCodeMessage = {
+      info: {
+        role: 'user',
+        id: S,
+        sessionID: 's1',
+        time: { created: 2_500 },
+        metadata: { inputPresentation: 'user_steer' },
+      } as ZCodeMessage['info'],
+      parts: [{ type: 'text', text: '继续' } as any],
+    }
+    const out = mergeTurnMessages([
+      user('u1', 0),
+      stepRow('pre1', U, 1_000, 2_000),          // 引导前：被 steer 消息隔开，保持独立
+      steerUser,
+      stepRow('post1', S, 3_000, 5_000),         // 引导后第一段：parent 指 steer 消息
+      stepRow('post2', U, 6_000, 7_000),         // 引导后续步：parent 仍指原始 user
+      stepRow('post3', U, 8_000, 9_000),
+    ])
+    expect(out.map((m) => m.info.id)).toEqual(['u1', 'pre1', S, 'post1'])
+    const merged = out[3]
+    expect(merged.info.time.created).toBe(3_000)
+    expect(merged.info.time.completed).toBe(9_000)
+    expect(merged.parts.map((p: any) => p.text)).toEqual(['post1', 'post2', 'post3'])
+  })
+
+  it('无 steer 关系的相邻 step 行 parent 不同：不误合并（隐藏轮界过滤后的保护）', () => {
+    const out = mergeTurnMessages([
+      stepRow('s1', 'hidden_goal_user_1', 1_000, 2_000),
+      stepRow('s2', 'hidden_goal_user_2', 3_000, 4_000),
+    ])
+    expect(out.map((m) => m.info.id)).toEqual(['s1', 's2'])
+  })
 })

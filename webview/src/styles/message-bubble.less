@@ -471,6 +471,22 @@
       width: 100%;
       padding: 4px 0;
     }
+
+    /* 用户主动停止：暗红小字标明是用户中断，不作错误横幅 */
+    .msg__user-interrupted {
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+      align-self: flex-start;
+      margin-top: 6px;
+      font-size: 11px;
+      line-height: 1.4;
+      color: color-mix(in srgb, var(--status-error) 65%, var(--text-muted));
+
+      .codicon {
+        font-size: 12px;
+      }
+    }
   }
 
   // ============ 底部信息 ============

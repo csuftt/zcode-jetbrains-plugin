@@ -40,6 +40,7 @@
     "imageZoomReset": "Reset zoom",
     "working": "Working",
     "worked": "Worked",
+    "userInterrupted": "Interrupted by user",
     "tokensInOut": "{{input}} in · {{output}} out",
     "tokensTitle": "Input {{input}} · Output {{output}} · Cache read {{cache}} · Reasoning {{reasoning}}",
     "processLabel": "Execution process",

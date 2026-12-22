@@ -274,6 +274,37 @@ describe('缺陷JB：wake 分界折叠保留各回合结论', () => {
     expect(wakeTriggers()).toHaveLength(0)
   })
 
+  it('整个 wake 组无可见结论时默认展开，仍可手动整体折叠', () => {
+    const n = notificationMsg('n_wake_no_conclusion', 'task_notification', '通知新')
+    const a1 = assistantMsg('m_no_conclusion_1', [
+      { type: 'text', text: '首段进度说明' },
+      toolPart('nc1'),
+      toolPart('nc2', 'Bash'),
+      toolPart('nc3', 'Grep'),
+    ], { anchor: { turnId: 'turn_nc1' } })
+    const a2 = assistantMsg('m_no_conclusion_2', [toolPart('nc4')], {
+      anchor: { turnId: 'turn_nc2' }, parentMessageId: n.info.id,
+    })
+    render(<MessageBubble message={a1} absorbed={[n, a2]} />)
+
+    const bar = processBar()!
+    expect(bar.querySelector('.codicon-chevron-down')).toBeTruthy()
+    expect(bar.textContent).toContain('4 个工具')
+    expect(contentText()).toContain('首段进度说明')
+    expect(toolCards()).toHaveLength(4)
+    expect(notifCards()).toHaveLength(1)
+    fireEvent.click(bar)
+    expect(bar.querySelector('.codicon-chevron-right')).toBeTruthy()
+    expect(contentText()).not.toContain('首段进度说明')
+    expect(toolCards()).toHaveLength(0)
+    expect(notifCards()).toHaveLength(0)
+    expect(wakeTriggers()).toHaveLength(0)
+    fireEvent.click(bar)
+    expect(contentText()).toContain('首段进度说明')
+    expect(toolCards()).toHaveLength(4)
+    expect(notifCards()).toHaveLength(1)
+  })
+
   it('task_notification_steer 不分界：保持同轮只留最后结论语义', () => {
     const n = notificationMsg('n_steer_d', 'task_notification_steer', '引导通知丁')
     const a1 = assistantMsg(

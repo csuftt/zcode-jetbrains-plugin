@@ -168,12 +168,34 @@ describe('完成轮折叠', () => {
     expect(screen.getByText(/工作中/)).toBeTruthy()
   })
 
-  it('纯工具无结论（text 缺失）：不折叠、无折叠栏', () => {
+  it('纯工具无结论（text 缺失）：最新轮默认展开，可手动折叠/展开', () => {
     render(<MessageBubble message={assistantMsg([toolPart('t1')])} />)
-    expect(toolCardCount()).toBeGreaterThan(0)
-    expect(processBar()).toBeNull()
-    // footer 分叉按钮（B2 一期）不属折叠语义，可存在；这里只锁折叠栏缺席
-    expect(screen.queryByRole('button', { name: /执行过程/ })).toBeNull()
+    const bar = processBar()
+    expect(bar).toBeTruthy()
+    expect(bar.querySelector('.codicon-chevron-down')).toBeTruthy()
+    expect(bar.textContent).toContain('1 个工具')
+    expect(toolCardCount()).toBe(1)
+    fireEvent.click(bar)
+    expect(bar.querySelector('.codicon-chevron-right')).toBeTruthy()
+    expect(toolCardCount()).toBe(0)
+    fireEvent.click(bar)
+    expect(toolCardCount()).toBe(1)
+  })
+
+  it('纯思考无正文的旧轮段（autoExpandNoConclusion=false）：默认折叠进执行过程栏', () => {
+    render(
+      <MessageBubble
+        message={assistantMsg([{ type: 'reasoning', text: '只有思考过程，没有正文' }])}
+        autoExpandNoConclusion={false}
+      />,
+    )
+    const bar = processBar()
+    expect(bar).toBeTruthy()
+    expect(bar.querySelector('.codicon-chevron-right')).toBeTruthy()
+    expect(bar.textContent).toContain('思考 1 次')
+    expect(screen.queryByText('只有思考过程，没有正文')).toBeNull()
+    fireEvent.click(bar)
+    expect(screen.getByText('只有思考过程，没有正文')).toBeTruthy()
   })
 
   it('结论后挂收尾动作（总结后再调工具）：折前面的过程，尾部工具保留在结论后', () => {
@@ -240,11 +262,10 @@ describe('完成轮折叠', () => {
     expect(toolCardCount()).toBe(2)
   })
 
-  // ==== 无结论态（2026-12-02 用户反馈「只有一个思考过程就折叠了，后面全是展开的」）====
-  // 回合开头一句进度说明 + 大段工具执行、真结论在被排队消息隔开的下一段合并 run 里：
-  // 该 text 是过程插播而非结论，整折（折叠栏收全部，折叠态不出「结论」）
+  // ==== 无结论态：默认保留进展，手动折叠仍收起全部过程 ====
+  // 引导或中断会使当前助手段封口，真结论可能在后续消息中，也可能尚未生成。
 
-  it('结论位之后过程成片（3 个工具 > 容忍数）＝过程插播：整折无结论态', () => {
+  it('结论位之后过程成片（3 个工具 > 容忍数）：历史无结论段默认展开，可手动整折', () => {
     render(<MessageBubble message={assistantMsg([
       { type: 'reasoning', text: '想一想' },
       { type: 'text', text: MID_TEXT },
@@ -254,14 +275,60 @@ describe('完成轮折叠', () => {
     ])} />)
     const bar = processBar()
     expect(bar).toBeTruthy()
-    // 折叠态不出「结论」（进度说明不是结论）、过程不进 DOM
-    expect(screen.queryByText(MID_TEXT)).toBeNull()
-    expect(toolCardCount()).toBe(0)
+    expect(bar.querySelector('.codicon-chevron-down')).toBeTruthy()
+    expect(screen.getByText(MID_TEXT)).toBeTruthy()
+    expect(toolCardCount()).toBe(3)
     // 概览统计全部过程（含 text 之后的工具与思考）
     expect(bar.textContent).toContain('思考 1 次')
     expect(bar.textContent).toContain('3 个工具')
-    // 展开还原全部
+    // 手动整折仍可隐藏进度说明和全部工具，再次展开还原
     fireEvent.click(bar)
+    expect(bar.querySelector('.codicon-chevron-right')).toBeTruthy()
+    expect(screen.queryByText(MID_TEXT)).toBeNull()
+    expect(toolCardCount()).toBe(0)
+    fireEvent.click(bar)
+    expect(screen.getByText(MID_TEXT)).toBeTruthy()
+    expect(toolCardCount()).toBe(3)
+  })
+
+  it('较早轮次无结论段 autoExpandNoConclusion=false：默认折叠，仍可手动展开/收起', () => {
+    render(
+      <MessageBubble
+        message={assistantMsg([
+          { type: 'text', text: MID_TEXT },
+          toolPart('t1'),
+          toolPart('t2', 'Bash'),
+          toolPart('t3', 'Grep'),
+        ])}
+        autoExpandNoConclusion={false}
+      />,
+    )
+    const bar = processBar()
+    expect(bar.querySelector('.codicon-chevron-right')).toBeTruthy()
+    expect(screen.queryByText(MID_TEXT)).toBeNull()
+    expect(toolCardCount()).toBe(0)
+    fireEvent.click(bar)
+    expect(bar.querySelector('.codicon-chevron-down')).toBeTruthy()
+    expect(screen.getByText(MID_TEXT)).toBeTruthy()
+    expect(toolCardCount()).toBe(3)
+    fireEvent.click(bar)
+    expect(screen.queryByText(MID_TEXT)).toBeNull()
+  })
+
+  it('引导或中断使流式助手段封口时，进度正文和工具保持可见', () => {
+    const parts: MessagePart[] = [
+      { type: 'text', text: MID_TEXT },
+      toolPart('t1'),
+      toolPart('t2', 'Bash'),
+      toolPart('t3', 'Grep'),
+    ]
+    const { rerender } = render(<MessageBubble message={assistantMsg(parts, false)} streaming />)
+    expect(processBar()).toBeNull()
+    expect(screen.getByText(MID_TEXT)).toBeTruthy()
+    expect(toolCardCount()).toBe(3)
+
+    rerender(<MessageBubble message={assistantMsg(parts)} />)
+    expect(processBar().querySelector('.codicon-chevron-down')).toBeTruthy()
     expect(screen.getByText(MID_TEXT)).toBeTruthy()
     expect(toolCardCount()).toBe(3)
   })

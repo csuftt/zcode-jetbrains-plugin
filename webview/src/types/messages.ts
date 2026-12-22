@@ -294,6 +294,8 @@ export interface MessageInfo {
   tokens?: TokenBreakdown
   cost?: number
   finish?: string
+  /** 本地标记：本轮由用户主动停止（非服务端字段；快照中断标记/本地持久化恢复）*/
+  userInterrupted?: boolean
   parentID?: string
   /** 触发 user 消息 id（3.18.0 改名形态；同轮全部 step 行指向同一条，mergeTurnMessages 分组键兜底）*/
   parentMessageId?: string

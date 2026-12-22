@@ -72,6 +72,13 @@ import { getPersisted, setPersisted, removePersisted, entriesWithPrefix, isKvHyd
 import { QUOTA_BANNER_DISMISSALS_KEY, mergeLiveQuotaBannerDismissals, recordQuotaBannerDismissal } from '@/utils/quotaBannerDismissals'
 import { readStatusPanelConfig, writeStatusPanelConfig } from '@/utils/statusPanelConfig'
 import { addSteerMarkers, readSteerMarkers } from '@/utils/steerMarkers'
+import {
+  markSnapshotUserInterruptions,
+  persistSnapshotInterruptions,
+  pickActiveAssistantForStop,
+  readUserInterruptMarkers,
+  type PendingManualStop,
+} from '@/utils/userInterruptMarkers'
 import { readEnhanceConfig } from '@/utils/enhanceConfig'
 import { readCurrentFileConfig } from '@/utils/currentFileConfig'
 import { readAutoCompactConfig } from '@/utils/autoCompactConfig'
@@ -1227,6 +1234,20 @@ let serverActiveTurnId: string | null = null
  *  绑 sessionId：turnId 只在会话内唯一，跨会话同 id（多会话并行/重装恢复）不得
  *  互相误判为重复帧 */
 let lastCompletedTurn: { sid: string; turnId: string } | null = null
+/** 用户刚点停止等待权威快照的 transient 记录（sessionId → 点击时刻/流式壳 turnId）：
+ * 服务端 interrupt_marker 缺失时按时间兜底定位最终助手 id 并落本地持久标记 */
+const pendingManualStops = new Map<string, PendingManualStop>()
+/** 系统发起的 stop（自动压缩强停/编辑重放两段式）时刻：抑制同刻服务端 interrupt_marker
+ * 被误显示为「用户已中断」；手动 stop 不写这里 */
+const pendingSystemStops = new Map<string, number>()
+
+function recordSystemStop(sessionId: string): void {
+  pendingSystemStops.set(sessionId, Date.now())
+  if (pendingSystemStops.size > 32) {
+    const oldest = pendingSystemStops.keys().next().value
+    if (oldest !== undefined) pendingSystemStops.delete(oldest)
+  }
+}
 
 /* ============ 上下文阈值自动压缩（utils/autoCompactConfig.ts，默认关闭） ============
  * 官方运行时的自动压缩阈值写死为「窗口 − 输出预留 − 13K」（1M 窗口约 95 万才触发）且无
@@ -1341,6 +1362,7 @@ function maybeForceAutoCompactMidTurn(
   const runningTaskIds = Object.values(st.backgroundTasks)
     .filter((t) => !t.endedAt)
     .map((t) => t.id)
+  recordSystemStop(sid)
   sendToJava({ op: 'stop', sessionId: sid, taskIds: runningTaskIds.length ? runningTaskIds : undefined })
   useStore.setState({ lastNotice: autoCompactNotice, lastError: null })
   diagWarn(`auto compact threshold reached at ${percent.toFixed(1)}% mid-turn: interrupting turn (mode=immediate)`)
@@ -1567,6 +1589,8 @@ function trackAutoCompactUsage(sid: string, msg: { used: number; size: number; a
  *  前用例推进的 turnId 会把后用例同名终止帧误拦，终态善后/flushQueue 全部跳过） */
 export function resetTurnEndGuardsForTest(): void {
   lastCompletedTurn = null
+  pendingManualStops.clear()
+  pendingSystemStops.clear()
   autoCompactTurn = null
   autoCompactCheckSid = null
   autoCompactRecheckCount = 0
@@ -2048,6 +2072,9 @@ interface StoreState {
    * 写入：steerDrained 落位 / startNow 降级认领；读取：MessageBubble。
    */
   steeredMessageIds: string[]
+  /** 用户主动中断的助手消息 id（最终落库 id，kv 持久化跨重拉/重启）——
+   * 气泡底部渲染暗红中断提示；实时停靠 info.userInterrupted，快照落地后并账。*/
+  userInterruptedMessageIds: string[]
   /**
    * 审批意见回显豁免（transient，不入 kv）：意见式拒绝后服务端把意见经 guide
    * 通道回显进当前回合，事件面与 steer 插队同形（turn.steerDrained）。不豁免会
@@ -3017,6 +3044,7 @@ export const useStore = create<StoreState>((set, get) => ({
   steerPending: null,
   steerCancelRestore: null,
   steeredMessageIds: readSteerMarkers(),
+  userInterruptedMessageIds: readUserInterruptMarkers(),
   planFeedbackEcho: null,
   goal: null,
   editingMessageId: null,
@@ -3224,6 +3252,7 @@ export const useStore = create<StoreState>((set, get) => ({
       if (typeof window.addEventListener === 'function') {
         const reloadKvPrefs = () => set({
           steeredMessageIds: readSteerMarkers(),
+          userInterruptedMessageIds: readUserInterruptMarkers(),
           statusPanelCollapsed: readStatusPanelConfig().collapsed,
           cuaInputButton: readCuaInputButtonConfig().showInInputBox,
           quotaBannerDismissed: mergeLiveQuotaBannerDismissals(get().quotaBannerDismissed),
@@ -3831,6 +3860,7 @@ export const useStore = create<StoreState>((set, get) => ({
           editingMessageId: null,
           editReplay: { targetMsgId: targetId, text: trimmed, rewound: false, via: 'v4', attachments: images, stopping: true },
         })
+        recordSystemStop(sid)
         sendToJava({ op: 'stop', sessionId: sid })
         return
       }
@@ -4108,12 +4138,33 @@ export const useStore = create<StoreState>((set, get) => ({
   },
 
   stopStreaming: () => {
-    const sid = get().currentSessionId
+    const st = get()
+    const sid = st.currentSessionId
     if (!sid) return
+    if (st.streaming) {
+      // 用户点停止=用户主动中断：即时给当前助手段打标记，后续快照中断标记/时间兜底落盘
+      const idx = pickActiveAssistantForStop(st.messages, st.streamingMessageId, st.steeredMessageIds)
+      if (idx >= 0) {
+        const target = st.messages[idx]
+        if (!target.info.userInterrupted) {
+          set({
+            messages: st.messages.map((m, i) =>
+              i === idx ? { ...m, info: { ...m.info, userInterrupted: true } } : m,
+            ),
+          })
+        }
+        pendingManualStops.delete(sid)
+        pendingManualStops.set(sid, { at: Date.now(), turnId: target.info.turnId })
+        if (pendingManualStops.size > 32) {
+          const oldest = pendingManualStops.keys().next().value
+          if (oldest !== undefined) pendingManualStops.delete(oldest)
+        }
+      }
+    }
     // 连带中止后台任务（对齐官方客户端 stop 行为）：账本里仍在跑的后台 bash 任务
     // （exec_ id，无 endedAt）随 stop 一并交给 Java 侧 cancelBackgroundTask；
     // 运行中子代理由 Java 侧经 session/subagents 权威枚举，不依赖前端账本
-    const runningTaskIds = Object.values(get().backgroundTasks)
+    const runningTaskIds = Object.values(st.backgroundTasks)
       .filter((t) => !t.endedAt)
       .map((t) => t.id)
     sendToJava({ op: 'stop', sessionId: sid, taskIds: runningTaskIds.length ? runningTaskIds : undefined })
@@ -10601,19 +10652,30 @@ function applyMessagesSnapshot(
       msg.messages[i] = { ...m, info: { ...m.info, modelID: rtModel.modelId, providerID: rtModel.providerId || m.info.providerID } }
     }
   }
+  const snapshotRaw = markSnapshotUserInterruptions(msg.messages, {
+    steeredIds: st.steeredMessageIds,
+    pendingStop: sid ? pendingManualStops.get(sid) : undefined,
+    systemStoppedAt: sid && !pendingManualStops.has(sid) ? pendingSystemStops.get(sid) : undefined,
+  })
   const visibleMessages = applyRewindCuts(
     mergeTurnMessages(
       stripLeadingModelChangeMarkers(
-        preserveAskUserDurations(msg.messages, st.messages, st.askAnsweredAt, st.askAskedAt).filter((m) => !isHiddenSyntheticMessage(m.info)),
+        preserveAskUserDurations(snapshotRaw, st.messages, st.askAnsweredAt, st.askAskedAt).filter((m) => !isHiddenSyntheticMessage(m.info)),
       ),
     ),
     sid ? loadRewindCuts(sid) : [],
   )
+  if (sid) {
+    pendingManualStops.delete(sid)
+    pendingSystemStops.delete(sid)
+  }
+  const persistedInterrupt = persistSnapshotInterruptions(visibleMessages, st.userInterruptedMessageIds)
   // 通知扫描：转录里出现 task-notification 而活动还停在 running（子会话流与
   // 生命周期钩子都错过的场合，如重启恢复）→ 自愈收尾并拉权威列表补齐
   const activities = finalizeActivitiesFromNotifications(st.subagentActivities, msg.messages, Date.now())
   const patch: Partial<StoreState> = {
     messages: visibleMessages,
+    ...(persistedInterrupt.changed ? { userInterruptedMessageIds: persistedInterrupt.ids } : {}),
     loadingMessages: false,
     ...refreshStatus(msg.messages, activities, st.subagents),
   }
