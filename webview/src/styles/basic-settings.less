@@ -404,6 +404,19 @@
   }
 }
 
+/* 回复语言是普通文本输入（非路径）：沿用界面正文字体，不用路径框的等宽字体 */
+.basic-settings__reply-language-input {
+  font-family: inherit;
+}
+
+/* 同分区多行 path-row 连排（自动压缩阈值/触发时机）：行间留间距，避免上下输入框贴在一起 */
+.basic-settings__path-rows {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-bottom: 8px;
+}
+
 .basic-settings__save-btn {
   display: inline-flex;
   align-items: center;

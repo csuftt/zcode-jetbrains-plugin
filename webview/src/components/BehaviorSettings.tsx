@@ -271,7 +271,7 @@ export function BehaviorSettings() {
           offHint={t('settings.behavior.autoCompact.offHint')}
         />
         {autoCompact.enabled && (
-          <>
+          <div className="basic-settings__path-rows">
             <div className="basic-settings__path-row">
               <span className="basic-settings__field-label">
                 {t('settings.behavior.autoCompact.thresholdLabel')}
@@ -305,7 +305,7 @@ export function BehaviorSettings() {
                 <option value="immediate">{t('settings.behavior.autoCompact.modeImmediate')}</option>
               </select>
             </div>
-          </>
+          </div>
         )}
         <small className="basic-settings__hint">
           <span className="codicon codicon-info" />

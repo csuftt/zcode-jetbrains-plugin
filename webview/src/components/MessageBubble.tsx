@@ -36,9 +36,10 @@ import { MarkdownBlock } from './MarkdownBlock'
 import { AgentNotificationCard } from './AgentNotificationCard'
 import { AssistantPreviewCards } from './AssistantPreviewCards'
 import { FileIcon } from './FileIcon'
-import { isAgentNotification, isCompactSummaryMessage, findTimelinePart } from '@/utils/parseNotification'
+import { isAgentNotification, isCompactSummaryMessage, findTimelinePart, parseNotificationText, notificationTitle, resolveTaskSource } from '@/utils/parseNotification'
 import { clockTime, formatDuration, compactTokens } from '@/utils/time'
 import { readTurnCollapseConfig } from '@/utils/turnCollapseConfig'
+import { isWakeNotificationBoundary } from '@/utils/turnChains'
 import { readTurnTokensConfig } from '@/utils/turnTokensConfig'
 import { countRunningSubagents, isAgentToolName } from '@/utils/subagentStatus'
 import { countRunningBashTasks, extractBackgroundTaskIdFromContent } from '@/utils/backgroundTask'
@@ -773,6 +774,179 @@ function useAutoCollapseConfig(): boolean {
   return auto
 }
 
+/** 按 wake 通知分界后的回合段：复用 turnCollapseInfo 对段内虚拟 parts 判定 */
+interface WakeTurnSegment {
+  parts: MessagePart[]
+  /** 段内容所属 assistant 消息 id（划词行标记用）*/
+  selectionId: string
+  /** 触发本段的 wake 通知（首段为空；折叠态在其结论前显示来源分隔线）*/
+  triggers: ZCodeMessage[]
+}
+
+/** 单个回合段的折叠方案（沿用普通回合的结论/尾部规则）*/
+interface WakeSegmentPlan {
+  segment: WakeTurnSegment
+  /** 本段无可折叠过程（如纯文本/仅尾部收尾）：折叠态整段按原单元渲染，不压成单个结论 */
+  renderFull: boolean
+  /** 折叠态结论文本（null=不单独出结论）*/
+  conclusionText: string | null
+  /** 结论在 segment.parts 中的下标（-1=无结论）*/
+  conclusionPartIdx: number
+  /** 收进执行过程栏的 parts（不含可见结论与尾部收尾动作）*/
+  processParts: MessagePart[]
+}
+
+function findAssistantBefore(raw: ZCodeMessage[], index: number): ZCodeMessage['info'] | undefined {
+  for (let j = index - 1; j >= 0; j--) {
+    const info = raw[j].info
+    if (info.role === 'assistant' && !isAgentNotification(info)) return info
+  }
+  return undefined
+}
+
+function findAssistantAfter(raw: ZCodeMessage[], index: number): ZCodeMessage['info'] | undefined {
+  for (let j = index + 1; j < raw.length; j++) {
+    const info = raw[j].info
+    if (info.role === 'assistant' && !isAgentNotification(info)) return info
+  }
+  return undefined
+}
+
+/**
+ * 按 wake 结论边界把通知桥接轮组切成有序虚拟 parts 段（缺陷JB）。
+ *
+ * 两种通知表示统一处理：
+ *   - absorbed 独立通知消息（历史重拉/实时独立插入）
+ *   - assistant parts 内的内联 NotificationPart（流式边界 part）
+ * 只有 task_notification（或缺失标记时的可靠 turn/parent 证据）才切分回合段；
+ * task_notification_steer 与证据不足的通知保持同轮连续语义。这里只生成折叠
+ * 判定用的有序 parts，不改动数据层/展开态渲染顺序。
+ */
+function buildWakeTurnSegments(
+  message: ZCodeMessage,
+  absorbed?: ZCodeMessage[],
+): { hasWake: boolean; segments: WakeTurnSegment[] } {
+  // 普通单消息（非桥接、无内联通知）：早返回，避免流式每次重渲染扫描/复制 parts
+  if (!absorbed?.length && !(message.parts ?? []).some((p) => p.type === 'notification')) {
+    return { hasWake: false, segments: [] }
+  }
+  const raw = [message, ...(absorbed ?? [])]
+  const segments: WakeTurnSegment[] = []
+  let curParts: MessagePart[] = []
+  let curSelectionId = message.info.id
+  let hasWake = false
+  // 尚未归属到段内容的 wake 通知：连续多条通知后再出内容时一并挂到下一段
+  const pendingTriggers: ZCodeMessage[] = []
+  const flush = () => {
+    if (!curParts.length) return
+    segments.push({
+      parts: curParts,
+      selectionId: curSelectionId,
+      triggers: pendingTriggers.splice(0),
+    })
+    curParts = []
+  }
+
+  raw.forEach((m, idx) => {
+    if (isAgentNotification(m.info)) {
+      if (
+        isWakeNotificationBoundary(m.info, {
+          prevAssistant: findAssistantBefore(raw, idx),
+          nextAssistant: findAssistantAfter(raw, idx),
+        })
+      ) {
+        hasWake = true
+        flush()
+        pendingTriggers.push(m)
+      }
+      return
+    }
+    for (const part of m.parts ?? []) {
+      if (part.type === 'notification') {
+        // 内联通知缺标记时不借外部前驱 assistant 推断：prev=当前壳，只认通知自身/
+        // 当前壳的可靠关联证据，避免把同轮内联通知误判成新回合
+        if (
+          isWakeNotificationBoundary(part.message.info, {
+            prevAssistant: m.info,
+            nextAssistant: m.info,
+          })
+        ) {
+          hasWake = true
+          flush()
+          pendingTriggers.push(part.message)
+          continue
+        }
+      }
+      if (!curParts.length) curSelectionId = m.info.id
+      curParts.push(part)
+      curSelectionId = m.info.id
+    }
+  })
+  flush()
+  return { hasWake, segments: hasWake ? segments : [] }
+}
+
+function planWakeSegment(segment: WakeTurnSegment): WakeSegmentPlan {
+  // 复用普通回合判定：collapsible 覆盖「有过程可折」，lastTextIdx=-1 覆盖
+  // 「无文本」与「尾部过程 >2 整折」
+  const { lastTextIdx, collapsible } = turnCollapseInfo(segment.parts)
+  if (collapsible) {
+    if (lastTextIdx < 0) {
+      return {
+        segment,
+        renderFull: false,
+        conclusionText: null,
+        conclusionPartIdx: -1,
+        processParts: segment.parts,
+      }
+    }
+    return {
+      segment,
+      renderFull: false,
+      conclusionText: (segment.parts[lastTextIdx] as TextPart).text,
+      conclusionPartIdx: lastTextIdx,
+      processParts: segment.parts.slice(0, lastTextIdx),
+    }
+  }
+  if (lastTextIdx >= 0) {
+    // 无可折叠过程（例：纯文本/仅尾部收尾）：折叠态保留整段原始渲染单元
+    return {
+      segment,
+      renderFull: true,
+      conclusionText: null,
+      conclusionPartIdx: -1,
+      processParts: [],
+    }
+  }
+  // 无文本纯过程段（工具/思考）：整段收进单一执行过程栏
+  return {
+    segment,
+    renderFull: false,
+    conclusionText: null,
+    conclusionPartIdx: -1,
+    processParts: segment.parts,
+  }
+}
+
+/** 折叠态 wake 结论前的来源分隔线：灰细线 + 小字说明触发后续结论的子代理/后台任务 */
+function WakeTriggerDivider({ message }: { message: ZCodeMessage }) {
+  const { t } = useTranslation()
+  const textPart = message.parts.find((p): p is TextPart => p.type === 'text')
+  const text = textPart?.text ?? ''
+  const parsed = useMemo(() => parseNotificationText(text), [text])
+  const title = notificationTitle(message.info, parsed)
+  const src = resolveTaskSource(message.info, parsed)
+  const label = src === 'subagent' ? t('app.notification.subagent')
+    : src === 'bash' ? t('app.notification.bashTask') : t('app.notification.backgroundTask')
+  return (
+    <div className="msg__wake-trigger" role="separator" title={`${label} · ${title}`}>
+      <span className="msg__wake-trigger-line" />
+      <span className="msg__wake-trigger-text">{label} · {title}</span>
+      <span className="msg__wake-trigger-line" />
+    </div>
+  )
+}
+
 /** assistant 消息：左对齐，满宽 markdown + 工具卡片 + 思考 */
 function AssistantBubble({
   message,
@@ -809,6 +983,13 @@ function AssistantBubble({
     return segs
   }, [message, absorbed])
   const lastSeg = segments ? segments[segments.length - 1] : null
+  // wake 分界段（缺陷JB）：通知桥接组可能跨多个独立 turn（task_notification
+  // 唤醒新 turn），折叠时按 wake 边界保留各段有效结论；steer/无证据通知不切分
+  const wakeSegmentsInfo = useMemo(
+    () => buildWakeTurnSegments(message, absorbed),
+    [message, absorbed],
+  )
+  const wakeMode = wakeSegmentsInfo.hasWake
   // 合并虚拟 parts：折叠判定/结论定位/统计在跨段序列上做（通知卡不进 parts 管线）
   const allParts = useMemo(
     () => (segments ? segments.flatMap((s) => s.msg.parts) : parts),
@@ -876,9 +1057,19 @@ function AssistantBubble({
   // 搜索面板激活时强制展开，保 TreeWalker 能扫到过程文本。
   // 折的是结论之前的过程；结论之后挂的收尾动作（工具/思考）不折，保留在结论后面
   // 合并轮组（缺陷EG）：判定/统计/结论定位全部在跨段虚拟序列（allParts）上做
-  const { lastTextIdx, collapsible } = useMemo(() => turnCollapseInfo(allParts), [allParts])
+  const { lastTextIdx, collapsible: legacyCollapsible } = useMemo(
+    () => turnCollapseInfo(allParts),
+    [allParts],
+  )
+  const wakePlans = useMemo(
+    () => (wakeMode ? wakeSegmentsInfo.segments.map(planWakeSegment) : []),
+    [wakeMode, wakeSegmentsInfo],
+  )
+  // wake 分界轮组：仍是一个视觉轮组/一个执行过程栏；折叠时按段保留各自有效结论
+  // 与尾部收尾动作（原序），各段思考/工具/通知收进过程栏，展开还原原始时序
+  const collapsible = wakeMode ? true : legacyCollapsible
   // 无结论态（lastTextIdx=-1 且可折叠）：整体折叠，折叠态只出折叠栏不出「结论」
-  const foldAll = collapsible && lastTextIdx < 0
+  const foldAll = !wakeMode && legacyCollapsible && lastTextIdx < 0
   const autoCollapse = useAutoCollapseConfig()
   const [manualExpand, setManualExpand] = useState<boolean | null>(null)
   // 设置开 → 默认收起；手动点击过的意图（非 null）优先于设置默认值
@@ -886,14 +1077,17 @@ function AssistantBubble({
   const collapsed = collapsible && !streaming && !expanded && !searchActive
   // 折叠栏概览只统计结论之前的过程（尾部收尾动作不折，不计数）；无结论态统计全部
   const processParts = useMemo(
-    () => (collapsible ? (foldAll ? allParts : allParts.slice(0, lastTextIdx)) : allParts),
-    [collapsible, foldAll, lastTextIdx, allParts],
+    () => {
+      if (wakeMode) return wakePlans.flatMap((p) => p.processParts)
+      return legacyCollapsible ? (foldAll ? allParts : allParts.slice(0, lastTextIdx)) : allParts
+    },
+    [wakeMode, wakePlans, legacyCollapsible, foldAll, lastTextIdx, allParts],
   )
   // 折叠态下保留的尾部单元：整组/单个 part 全部落在结论之后（工具组是连续同类
   // tool 的极大游程，text 不在其中，不会出现跨越结论的组）；无结论态无尾部（全折）。
   // 合并轮组只看末段的收尾动作（索引相对其自身 parts，跨界组合并无意义）
   const renderedTailUnits = useMemo(() => {
-    if (!collapsible || foldAll) return []
+    if (wakeMode || !legacyCollapsible || foldAll) return []
     if (segments && lastSeg) {
       const lp = lastSeg.msg.parts
       const lUnits = groupParts(lp)
@@ -914,7 +1108,65 @@ function AssistantBubble({
       undefined,
       { messageId: info.id },
     )
-  }, [collapsible, segments, lastSeg, streamingId, units, parts, streaming, lastTextIdx, info.id])
+  }, [wakeMode, legacyCollapsible, foldAll, segments, lastSeg, streamingId, units, parts, streaming, lastTextIdx, info.id])
+  // wake 分界轮组的折叠态内容：逐段渲染有效结论 + 尾部收尾动作（保持原序；
+  // 每段内部沿用普通回合 turnCollapseInfo 判定，无结论/整折段不出结论；
+  // 无可折叠过程的段（纯文本等）保留整段渲染单元）
+  const wakeCollapsedNodes = useMemo(() => {
+    if (!wakeMode) return []
+    const nodes: ReactNode[] = []
+    wakePlans.forEach((plan, segIdx) => {
+      const segParts = plan.segment.parts
+      const selectionMsgId = `${plan.segment.selectionId}#w${segIdx}`
+      // 有可见结论/正文的段才标来源（整折的过程段不单独出分隔线，避免孤立标签）
+      const hasVisibleConclusion = plan.renderFull || plan.conclusionText != null
+      if (hasVisibleConclusion) {
+        plan.segment.triggers.forEach((trig, trigIdx) => {
+          nodes.push(
+            <WakeTriggerDivider
+              key={`wake-trig-${segIdx}-${trigIdx}`}
+              message={trig}
+            />,
+          )
+        })
+      }
+      if (plan.renderFull) {
+        const allUnits = groupParts(segParts)
+        nodes.push(
+          <Fragment key={`wake-full-${segIdx}`}>
+            {renderPartUnits(allUnits, segParts, false, undefined, {
+              messageId: selectionMsgId,
+            })}
+          </Fragment>,
+        )
+        return
+      }
+      if (plan.conclusionText != null) {
+        nodes.push(
+          <div
+            key={`wake-concl-${segIdx}`}
+            style={{ display: 'contents' }}
+            {...selectionMark(`${info.id}-w${segIdx}-c${plan.conclusionPartIdx}`, 'assistant')}
+          >
+            <MarkdownBlock markdown={plan.conclusionText} />
+          </div>,
+        )
+      }
+      if (plan.conclusionPartIdx < 0) return
+      const tailUnits = groupParts(segParts).filter(
+        (u) => (u.kind === 'toolGroup' ? u.startIndex : u.index) > plan.conclusionPartIdx,
+      )
+      if (!tailUnits.length) return
+      nodes.push(
+        <Fragment key={`wake-tail-${segIdx}`}>
+          {renderPartUnits(tailUnits, segParts, false, undefined, {
+            messageId: selectionMsgId,
+          })}
+        </Fragment>,
+      )
+    })
+    return nodes
+  }, [wakeMode, wakePlans, info.id])
   // 折叠栏概览的轮次耗时：服务端权威值（completed - created）；重拉窗口缺 completed 就不显示
   const processMs =
     collapsible && info.time?.created && info.time.completed
@@ -961,16 +1213,21 @@ function AssistantBubble({
           />
         )}
         {collapsed ? (
-          <>
-            {/* 折叠态只留最终结论（无结论态整折，只出上方折叠栏）：同样打划词行标记
-                （c 前缀区分于展开态的单元序号，rowId 只做归属/去重锚点，不要求与展开态一致） */}
-            {!foldAll && (
-              <div style={{ display: 'contents' }} {...selectionMark(`${info.id}-c${lastTextIdx}`, 'assistant')}>
-                <MarkdownBlock markdown={(allParts[lastTextIdx] as TextPart).text} />
-              </div>
-            )}
-            {renderedTailUnits}
-          </>
+          wakeMode ? (
+            // wake 分界轮组：逐段结论 + 尾部收尾，保持原序；通知卡收进过程栏
+            <>{wakeCollapsedNodes}</>
+          ) : (
+            <>
+              {/* 折叠态只留最终结论（无结论态整折，只出上方折叠栏）：同样打划词行标记
+                  （c 前缀区分于展开态的单元序号，rowId 只做归属/去重锚点，不要求与展开态一致） */}
+              {!foldAll && (
+                <div style={{ display: 'contents' }} {...selectionMark(`${info.id}-c${lastTextIdx}`, 'assistant')}>
+                  <MarkdownBlock markdown={(allParts[lastTextIdx] as TextPart).text} />
+                </div>
+              )}
+              {renderedTailUnits}
+            </>
+          )
         ) : segments ? (
           segments.map((seg, i) => (
             <Fragment key={seg.msg.info.id || i}>
