@@ -170,6 +170,18 @@ export default function App() {
     return () => window.removeEventListener('zcode:open-settings', onOpen)
   }, [setPendingSettingsSection])
 
+  // 外部推送 textToInput 时若停留在设置/历史页：切回聊天视图，由 InputBox 暂存后消费
+  useEffect(() => {
+    const onOpenChat = () => setCurrentView('chat')
+    window.addEventListener('zcode:open-chat-view', onOpenChat)
+    return () => window.removeEventListener('zcode:open-chat-view', onOpenChat)
+  }, [])
+
+  // 聊天视图重新可见时通知 InputBox 冲刷暂存的 textToInput（草稿保留在既有输入前）
+  useEffect(() => {
+    if (currentView === 'chat') window.dispatchEvent(new Event('zcode:chat-view-shown'))
+  }, [currentView])
+
   // 手机远程状态初始拉取：入口图标颜色随 relay 状态联动，面板打开时要先取到
   // 当前态（重启自动恢复连接发生在面板打开之前，Kotlin 广播无人接收，须主动拉）；
   // 后续状态翻转由 Kotlin 侧 broadcastState 推送

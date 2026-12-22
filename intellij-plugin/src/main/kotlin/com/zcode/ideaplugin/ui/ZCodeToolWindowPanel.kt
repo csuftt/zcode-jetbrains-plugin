@@ -915,6 +915,9 @@ class ZCodeToolWindowPanel(
                         // store init（InputBox 的监听注册先于 App init effect），此刻推送必达
                         val pending = drainPendingInputRefs()
                         if (pending.isNotEmpty()) pushFilesToInput(pending)
+                        // 待投递纯文本同样在 React 挂载后冲刷（与 pendingInputRefs 同窗口期）
+                        val pendingTexts = drainPendingInputTexts()
+                        if (pendingTexts.isNotEmpty()) pendingTexts.forEach { pushTextToInput(it) }
                         // 待命绑定既有副本直推（新建会话懒创建）：标签无会话、无列表恢复，
                         // 就绪即推 meta 供 header ⎇ chip（标题天然走待命态「新会话」兜底，
                         // 不会出现 sess 前缀）；首条消息的 createSession 由面板拦截
@@ -2755,6 +2758,11 @@ if (!window.__ZCODE_LOG_HOOK__) {
     @Volatile
     private var pendingInputRefs: List<String> = emptyList()
 
+    // 纯文本待投递队列（控制台日志 / HTML 预览「加入对话」等）：与文件引用同一待投递
+    // 模式，覆盖「面板已创建但 JCEF/React 尚未就绪」的窗口期；就绪后按入队顺序冲刷。
+    @Volatile
+    private var pendingInputTexts: List<String> = emptyList()
+
     /** 右键「发送到工作区标签」的引用投递入口（见上方块注释） */
     fun offerPendingInputRefs(refs: List<String>) {
         if (refs.isEmpty()) return
@@ -2767,10 +2775,42 @@ if (!window.__ZCODE_LOG_HOOK__) {
         }
     }
 
+    /**
+     * 纯文本投递入口：前端已就绪立即推 textToInput（走粘贴折叠与光标处追加逻辑），
+     * 未就绪先入队，等 [frontendReady] 后补投，避免冷启动首条消息丢失。
+     */
+    fun offerPendingTextToInput(text: String) {
+        if (text.isEmpty()) return
+        val ready = synchronized(pendingInputLock) {
+            if (frontendReady) {
+                true
+            } else {
+                pendingInputTexts = pendingInputTexts + text
+                false
+            }
+        }
+        if (ready) pushTextToInput(text)
+    }
+
     private fun drainPendingInputRefs(): List<String> = synchronized(pendingInputLock) {
         val out = pendingInputRefs
         pendingInputRefs = emptyList()
         out
+    }
+
+    private fun drainPendingInputTexts(): List<String> = synchronized(pendingInputLock) {
+        val out = pendingInputTexts
+        pendingInputTexts = emptyList()
+        out
+    }
+
+    private fun pushTextToInput(text: String) {
+        pushToWebview(
+            buildJsonObject {
+                put("op", "textToInput")
+                put("text", text)
+            }
+        )
     }
 
     private fun pushFilesToInput(refs: List<String>) {

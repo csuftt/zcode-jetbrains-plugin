@@ -267,6 +267,13 @@ class ZCodeServiceImpl(private val project: Project) : ZCodeService, com.intelli
     @Volatile
     private var activePanel: ZCodeToolWindowPanel? = null
 
+    // ============ 冷启动待投递文本（激活面板尚未创建时的接力队列）============
+    // 工具窗冷启动/隐藏时 pushTextToInput 先 show()，面板创建与前端挂载是异步的：
+    // 无激活面板期间文本先落服务级队列，激活面板就绪/切换时转交面板级待投递队列
+    // （ZCodeToolWindowPanel.offerPendingTextToInput），再等 frontendReady 冲刷。
+    private val pendingTextInputLock = Any()
+    private var pendingTextInputs: List<String> = emptyList()
+
     // ============ 全局共享内嵌浏览器（跨会话标签，协议单一 idea-iab）============
     @Volatile
     private var sharedBrowserPanel: com.zcode.ideaplugin.ui.ZCodeBrowserPanel? = null
@@ -972,7 +979,15 @@ class ZCodeServiceImpl(private val project: Project) : ZCodeService, com.intelli
 
     override fun registerPanel(panel: ZCodeToolWindowPanel) {
         if (panel !in panels) panels.add(panel)
-        if (activePanel == null) activePanel = panel
+        if (activePanel == null) {
+            activePanel = panel
+            // 冷启动多标签恢复会连续注册多个面板，推迟到当前 EDT 批次结束再按最终
+            // activePanel 冲刷，避免把待投递文本交给先注册的非激活懒加载标签
+            com.intellij.openapi.application.ApplicationManager.getApplication().invokeLater {
+                if (project.isDisposed) return@invokeLater
+                flushPendingTextInputs()
+            }
+        }
     }
 
     override fun unregisterPanel(panel: ZCodeToolWindowPanel) {
@@ -983,7 +998,34 @@ class ZCodeServiceImpl(private val project: Project) : ZCodeService, com.intelli
     }
 
     override fun setActivePanel(panel: ZCodeToolWindowPanel) {
-        activePanel = panel
+        synchronized(pendingTextInputLock) { activePanel = panel }
+        flushPendingTextInputs()
+    }
+
+    override fun offerTextToInput(text: String) {
+        if (text.isEmpty()) return
+        var direct: ZCodeToolWindowPanel? = null
+        synchronized(pendingTextInputLock) {
+            val p = activePanel
+            if (p != null) {
+                direct = p
+            } else {
+                pendingTextInputs = pendingTextInputs + text
+            }
+        }
+        direct?.offerPendingTextToInput(text)
+    }
+
+    /** 服务级冷启动队列转交当前激活面板（面板内部再按 frontendReady 排队/直推）*/
+    private fun flushPendingTextInputs() {
+        val target = activePanel ?: return
+        val queued = synchronized(pendingTextInputLock) {
+            if (pendingTextInputs.isEmpty()) return
+            val out = pendingTextInputs
+            pendingTextInputs = emptyList()
+            out
+        }
+        queued.forEach { target.offerPendingTextToInput(it) }
     }
 
     override fun getActivePanel(): ZCodeToolWindowPanel? = activePanel

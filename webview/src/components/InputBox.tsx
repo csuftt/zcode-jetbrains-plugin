@@ -42,7 +42,7 @@ import type { ScheduledMessageItem } from '@/store/useStore'
 import { AgentSelect, AgentColorDot } from './AgentSelect'
 import { SmartActionPopover } from './SmartActionPopover'
 import { PromptEnhancerDialog } from './PromptEnhancerDialog'
-import { sendToJava, onMessage } from '@/ipc/bridge'
+import { sendToJava, onMessage, isInJcef } from '@/ipc/bridge'
 import type { JavaResponse, SlashCommand, AgentDef, ImageAttachmentInput, SendAttachmentInput, CurrentFileAttachmentInput } from '@/types/messages'
 import { insertChipAtCursor, insertCommandChipAtCursor, insertSessionChipAtCursor, insertSkillChipAtCursor, insertPasteChipAtCursor, convertCompletedPaths, convertCompletedSessionRefs, convertCompletedSkillRefs, matchSessionRefTrigger, serializeEditor, hasAnyInlineChip, pinCaretAfterChip, type CmdChipKind } from '@/utils/inlineFileTags'
 import { matchSkillRefTrigger } from '@/utils/skillRefPattern'
@@ -69,6 +69,26 @@ import '../styles/conversation-selection.less'
 
 /** 内联 chip hover tooltip 的 DOM 节点 id（挂 document.body）*/
 const INLINE_CHIP_TIP_ID = 'zcode-inline-chip-tip'
+
+/**
+ * 编辑器是否处于可见状态（用于判断 textToInput 能否安全 focus/execCommand）：
+ * 优先用 checkVisibility；旧环境/测试环境回退逐级查 computed display。
+ */
+function isEditorVisible(el: HTMLElement): boolean {
+  const check = (el as HTMLElement & { checkVisibility?: () => boolean }).checkVisibility
+  if (typeof check === 'function') return check.call(el)
+  let node: HTMLElement | null = el
+  while (node) {
+    if (node.style?.display === 'none' || window.getComputedStyle(node).display === 'none') return false
+    node = node.parentElement
+  }
+  return true
+}
+
+/** 草稿存储可用于恢复/追加判定：JCEF 内等 kv 水合完成；dev/测试本地存储即权威源 */
+function isDraftReadyForInsert(): boolean {
+  return isDraftStoreReady() || !isInJcef()
+}
 
 /** 输入框内的图片附件（压缩载荷 + 本地 id）*/
 interface ImageAttachment extends ImageAttachmentResult {
@@ -221,6 +241,11 @@ export function InputBox({ onSend, isStreaming = false, onStop, disabled = false
   const smartEntryRef = useRef<HTMLDivElement>(null)
   /** listCommands 在途补插标记：点击时技能清单可能还没拉过（懒加载），响应到达后补插*/
   const pendingCuaInsertRef = useRef(false)
+  /** 前端未就绪/输入框不可见期间暂存的 textToInput 正文（就绪后按序追加，草稿不丢）*/
+  const pendingTextInputRef = useRef<string[]>([])
+  /** 水合兜底定时器：持久层极端失败无事件时，超时后仍允许追加（避免正文永挂队列）*/
+  const pendingTextInputTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
+  const forceFlushTextInputRef = useRef(false)
   // 入口常亮（会话已进电脑控制上下文的状态反馈）：输入框装了 CUA 技能 chip，
   // 或本会话引用过（用户发过技能 chip / AI 调过 Skill 或 CUA 工具）。selector
   // 返回原语布尔——流式期间 messages 引用虽每批变化，布尔不变不触发重渲染；
@@ -979,6 +1004,28 @@ export function InputBox({ onSend, isStreaming = false, onStop, disabled = false
     }, 0)
   }, [t])
 
+  /**
+   * 冲刷暂存的 textToInput 正文：必须等草稿水合恢复完成且输入框可见才落地，
+   * 否则会抢在草稿恢复前占住编辑器导致旧草稿被跳过（水合后被非空判断拦掉）。
+   */
+  const flushPendingTextInputs = useCallback(() => {
+    if (!isDraftReadyForInsert() && !forceFlushTextInputRef.current) return
+    const el = editorRef.current
+    if (!el || !isEditorVisible(el)) return
+    forceFlushTextInputRef.current = false
+    if (pendingTextInputTimerRef.current !== null) {
+      clearTimeout(pendingTextInputTimerRef.current)
+      pendingTextInputTimerRef.current = null
+    }
+    const queued = pendingTextInputRef.current.splice(0)
+    if (queued.length === 0) return
+    for (const text of queued) {
+      el.focus()
+      placeCursorEnd(el)
+      insertPlainText(text)
+    }
+  }, [insertPlainText])
+
   const handlePaste = useCallback(
     (e: React.ClipboardEvent) => {
       // 图片优先（对齐 cc-gui：截图/网页复制图片的主路径）；带纯文本时两者都收
@@ -1307,15 +1354,29 @@ export function InputBox({ onSend, isStreaming = false, onStop, disabled = false
       // 依赖焦点，无焦点时静默失败）
       if (msg.op === 'textToInput' && msg.text.trim()) {
         const el = editorRef.current
-        if (el) {
-          el.focus()
-          placeCursorEnd(el)
-          insertPlainText(msg.text)
+        // 冷启动草稿水合前或输入框处于隐藏视图（设置/历史页）：先暂存；隐藏时请
+        // App 切回聊天视图，等草稿恢复且输入框可见后由 flushPendingTextInputs 追加
+        if (!el || !isDraftReadyForInsert() || !isEditorVisible(el)) {
+          pendingTextInputRef.current.push(msg.text)
+          if (el && !isEditorVisible(el)) window.dispatchEvent(new Event('zcode:open-chat-view'))
+          // 草稿水合兜底：持久层极端失败（注入与拉取均无响应、无水合事件）时
+          // 4s 后仍允许追加，避免推迟现有 textToInput 语义到永不到达
+          if (!isDraftReadyForInsert() && pendingTextInputTimerRef.current === null) {
+            pendingTextInputTimerRef.current = setTimeout(() => {
+              pendingTextInputTimerRef.current = null
+              forceFlushTextInputRef.current = true
+              flushPendingTextInputs()
+            }, 4000)
+          }
+          return
         }
+        el.focus()
+        placeCursorEnd(el)
+        insertPlainText(msg.text)
       }
     })
     return unsub
-  }, [])
+  }, [flushPendingTextInputs])
 
   /** / 下拉混合条目：命令 / 技能 / 子智能体（用户拍板：子智能体跟命令技能同下拉）*/
   const filteredSlashItems = useMemo<SlashItem[]>(() => {
@@ -1716,6 +1777,30 @@ export function InputBox({ onSend, isStreaming = false, onStop, disabled = false
       window.removeEventListener(KV_DISABLED_EVENT, reread)
     }
   }, [restoreDraftFor])
+
+  // textToInput 可靠追加：草稿水合信号到达（本 effect 声明在草稿 reread 之后，
+  // 事件监听顺序保证先恢复旧草稿再追加推送文本）或聊天视图重新可见时冲刷暂存队列
+  useEffect(() => {
+    flushPendingTextInputs()
+    window.addEventListener(KV_HYDRATED_EVENT, flushPendingTextInputs)
+    window.addEventListener(KV_DISABLED_EVENT, flushPendingTextInputs)
+    window.addEventListener('zcode:chat-view-shown', flushPendingTextInputs)
+    return () => {
+      window.removeEventListener(KV_HYDRATED_EVENT, flushPendingTextInputs)
+      window.removeEventListener(KV_DISABLED_EVENT, flushPendingTextInputs)
+      window.removeEventListener('zcode:chat-view-shown', flushPendingTextInputs)
+    }
+  }, [flushPendingTextInputs])
+
+  // 卸载时清理 textToInput 水合兜底定时器
+  useEffect(() => {
+    return () => {
+      if (pendingTextInputTimerRef.current !== null) {
+        clearTimeout(pendingTextInputTimerRef.current)
+        pendingTextInputTimerRef.current = null
+      }
+    }
+  }, [])
 
   // 卸载前保存残余内容（关标签/dev 热更）；空编辑器 no-op（StrictMode 安全）
   useEffect(() => {
