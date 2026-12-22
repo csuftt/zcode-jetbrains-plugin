@@ -107,6 +107,12 @@ class ZCodeBrowserPanel(
         /** 生命周期标记（协议 active/deliverable/handoff；仅标记不改变可控性，对齐官方 tab-cleanup 语义）*/
         @Volatile var lifecycle: String = "active",
     ) {
+        /** 跨项目、同 URL 的 JCEF 页面也有不同身份，供 CDP 路由确认。 */
+        val targetToken: String = java.util.UUID.randomUUID().toString()
+
+        val targetMarkerScript: String
+            get() = "window.__zcGuiBrowserPanelTarget = '$targetToken'"
+
         /**
          * 浏览器层 console 消息（onConsoleMessage 回调写入，JCEF 线程）。页内
          * __zcodeDebug 补丁之外的兜底通道：注入竞态漏掉的启动输出、未捕获异常等。
@@ -1033,17 +1039,21 @@ class ZCodeBrowserPanel(
                 // 脚本幂等，evaluate 兜底注入与本钩子重复执行无害
                 if (frame?.isMain == true) {
                     val script = ZCodeBrowserExecutor.captureScript()
-                    if (script.isNotBlank()) {
-                        try {
-                            browser?.executeJavaScript(script, frame.url, 0)
-                        } catch (_: Exception) { /* 采集失败不影响页面 */ }
-                    }
+                    try {
+                        browser?.executeJavaScript(tab.targetMarkerScript + ";\n" + script, frame.url, 0)
+                    } catch (_: Exception) { /* 注入失败不影响页面 */ }
                 }
             }
             override fun onLoadEnd(browser: CefBrowser?, frame: CefFrame?, httpStatusCode: Int) {
                 // 自由尺寸激活时主框架导航完成即重注入信箱（文档重建丢样式；addScript 方案因
                 // CDP identifier per-connection 不可用——每命令建连 remove 必报 Script not found）
-                if (frame?.isMain == true) reapplyViewportForTab(tab.id)
+                if (frame?.isMain == true) {
+                    // 导航重建了 JS 上下文，重新标记所属 tab（覆盖 loadStart 注入竞态）。
+                    try {
+                        browser?.executeJavaScript(tab.targetMarkerScript, frame.url, 0)
+                    } catch (_: Exception) { /* 页面可能已开始下一次导航 */ }
+                    reapplyViewportForTab(tab.id)
+                }
             }
             override fun onLoadError(
                 browser: CefBrowser?, frame: CefFrame?, errorCode: CefLoadHandler.ErrorCode?,
@@ -1469,6 +1479,17 @@ class ZCodeBrowserPanel(
     }
 
     internal fun activeTabId(): String? = activeTab?.id
+
+    /** CDP 目标识别标记，允许在页面已加载或临时清掉标记时补注入。仅在 EDT 调用。 */
+    internal fun markTarget(tabId: String?): String? {
+        val tab = if (tabId != null) tabs.firstOrNull { it.id == tabId } else activeTab
+        tab ?: return null
+        runCatching {
+            val browser = tab.browser.cefBrowser
+            browser.executeJavaScript(tab.targetMarkerScript, browser.url, 0)
+        }
+        return tab.targetToken
+    }
 
     /**
      * 取走 tab 的浏览器层 console 消息（网络资源加载失败等非 console API 类），

@@ -353,6 +353,15 @@
       "onHint": "点击关闭直接覆盖",
       "offHint": "点击开启直接覆盖"
     },
+    "htmlPreviewTitle": "HTML 渲染预览",
+    "htmlPreview": {
+      "title": "启用 ZC-GUI HTML 渲染预览",
+      "desc": "在 IDE 内预览本地 HTML 文件，支持 DOM 搜索与划选文字发送引用",
+      "hint": "打开或重新打开 HTML 文件后生效；重启 IDE 后保留设置",
+      "duplicateHint": "检测到原 HTML Render 插件已启用，可能出现重复预览入口，建议只保留一个",
+      "onHint": "点击关闭 HTML 渲染预览",
+      "offHint": "点击开启 HTML 渲染预览"
+    },
     "notifyTitle": "任务系统通知",
     "notifyEnabled": {
       "title": "IDE 内气泡通知",

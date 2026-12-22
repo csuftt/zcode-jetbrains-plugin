@@ -1219,6 +1219,7 @@ class ZCodeBrowserExecutor(
      * 1) /json/list 里 url 与该 tab JCEF url 精确匹配的 page target（两个 tab 同 url
      *    时取第一个——边缘歧义，AI 通常 newTab 后立即 navigate 拉开差异）；
      * 2) 失配（如 data: 欢迎页 url 被截断）时排除聊天 webview 的已知 origin 后取第一个 page。
+     * HTML 渲染编辑器存在时，这两种 URL 推断都可能命中预览页，必须核实面板 tab 的实例标记。
      */
     private fun findPanelTargetWs(tabId: String?, ensurePanel: Boolean = true): String? {
         val panel = if (ensurePanel) {
@@ -1231,17 +1232,33 @@ class ZCodeBrowserExecutor(
         val list = httpGetJson("$base/json/list") as? JsonArray ?: return null
         val pages = list.map { it.jsonObject }
             .filter { it["type"]?.jsonPrimitive?.contentOrNull == "page" && it["webSocketDebuggerUrl"] != null }
-        pages.firstOrNull { it["url"]?.jsonPrimitive?.contentOrNull == tabUrl && !tabUrl.isNullOrBlank() }
-            ?.let { return it["webSocketDebuggerUrl"]!!.jsonPrimitive.content }
+        val sameUrl = pages.filter { it["url"]?.jsonPrimitive?.contentOrNull == tabUrl && !tabUrl.isNullOrBlank() }
         val chatOrigins = buildList {
             ZCodeWebviewServer.baseUrl()?.let { add(it) }
             add("http://localhost:5173")
         }
-        return pages.firstOrNull {
+        val candidates = sameUrl + pages.filter {
             val u = it["url"]?.jsonPrimitive?.contentOrNull ?: ""
-            chatOrigins.none { o -> u.startsWith(o) } && !u.startsWith("devtools")
-        }?.get("webSocketDebuggerUrl")?.jsonPrimitive?.content
+            it !in sameUrl && chatOrigins.none { o -> u.startsWith(o) } && !u.startsWith("devtools")
+        }
+        if (com.zcode.ideaplugin.htmlpreview.HtmlPreviewTargets.hasActivePreviews()) {
+            var token: String? = null
+            SwingUtilities.invokeAndWait { token = panel.markTarget(tabId) }
+            val expected = token ?: return null
+            // 优先精确 URL，只读取候选页面的 tab 标记，不向未核实的页面执行浏览器命令。
+            return candidates.asSequence().map { it["webSocketDebuggerUrl"]!!.jsonPrimitive.content }
+                .firstOrNull { wsUrl -> panelTargetMatches(wsUrl, expected) }
+        }
+        return candidates.firstOrNull()?.get("webSocketDebuggerUrl")?.jsonPrimitive?.content
     }
+
+    private fun panelTargetMatches(wsUrl: String, token: String): Boolean = runCatching {
+        val result = cdpCommandOn(wsUrl, "Runtime.evaluate", buildJsonObject {
+            put("expression", "window.__zcGuiBrowserPanelTarget === ${jsString(token)}")
+            put("returnByValue", true)
+        }, responseTimeoutSeconds = 2)
+        result["result"]?.jsonObject?.get("value")?.jsonPrimitive?.booleanOrNull == true
+    }.getOrDefault(false)
 
     /** 在命令路由 tab 的 target 上执行一条 CDP 命令（每命令建连，用完即弃——免连接状态机）*/
     private fun cdpCommand(
@@ -1255,7 +1272,12 @@ class ZCodeBrowserExecutor(
     }
 
     /** 在指定 ws target 上执行一条 CDP 命令（命令路由 tab 与任意 target 通用）*/
-    private fun cdpCommandOn(wsUrl: String, method: String, params: JsonObject): JsonObject {
+    private fun cdpCommandOn(
+        wsUrl: String,
+        method: String,
+        params: JsonObject,
+        responseTimeoutSeconds: Long = 20,
+    ): JsonObject {
         val future = CompletableFuture<JsonObject>()
         val listener = object : WebSocket.Listener {
             private val buf = StringBuilder()
@@ -1287,7 +1309,7 @@ class ZCodeBrowserExecutor(
                 put("params", params)
             }
             ws.sendText(Json.encodeToString(JsonObject.serializer(), msg), true).get(5, TimeUnit.SECONDS)
-            val resp = future.get(20, TimeUnit.SECONDS)
+            val resp = future.get(responseTimeoutSeconds, TimeUnit.SECONDS)
             resp["error"]?.jsonObject?.let {
                 throw RuntimeException("CDP $method: ${it["message"]?.jsonPrimitive?.contentOrNull}")
             }

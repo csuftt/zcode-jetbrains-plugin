@@ -2228,6 +2228,11 @@ interface StoreState {
   memoryEnabled: boolean | null
   cuaEnabled: boolean | null
   cuaToggling: boolean
+  /** HTML 渲染预览开关（null=未加载；应用级 PropertiesComponent）*/
+  htmlPreviewEnabled: boolean | null
+  htmlPreviewToggling: boolean
+  /** 原 HTML Render 插件是否活跃（开关开启时用于重复入口提示）*/
+  htmlPreviewOriginalActive: boolean
   /** CUA 应用图标缓存：icon key → data URL（''=已请求但缺失，防重复拉取）*/
   cuaIcons: Record<string, string>
   /** 输入框「电脑操作」入口 chip 显隐（persist kv；上游还受 cuaEnabled 门控）*/
@@ -2655,6 +2660,9 @@ interface StoreState {
   setMemoryEnabled: (enabled: boolean) => void
   loadCuaEnabled: () => void
   setCuaEnabled: (enabled: boolean) => void
+  /** 拉取 HTML 渲染预览开关快照（含原 HTML Render 活跃态）*/
+  loadHtmlPreviewEnabled: () => void
+  setHtmlPreviewEnabled: (enabled: boolean) => void
   /** 按需拉取应用图标（key 已缓存/已判缺失时跳过；''哨兵防缺失重复请求）*/
   loadCuaIcon: (key: string) => void
   /** 切换输入框「电脑操作」入口 chip 显隐（persist kv 即时回存）*/
@@ -3074,6 +3082,9 @@ export const useStore = create<StoreState>((set, get) => ({
   memoryEnabled: null,
   cuaEnabled: null,
   cuaToggling: false,
+  htmlPreviewEnabled: null,
+  htmlPreviewToggling: false,
+  htmlPreviewOriginalActive: false,
   cuaIcons: {},
   cuaInputButton: readCuaInputButtonConfig().showInInputBox,
   memoryToggling: false,
@@ -4681,6 +4692,16 @@ export const useStore = create<StoreState>((set, get) => ({
     if (get().cuaToggling) return
     set({ cuaToggling: true })
     sendToJava({ op: 'setCuaEnabled', enabled })
+  },
+
+  loadHtmlPreviewEnabled: () => {
+    sendToJava({ op: 'getHtmlPreviewEnabled' })
+  },
+
+  setHtmlPreviewEnabled: (enabled) => {
+    if (get().htmlPreviewToggling) return
+    set({ htmlPreviewToggling: true })
+    sendToJava({ op: 'setHtmlPreviewEnabled', enabled })
   },
 
   loadCuaIcon: (key) => {
@@ -7176,6 +7197,7 @@ export function handleResponse(
         memoryLoading: false,
         memoryCreatingPath: null,
         memoryToggling: false,
+        htmlPreviewToggling: false,
         skillsLoading: false,
         skillTogglingPath: null,
         mcpLoading: false,
@@ -8053,6 +8075,21 @@ export function handleResponse(
 
     case 'cuaEnabledChanged':
       set({ cuaEnabled: msg.enabled, cuaToggling: false })
+      break
+
+    case 'htmlPreviewEnabled':
+      set({
+        htmlPreviewEnabled: msg.enabled,
+        htmlPreviewOriginalActive: msg.originalHtmlRenderActive,
+      })
+      break
+
+    case 'htmlPreviewEnabledChanged':
+      set({
+        htmlPreviewEnabled: msg.enabled,
+        htmlPreviewOriginalActive: msg.originalHtmlRenderActive,
+        htmlPreviewToggling: false,
+      })
       break
 
     case 'cuaIcon':

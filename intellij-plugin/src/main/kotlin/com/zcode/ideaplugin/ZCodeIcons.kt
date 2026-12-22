@@ -17,4 +17,8 @@ object ZCodeIcons {
     /** 知识库（issue#54）：线稿打开的书 + 左页小折线 Z，风格与 IDE 原生工具窗图标一致。 */
     @JvmField
     val Knowledge: Icon = IconLoader.getIcon("/icons/knowledge.svg", ZCodeIcons::class.java)
+
+    /** HTML 预览刷新：单色轮廓，编辑器按空闲灰/刷新中蓝染色。 */
+    @JvmField
+    val HtmlPreviewRefresh: Icon = IconLoader.getIcon("/icons/html-preview-refresh.svg", ZCodeIcons::class.java)
 }

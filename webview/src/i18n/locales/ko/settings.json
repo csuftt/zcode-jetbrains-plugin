@@ -353,6 +353,15 @@
       "onHint": "클릭하여 직접 덮어쓰기 끄기",
       "offHint": "클릭하여 직접 덮어쓰기 켜기"
     },
+    "htmlPreviewTitle": "HTML 렌더링 미리보기",
+    "htmlPreview": {
+      "title": "ZC-GUI HTML 렌더링 미리보기 사용",
+      "desc": "IDE 내에서 로컬 HTML 파일을 미리보기하며 DOM 검색과 선택 텍스트 참조 전송을 지원합니다",
+      "hint": "HTML 파일을 열거나 다시 열면 적용됩니다. IDE를 다시 시작해도 설정이 유지됩니다",
+      "duplicateHint": "원래 HTML Render 플러그인이 활성화되어 있어 미리보기 진입점이 중복될 수 있습니다. 하나만 활성화하는 것이 좋습니다",
+      "onHint": "클릭하여 HTML 렌더링 미리보기 끄기",
+      "offHint": "클릭하여 HTML 렌더링 미리보기 켜기"
+    },
     "notifyTitle": "작업 시스템 알림",
     "notifyEnabled": {
       "title": "IDE 풍선 알림",

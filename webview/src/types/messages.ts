@@ -779,6 +779,10 @@ export type JavaRequest =  | { op: 'askUserPendingState' }
   | { op: 'getCuaEnabled' }
   /** 切换电脑控制开关（PropertiesComponent 全局；注入在新建会话时读取）*/
   | { op: 'setCuaEnabled'; enabled: boolean }
+  /** HTML 渲染预览开关快照（设置页「基础设置→行为」）*/
+  | { op: 'getHtmlPreviewEnabled' }
+  /** 切换 HTML 渲染预览开关（PropertiesComponent 全局；打开或重新打开 HTML 文件后生效）*/
+  | { op: 'setHtmlPreviewEnabled'; enabled: boolean }
   /** 按 key 取 server 落盘的应用图标 PNG（base64；CUA 工具卡 header 渲染用）*/
   | { op: 'getCuaIcon'; key: string }
   /** 浏览器设置快照（控制开关/插件安装态）*/
@@ -2178,6 +2182,9 @@ export type JavaResponse =
   | { op: 'memoryEnabledChanged'; enabled: boolean }
   | { op: 'cuaEnabled'; enabled: boolean }
   | { op: 'cuaEnabledChanged'; enabled: boolean }
+  /** HTML 渲染预览开关快照（op=getHtmlPreviewEnabled 的响应；originalHtmlRenderActive=原 HTML Render 已安装且启用）*/
+  | { op: 'htmlPreviewEnabled'; enabled: boolean; originalHtmlRenderActive: boolean }
+  | { op: 'htmlPreviewEnabledChanged'; enabled: boolean; originalHtmlRenderActive: boolean }
   /** op=getCuaIcon 的响应：data 缺省=图标文件缺失（前端保持占位不重试）*/
   | { op: 'cuaIcon'; key: string; data?: string }
   | { op: 'memoryFileCreated'; path: string }

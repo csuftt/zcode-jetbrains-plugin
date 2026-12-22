@@ -72,6 +72,10 @@
              项目态持有（后台快照，树构建零 git/RPC 阻塞）。WorktreeProjectState 注册走
              类上 @Service(Service.Level.PROJECT) 注解（本项目其余服务同款），勿加 XML 重复注册 -->
         <treeStructureProvider implementation="com.zcode.ideaplugin.worktree.WorktreeTreeStructureProvider"/>
+        <!-- 本地 HTML/HTM 预览编辑器（全局开关默认开启；accept 内检查开关+JCEF+本地 html/htm）。
+             使用 233 已有的 TextEditorWithPreview 组合平台源码编辑器与自有 JCEF 预览，
+             HIDE_DEFAULT_EDITOR 避免额外默认文本编辑器标签；JCEF 类型隔离在 htmlpreview 包内 -->
+        <fileEditorProvider implementation="com.zcode.ideaplugin.htmlpreview.HtmlPreviewFileEditorProvider"/>
     </extensions>
 
     <actions>

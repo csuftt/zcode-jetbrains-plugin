@@ -57,6 +57,10 @@
  * 回复语言（默认留空=跟随对话语言）：与 ZCode 客户端 3.19+ 共享 setting.json 顶层
  * replyLanguage（不是 persist kv）——进入行为页签拉取、保存走 IPC 直写共享文件，
  * 插件 app-server 每个 main_turn 反向读取，桌面端同样生效。
+ *
+ * HTML 渲染预览（默认开启，Kotlin 应用级 PropertiesComponent）：进入行为页拉取快照，
+ * 开关走 setHtmlPreviewEnabled 写全局；开启且原 HTML Render 插件活跃时提示重复入口，
+ * 打开或重新打开 HTML 文件后生效。
  */
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
@@ -94,6 +98,12 @@ export function BehaviorSettings() {
   const [collapse, setCollapse] = useState(readTurnCollapseConfig)
   const [turnTokens, setTurnTokens] = useState(readTurnTokensConfig)
   const models = useStore((s) => s.models)
+  // HTML 渲染预览开关（Kotlin 应用级 PropertiesComponent，默认开启；原插件活跃时提示重复入口）
+  const htmlPreviewEnabled = useStore((s) => s.htmlPreviewEnabled)
+  const htmlPreviewToggling = useStore((s) => s.htmlPreviewToggling)
+  const htmlPreviewOriginalActive = useStore((s) => s.htmlPreviewOriginalActive)
+  const loadHtmlPreviewEnabled = useStore((s) => s.loadHtmlPreviewEnabled)
+  const setHtmlPreviewEnabled = useStore((s) => s.setHtmlPreviewEnabled)
   const [modelOpen, setModelOpen] = useState(false)
   // 提问自动继续（插件自有 persist kv 配置，默认关=一直等待回答）
   const [askUserAuto, setAskUserAuto] = useState(readAskUserAutoConfig)
@@ -114,6 +124,11 @@ export function BehaviorSettings() {
   // AI 提交信息附加要求（persist kv 配置，IDE 提交框 AI 按钮读取；失焦即存）
   const [commitPrompt, setCommitPrompt] = useState(readCommitPromptConfig)
   const [commitPromptSaved, setCommitPromptSaved] = useState(false)
+
+  // 进入行为页拉取一次开关快照（含原 HTML Render 活跃态）
+  useEffect(() => {
+    loadHtmlPreviewEnabled()
+  }, [loadHtmlPreviewEnabled])
 
   const saveCommitPrompt = (text: string) => {
     setCommitPrompt(text)
@@ -452,6 +467,32 @@ export function BehaviorSettings() {
         <small className="basic-settings__hint">
           <span className="codicon codicon-info" />
           <span>{t('settings.behavior.enhanceEnabled.hint')}</span>
+        </small>
+      </section>
+      <section className="basic-settings__section">
+        <div className="basic-settings__field-header">
+          <span className="basic-settings__field-label">{t('settings.behavior.htmlPreviewTitle')}</span>
+        </div>
+        <SettingToggle
+          icon="codicon-globe"
+          title={t('settings.behavior.htmlPreview.title')}
+          desc={t('settings.behavior.htmlPreview.desc')}
+          on={htmlPreviewEnabled === true}
+          busy={htmlPreviewToggling}
+          disabled={htmlPreviewEnabled == null}
+          onToggle={() => htmlPreviewEnabled != null && setHtmlPreviewEnabled(!htmlPreviewEnabled)}
+          onHint={t('settings.behavior.htmlPreview.onHint')}
+          offHint={t('settings.behavior.htmlPreview.offHint')}
+        />
+        {htmlPreviewEnabled === true && htmlPreviewOriginalActive && (
+          <small className="basic-settings__hint basic-settings__hint--warning">
+            <span className="codicon codicon-warning" />
+            <span>{t('settings.behavior.htmlPreview.duplicateHint')}</span>
+          </small>
+        )}
+        <small className="basic-settings__hint">
+          <span className="codicon codicon-info" />
+          <span>{t('settings.behavior.htmlPreview.hint')}</span>
         </small>
       </section>
       <section className="basic-settings__section">

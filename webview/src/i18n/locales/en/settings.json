@@ -353,6 +353,15 @@
       "onHint": "Click to disable direct overwrite",
       "offHint": "Click to enable direct overwrite"
     },
+    "htmlPreviewTitle": "HTML render preview",
+    "htmlPreview": {
+      "title": "Enable ZC-GUI HTML render preview",
+      "desc": "Preview local HTML files in the IDE with DOM search and right-click selection references",
+      "hint": "Takes effect after opening or reopening an HTML file. Persists across IDE restarts",
+      "duplicateHint": "The original HTML Render plugin is enabled, so duplicate preview entries may appear. Keep only one enabled.",
+      "onHint": "Click to disable HTML render preview",
+      "offHint": "Click to enable HTML render preview"
+    },
     "notifyTitle": "Task notifications",
     "notifyEnabled": {
       "title": "IDE balloon notification",

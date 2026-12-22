@@ -1442,6 +1442,8 @@ if (!window.__ZCODE_LOG_HOOK__) {
                         "setMemoryEnabled" -> handleSetMemoryEnabled(msg)
                         "getCuaEnabled" -> handleGetCuaEnabled()
                         "setCuaEnabled" -> handleSetCuaEnabled(msg)
+                        "getHtmlPreviewEnabled" -> handleGetHtmlPreviewEnabled()
+                        "setHtmlPreviewEnabled" -> handleSetHtmlPreviewEnabled(msg)
                         "getKbSettings" -> handleGetKbSettings()
                         "setKbEnabled" -> handleSetKbEnabled(msg)
                         "changeKbLocation" -> handleChangeKbLocation(msg)
@@ -3608,6 +3610,36 @@ if (!window.__ZCODE_LOG_HOOK__) {
         return buildJsonObject {
             put("op", "cuaEnabledChanged")
             put("enabled", enabled)
+        }
+    }
+
+    // ───────────────── HTML 渲染预览（全局开关 + 原插件检测）─────────────────
+
+    /**
+     * op=getHtmlPreviewEnabled — 设置页快照：当前开关 + 原 HTML Render 是否活跃
+     * （活跃时前端在开关开启后提示重复预览入口）。
+     */
+    private fun handleGetHtmlPreviewEnabled(): JsonObject = buildJsonObject {
+        put("op", "htmlPreviewEnabled")
+        put("enabled", com.zcode.ideaplugin.htmlpreview.HtmlPreviewFeature.isEnabled())
+        put(
+            "originalHtmlRenderActive",
+            com.zcode.ideaplugin.htmlpreview.HtmlPreviewFeature.isOriginalHtmlRenderEnabled(),
+        )
+    }
+
+    /** op=setHtmlPreviewEnabled — 写应用级 PropertiesComponent，打开/重开 HTML 文件后生效 */
+    private fun handleSetHtmlPreviewEnabled(msg: JsonObject): JsonObject {
+        val enabled = msg["enabled"]?.jsonPrimitive?.boolean
+            ?: return errorResponse("缺少 enabled")
+        com.zcode.ideaplugin.htmlpreview.HtmlPreviewFeature.setEnabled(enabled)
+        return buildJsonObject {
+            put("op", "htmlPreviewEnabledChanged")
+            put("enabled", enabled)
+            put(
+                "originalHtmlRenderActive",
+                com.zcode.ideaplugin.htmlpreview.HtmlPreviewFeature.isOriginalHtmlRenderEnabled(),
+            )
         }
     }
 

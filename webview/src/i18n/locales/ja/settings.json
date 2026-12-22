@@ -353,6 +353,15 @@
       "onHint": "クリックで直接上書きをオフ",
       "offHint": "クリックで直接上書きをオン"
     },
+    "htmlPreviewTitle": "HTML レンダリングプレビュー",
+    "htmlPreview": {
+      "title": "ZC-GUI HTML レンダリングプレビューを有効化",
+      "desc": "ローカル HTML ファイルを IDE 内でプレビューし、DOM 検索・選択テキストの引用送信に対応",
+      "hint": "HTML ファイルを開くか開き直すと有効になります。IDE の再起動後も設定を保持します",
+      "duplicateHint": "元の HTML Render プラグインが有効なため、プレビュー入口が重複する場合があります。どちらか一方のみ有効にすることをお勧めします",
+      "onHint": "クリックで HTML レンダリングプレビューを無効化",
+      "offHint": "クリックで HTML レンダリングプレビューを有効化"
+    },
     "notifyTitle": "タスクのシステム通知",
     "notifyEnabled": {
       "title": "IDE 内バルーン通知",

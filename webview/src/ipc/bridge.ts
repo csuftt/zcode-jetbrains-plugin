@@ -2649,6 +2649,10 @@ flowchart LR
       return { op: 'cuaEnabled', enabled: false }
     case 'setCuaEnabled':
       return { op: 'cuaEnabledChanged', enabled: req.enabled }
+    case 'getHtmlPreviewEnabled':
+      return { op: 'htmlPreviewEnabled', enabled: true, originalHtmlRenderActive: false }
+    case 'setHtmlPreviewEnabled':
+      return { op: 'htmlPreviewEnabledChanged', enabled: req.enabled, originalHtmlRenderActive: false }
     case 'getCuaIcon':
       // mock：无图标文件，回缺省形态（store 保 '' 哨兵不再重发；卡片渲染 codicon 兜底）
       return { op: 'cuaIcon', key: req.key }

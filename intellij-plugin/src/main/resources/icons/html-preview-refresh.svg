@@ -1,0 +1,8 @@
+<svg width="16" height="16" viewBox="0 0 16 16" fill="none" xmlns="http://www.w3.org/2000/svg">
+  <!-- HTML 预览刷新：16×16 网格、1.3 描边、圆头线帽，外轮廓约 10.4px 视觉对称。
+       单色轮廓，实际颜色由 PreviewIconButton 按空闲灰 / 刷新中蓝经 IconUtil.colorize 染色。 -->
+  <path d="M13.15 8A5.15 5.15 0 0 1 3.72 10.65M2.85 8A5.15 5.15 0 0 1 12.28 5.35"
+        stroke="#6C707E" stroke-width="1.3" stroke-linecap="round"/>
+  <path d="M12.65 2.75V5.35H10.05M3.35 13.25V10.65H5.95"
+        stroke="#6C707E" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round"/>
+</svg>
