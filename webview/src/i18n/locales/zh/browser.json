@@ -69,6 +69,10 @@
     "tabsLoading": "正在读取标签页…"
   },
   "loading": "加载中…",
+  "claimGuide": {
+    "single": "用该技能调试已认领的 {{browser}} 标签页，我的需求：",
+    "multi": "用该技能调试已认领的 {{browser}} 标签页（{{count}} 个），我的需求："
+  },
   "session": {
     "openSettings": "浏览器设置",
     "debuggerOn": "调试已连接",

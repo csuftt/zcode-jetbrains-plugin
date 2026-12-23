@@ -53,6 +53,16 @@ import { KV_HYDRATED_EVENT, KV_DISABLED_EVENT } from '@/utils/persist'
 import { draftScope, isDraftStoreReady, readComposerDraft, persistComposerDraft, clearComposerDraft, sanitizeDraftHtml } from '@/utils/composerDraft'
 import { readEnhanceConfig, ENHANCE_CONFIG_CHANGED_EVENT } from '@/utils/enhanceConfig'
 import { CUA_SKILL_NAME, sessionReferencesCua } from '@/utils/cuaTools'
+import {
+  BROWSER_CLAIM_GUIDE_SKILL,
+  claimGuideI18nKey,
+  insertBrowserClaimGuideAtFront,
+  isBrowserClaimGuideUsable,
+  removeBrowserClaimGuide,
+  updateBrowserClaimGuideText,
+  type BrowserClaimGuideDomRef,
+  type BrowserClaimGuideSignal,
+} from '@/utils/browserClaimGuide'
 import { PastedTextPreview, type PastedTextItem } from './PastedTextRef'
 import { readImageFile, decodeBase64Size, type ImageAttachmentResult } from '@/utils/imageAttachment'
 import { matchCopiedMessageImages } from '@/utils/copiedMessageClipboard'
@@ -237,10 +247,22 @@ export function InputBox({ onSend, isStreaming = false, onStop, disabled = false
   // （第一项=插入 zcgui-computer-use 技能，后面=可认领的浏览器标签页）
   const cuaEnabled = useStore((s) => s.cuaEnabled)
   const cuaInputButton = useStore((s) => s.cuaInputButton)
+  // 认领指引信号序号（仅取原始值，避免返回新对象触发无限重渲染）
+  const claimGuideSeq = useStore((s) => s.browserClaimGuide?.seq ?? 0)
   const [smartOpen, setSmartOpen] = useState(false)
   const smartEntryRef = useRef<HTMLDivElement>(null)
   /** listCommands 在途补插标记：点击时技能清单可能还没拉过（懒加载），响应到达后补插*/
   const pendingCuaInsertRef = useRef(false)
+  /** 认领指引技能清单懒加载挂起：只保留最新一次同步，commands 回包后按清单补插/裸名兜底 */
+  const pendingClaimGuideSkillRef = useRef<{ guide: BrowserClaimGuideSignal; focus: boolean } | null>(null)
+  /** 认领指引隐藏视图/草稿水合前暂存（独立 ref，不复用 textToInput 的 pendingTextInputRef） */
+  const pendingClaimGuideHiddenRef = useRef<BrowserClaimGuideSignal | null>(null)
+  /** 已插入认领指引的 DOM 引用（原地更新数量/浏览器名、全部交还移除用） */
+  const claimGuideDomRef = useRef<BrowserClaimGuideDomRef | null>(null)
+  /** 最新 applyClaimGuide 闭包（commands 监听 effect 声明早于函数定义，经 ref 取当次渲染闭包） */
+  const applyClaimGuideLatestRef = useRef<
+    (guide: BrowserClaimGuideSignal, focus: boolean, skillOverride?: SlashCommand | null) => void
+  >(() => {})
   /** 前端未就绪/输入框不可见期间暂存的 textToInput 正文（就绪后按序追加，草稿不丢）*/
   const pendingTextInputRef = useRef<string[]>([])
   /** 水合兜底定时器：持久层极端失败无事件时，超时后仍允许追加（避免正文永挂队列）*/
@@ -1317,6 +1339,21 @@ export function InputBox({ onSend, isStreaming = false, onStop, disabled = false
             setHasText(true)
           }
         }
+        // 认领指引的懒加载补插路径：按回包清单查找技能（无该技能仍插裸名 chip 兜底）；
+        // 回包时视图又隐藏/草稿未就绪则退回暂存最新信号，等可见事件再落地
+        if (pendingClaimGuideSkillRef.current) {
+          const { guide, focus } = pendingClaimGuideSkillRef.current
+          pendingClaimGuideSkillRef.current = null
+          const skill = msg.commands.find(
+            (c) => c.kind === 'skill' && c.name === BROWSER_CLAIM_GUIDE_SKILL,
+          )
+          const el = editorRef.current
+          if (el && isDraftReadyForInsert() && isEditorVisible(el)) {
+            applyClaimGuideLatestRef.current(guide, focus, skill ?? null)
+          } else {
+            pendingClaimGuideHiddenRef.current = guide
+          }
+        }
       }
     })
     return unsub
@@ -1718,6 +1755,96 @@ export function InputBox({ onSend, isStreaming = false, onStop, disabled = false
     draftTimerRef.current = setTimeout(persistDraftNow, 600)
   }, [persistDraftNow])
 
+  // ============ 浏览器标签页认领指引（认领/交还成功回执同步输入框）============
+
+  /** 技能清单是否已加载过（本地 commands 响应缓存 / store 同名清单任一存在）*/
+  function isClaimGuideSkillListLoaded(): boolean {
+    return (
+      slashCacheRef.current !== null ||
+      slashItems.length > 0 ||
+      useStore.getState().slashCommands !== null
+    )
+  }
+
+  function findClaimGuideSkill(): SlashCommand | undefined {
+    const match = (list: SlashCommand[] | null | undefined) =>
+      list?.find((c) => c.kind === 'skill' && c.name === BROWSER_CLAIM_GUIDE_SKILL)
+    return match(slashItems) ?? match(slashCacheRef.current) ?? match(useStore.getState().slashCommands)
+  }
+
+  function claimGuideTemplate(guide: BrowserClaimGuideSignal): string {
+    return t(claimGuideI18nKey(guide.count), {
+      browser: guide.browserLabel,
+      count: guide.count,
+    })
+  }
+
+  /**
+   * 应用一次认领/交还成功信号：
+   * - 已有有效指引：原地更新模板前缀（保留冒号后用户补写）或 count=0 时移除；
+   * - 指引被删/改动：认领时在编辑器最前重新插入，交还不做处理；
+   * - 技能清单未加载：挂起最新一次同步并直发 listCommands，回包后补插（无该技能裸名兜底）。
+   * focus 仅由立即可见态认领传入（隐藏态暂存冲刷不抢焦点）。
+   */
+  function applyClaimGuide(
+    guide: BrowserClaimGuideSignal,
+    focus: boolean,
+    skillOverride?: SlashCommand | null,
+  ) {
+    const el = editorRef.current
+    if (!el) return
+    const template = guide.count > 0 ? claimGuideTemplate(guide) : ''
+    const domRef = claimGuideDomRef.current
+    if (isBrowserClaimGuideUsable(el, domRef)) {
+      if (guide.count <= 0) {
+        removeBrowserClaimGuide(el, domRef)
+        claimGuideDomRef.current = null
+        pendingClaimGuideSkillRef.current = null
+        hideTipIfChipGone()
+        setHasText(!!el.textContent?.trim() || hasAnyInlineChip(el))
+        scheduleDraftPersist()
+        return
+      }
+      if (updateBrowserClaimGuideText(domRef, template) !== null) {
+        pendingClaimGuideSkillRef.current = null
+        setHasText(!!el.textContent?.trim() || hasAnyInlineChip(el))
+        scheduleDraftPersist()
+      }
+      return
+    }
+    // 原指引已被用户删除/改动：不覆盖用户改动；交还不再处理
+    if (domRef) claimGuideDomRef.current = null
+    if (guide.count <= 0 || guide.action !== 'claim') {
+      pendingClaimGuideSkillRef.current = null
+      return
+    }
+    if (skillOverride === undefined && !isClaimGuideSkillListLoaded()) {
+      const alreadyPending = pendingClaimGuideSkillRef.current !== null
+      pendingClaimGuideSkillRef.current = { guide, focus }
+      if (!alreadyPending) sendToJava({ op: 'listCommands' })
+      return
+    }
+    const skill = skillOverride === null ? undefined : skillOverride ?? findClaimGuideSkill()
+    const inserted = insertBrowserClaimGuideAtFront(el, template, skill, { focus })
+    if (!inserted) return
+    pendingClaimGuideSkillRef.current = null
+    claimGuideDomRef.current = inserted
+    setHasText(!!el.textContent?.trim() || hasAnyInlineChip(el))
+    scheduleDraftPersist()
+  }
+  // 每次渲染刷新最新闭包（t / slashItems 随渲染更新）；commands 回调经 ref 取用
+  applyClaimGuideLatestRef.current = applyClaimGuide
+
+  /** 隐藏视图/草稿未就绪期间暂存的认领指引信号冲刷（不强制 focus）*/
+  const flushPendingClaimGuide = useCallback(() => {
+    const guide = pendingClaimGuideHiddenRef.current
+    if (!guide || !isDraftReadyForInsert()) return
+    const el = editorRef.current
+    if (!el || !isEditorVisible(el)) return
+    pendingClaimGuideHiddenRef.current = null
+    applyClaimGuideLatestRef.current(guide, false)
+  }, [])
+
   /** 恢复指定 scope 草稿；无草稿清空编辑器（修正既有「切换会话输入残留」行为）*/
   const restoreDraftFor = useCallback((scope: string) => {
     const el = editorRef.current
@@ -1791,6 +1918,42 @@ export function InputBox({ onSend, isStreaming = false, onStop, disabled = false
       window.removeEventListener('zcode:chat-view-shown', flushPendingTextInputs)
     }
   }, [flushPendingTextInputs])
+
+  // 认领指引同步：仅认领/交还成功回执（store 单调 seq）触发；3s 轮询 sessionStatus 不触发。
+  // 设置/历史隐藏视图或草稿水合前只暂存最新信号（不主动切回聊天视图），等可见事件冲刷。
+  useEffect(() => {
+    if (!claimGuideSeq) {
+      // 会话复位（切会话/待命）：清掉暂存与旧 DOM 引用，防跨会话漂移
+      pendingClaimGuideHiddenRef.current = null
+      pendingClaimGuideSkillRef.current = null
+      claimGuideDomRef.current = null
+      return
+    }
+    const guide = useStore.getState().browserClaimGuide
+    if (!guide || guide.seq !== claimGuideSeq) return
+    const el = editorRef.current
+    if (!el || !isDraftReadyForInsert() || !isEditorVisible(el)) {
+      pendingClaimGuideSkillRef.current = null
+      pendingClaimGuideHiddenRef.current = guide
+      return
+    }
+    // 不清 pendingClaimGuideSkillRef：连续认领时由 applyClaimGuide 复用同一在途
+    // listCommands 请求（只保留最新同步），避免重复直发
+    pendingClaimGuideHiddenRef.current = null
+    applyClaimGuideLatestRef.current(guide, true)
+  }, [claimGuideSeq])
+
+  // 隐藏态暂存指引的冲刷信号：与 flushPendingTextInputs 同款（草稿水合/聊天视图重新可见）
+  useEffect(() => {
+    window.addEventListener(KV_HYDRATED_EVENT, flushPendingClaimGuide)
+    window.addEventListener(KV_DISABLED_EVENT, flushPendingClaimGuide)
+    window.addEventListener('zcode:chat-view-shown', flushPendingClaimGuide)
+    return () => {
+      window.removeEventListener(KV_HYDRATED_EVENT, flushPendingClaimGuide)
+      window.removeEventListener(KV_DISABLED_EVENT, flushPendingClaimGuide)
+      window.removeEventListener('zcode:chat-view-shown', flushPendingClaimGuide)
+    }
+  }, [flushPendingClaimGuide])
 
   // 卸载时清理 textToInput 水合兜底定时器
   useEffect(() => {

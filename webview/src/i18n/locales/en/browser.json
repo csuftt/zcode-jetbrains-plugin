@@ -69,6 +69,10 @@
     "tabsLoading": "Loading tabs…"
   },
   "loading": "Loading…",
+  "claimGuide": {
+    "single": "Use this skill to debug the claimed {{browser}} tab. My request: ",
+    "multi": "Use this skill to debug the claimed {{browser}} tabs ({{count}}). My request: "
+  },
   "session": {
     "openSettings": "Browser settings",
     "debuggerOn": "Debugger attached",

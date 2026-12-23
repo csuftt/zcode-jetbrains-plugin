@@ -69,6 +69,10 @@
     "tabsLoading": "탭 읽는 중…"
   },
   "loading": "로드 중…",
+  "claimGuide": {
+    "single": "이 스킬로 인계받은 {{browser}} 탭을 디버그하세요. 요청 사항: ",
+    "multi": "이 스킬로 인계받은 {{browser}} 탭({{count}}개)을 디버그하세요. 요청 사항: "
+  },
   "session": {
     "openSettings": "브라우저 설정",
     "debuggerOn": "디버거 연결됨",

@@ -84,6 +84,8 @@ import { readCurrentFileConfig } from '@/utils/currentFileConfig'
 import { readAutoCompactConfig } from '@/utils/autoCompactConfig'
 import { readGlmQuotaDisplayConfig } from '@/utils/glmQuotaDisplayConfig'
 import { readCuaInputButtonConfig, writeCuaInputButtonConfig } from '@/utils/cuaInputButtonConfig'
+import { deriveBrowserClaimGuide } from '@/utils/browserClaimGuide'
+import type { BrowserClaimGuideSignal } from '@/utils/browserClaimGuide'
 import { sameModel } from '@/utils/modelChoice'
 import { extractBackgroundTaskIdFromContent } from '@/utils/backgroundTask'
 import { fileContextPartFromAttachment } from '@/utils/fileContextParts'
@@ -889,6 +891,19 @@ function cancelBrowserBusyTimer(mode: string): void {
 
 /** 会话级外部浏览器状态请求归属会话：丢弃切换会话后迟到的无 sessionId 回包 */
 let browserSessionStatusRequestFor: string | null = null
+/** 认领指引信号序号：每次认领/交还成功回执单调递增（驱动 InputBox 同步，含 count=0） */
+let browserClaimGuideSeq = 0
+
+/** 由最新认领状态生成输入框指引信号（claims 优先，extensionClaims 兜底） */
+function nextBrowserClaimGuideSignal(
+  action: 'claim' | 'release',
+  claims: BrowserSessionClaim[] | null | undefined,
+  fallbackClaims: Record<string, string | undefined>,
+  connections: { browserId: string; browserName?: string }[] | undefined,
+): BrowserClaimGuideSignal {
+  const { count, browserLabel } = deriveBrowserClaimGuide(claims, connections, fallbackClaims)
+  return { seq: ++browserClaimGuideSeq, count, browserLabel, action }
+}
 
 function browserExtensionErrorText(err: unknown): string | undefined {
   if (err == null) return undefined
@@ -1217,6 +1232,7 @@ function sessionResetBase(): Partial<StoreState> {
     extensionPendingTab: null,
     extensionPendingContext: null,
     extensionTabsByBrowser: {},
+    browserClaimGuide: null,
   }
 }
 let reconcileProbeInFlight = false
@@ -2301,6 +2317,8 @@ interface StoreState {
   extensionPendingContext: { browserId: string; tabId: string; sessionId: string | null } | null
   /** 当前会话外部浏览器状态（browserExtensionSessionStatus 归一结果） */
   browserSessionStatus: BrowserSessionStatus | null
+  /** 最近一次认领/交还成功回执的输入框指引信号（seq 单调递增驱动 InputBox 同步） */
+  browserClaimGuide: BrowserClaimGuideSignal | null
   /** 当前项目内绑定了外部浏览器调试的会话 id（历史列表徽标数据源） */
   browserClaimedSessionIds: string[]
   /** 内嵌浏览器分栏开关态（browserPaneToggled 回包；ChatHeader 按钮 active 态数据源之一） */
@@ -3131,6 +3149,7 @@ export const useStore = create<StoreState>((set, get) => ({
   extensionPendingTab: null,
   extensionPendingContext: null,
   browserSessionStatus: null,
+  browserClaimGuide: null,
   browserClaimedSessionIds: [],
   browserPaneVisible: false,
 
@@ -8241,6 +8260,12 @@ export function handleResponse(
             extensionClaims: nextClaims,
             extensionTabsByBrowser: nextTabs,
             browserSessionStatus: nextStatus,
+            browserClaimGuide: nextBrowserClaimGuideSignal(
+              'claim',
+              nextStatus.claims,
+              nextClaims,
+              get().browserExtensionState?.connections,
+            ),
             ...(matchesPending || !ctx ? { extensionPendingTab: null, extensionPendingContext: null } : {}),
             browserError: null,
           })
@@ -8316,6 +8341,12 @@ export function handleResponse(
             extensionClaims: nextClaims,
             extensionTabsByBrowser: nextTabs,
             browserSessionStatus: nextStatus,
+            browserClaimGuide: nextBrowserClaimGuideSignal(
+              'release',
+              nextStatus?.claims,
+              nextClaims,
+              get().browserExtensionState?.connections,
+            ),
             ...(matchesPending || !ctx || pendingKey == null ? { extensionPendingTab: null, extensionPendingContext: null } : {}),
             browserError: null,
           })

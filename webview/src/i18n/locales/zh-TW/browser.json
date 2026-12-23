@@ -69,6 +69,10 @@
     "tabsLoading": "正在讀取分頁…"
   },
   "loading": "載入中…",
+  "claimGuide": {
+    "single": "用該技能偵錯已認領的 {{browser}} 分頁，我的需求：",
+    "multi": "用該技能偵錯已認領的 {{browser}} 分頁（{{count}} 個），我的需求："
+  },
   "session": {
     "openSettings": "瀏覽器設定",
     "debuggerOn": "偵錯已連接",

@@ -69,6 +69,10 @@
     "tabsLoading": "タブを読み込み中…"
   },
   "loading": "読み込み中…",
+  "claimGuide": {
+    "single": "このスキルで、引き受けた {{browser}} タブをデバッグしてください。要望：",
+    "multi": "このスキルで、引き受けた {{browser}} タブ（{{count}} 個）をデバッグしてください。要望："
+  },
   "session": {
     "openSettings": "ブラウザー設定",
     "debuggerOn": "デバッガー接続中",
