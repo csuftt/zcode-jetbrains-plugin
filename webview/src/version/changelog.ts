@@ -24,6 +24,88 @@ export interface ChangelogEntry {
 
 export const CHANGELOG_DATA: ChangelogEntry[] = [
   {
+    "version": "0.4.10",
+    "date": "2026-12-23",
+    "zh": {
+      "sections": [
+        {
+          "title": "适配",
+          "items": [
+            "**手机远程 relay 切换官方 V2 协议**：官方随 ZCode 4.2.0 下线旧 relay 端点，插件迁移到 V2 协议（HTTP 设备注册与设备 token 两步握手、`/api/v1/remote/ws2` 端点、新版二维码参数），状态机对齐官方策略（心跳与看门狗、指数退避重连、被踢与认证失败自愈），修复连接异常与配对失效。",
+            "**手机端 4.2.x 新调用面**：补齐 H5 4.2.0 / 4.2.1 新依赖的宿主通道与 window-controller 任务操作（归档、恢复、置顶、重命名、软删、已读 / 未读），并补上 `system.info` 的 `homedir` / `platform` 等字段与终端 shell 列表应答；修复首页 Error 条与发送失败（issue #62）、手机端设置页崩溃、任务操作失败，以及模型档位被写成非法值导致发送失败。"
+          ]
+        },
+        {
+          "title": "新增",
+          "items": [
+            "**Chrome/Edge 浏览器扩展桥**：设置页「智能操作 → 浏览器」新增扩展桥管理卡片，可准备并加载随附的 MV3 扩展（自动解包到 `~/.zcgui/browser-extension`）；扩展连接本机桥后可列出并认领自己的浏览器标签页（复用现有登录态），支持多标签认领、占用冲突处理与随时交还，会话顶部横幅逐条展示已认领标签，历史会话显示「浏览器调试」徽标、浏览器按钮呈激活态；认领后自动在输入框前置 `browser-use:control-browser` 技能与调试指引（多标签自动更新数量，全部交还且未改动时移除）。",
+            "**智能操作入口**：输入框快捷弹层可一键插入电脑操作技能（`zcgui-computer-use`），或按浏览器分组认领已连接的 Chrome / Edge 标签页；原「电脑操作」输入框按钮同步更名为「智能操作」。",
+            "**本地 HTML 渲染预览与划选引用**：`.html` / `.htm` 文件默认启用 JCEF 渲染预览编辑器（源码 / 预览 / 双栏三种布局），支持文本 / CSS / XPath 搜索并黄色高亮、Ctrl+F 查找栏、刷新、字体缩放与离页防护；预览中划选文字可右键发送为 `@文件行号` 引用到输入框（动态渲染文本退化为仅文件引用）；行为设置新增总开关与原 HTML Render 重复入口提示。",
+            "**知识库支持 PPTX**：可收录 `.pptx` 并提取逐页幻灯片正文（页序按数字归位、段内断行，纯图片页仅按标题检索）；知识库树新增 PPT 徽标，`kb_add` 同步支持 PowerPoint。",
+            "**内置与账号渠道启停**：模型管理页的内置 / 账号渠道卡新增渠道级启停开关；停用渠道从模型清单、选择下拉与轻任务模型中过滤，管理页保留停用卡片可随时重新启用。",
+            "**悬浮窗始终显示 GLM 用量**：行为设置新增「始终显示 GLM 用量」开关（默认关闭），开启后不限于 bigmodel 渠道，路由网关等实际走 GLM 的第三方渠道也显示套餐用量；额度区仅在查到数据时渲染，查询失败 / 加载中不占位。",
+            "**上下文压缩实时强制模式**：自动压缩的「触发时机」新增「实时强制（中断并续跑）」——回合进行中达到阈值立即中断当前回合、压缩后自动续跑，行为设置与悬浮窗上下文弹层均可选择。",
+            "**回复语言**：行为设置新增回复语言输入与保存，与 ZCode 客户端共用同一份 `setting.json`；留空时跟随对话语言，保存后下一轮对话生效。",
+            "**ultra 思考档**：思考档新增 `ultra`（极致）档标签与闪电图标。"
+          ]
+        },
+        {
+          "title": "修复",
+          "items": [
+            "修复第三方模型思考档被内置目录兜底规则替换成 `enabled` 导致回合失败与模型切换失败：思考档裁决改为以个人模型规则值集为准、兜底规则不参与，仅兜底命中时原样透传请求档；延迟切换遇到参数级永久错误立即报错，不再空转重试。",
+            "修复轻任务思考档只认内置目录、不认个人模型规则，导致「重新生成标题」报生成通道不可用：标题、润色、AI 提交信息与解释四处轻任务统一按有效值集解析并补传 `providerId`。",
+            "修复断网 / 流中断重试后工具参数流横幅常驻不消失：重试时丢弃失败尝试的尾部残留（流式文本、思考行与未完成工具行及时收口），横幅随工具结束消失。",
+            "修复通知唤醒后的补充回复把原回合结论折进执行过程：按通知唤醒边界保留各回合结论，折叠态下标注来源（子代理 / 后台命令 / 后台任务）。",
+            "修复引导或中断封口后无结论的执行过程被自动整段折叠：无结论段默认展开（仅最新轮自动折叠、旧轮自动收起），引导后的续步合并为同一执行过程；用户主动停止的回合底部标注「用户已中断本轮」并在重开会话后保留。",
+            "修复从运行控制台、预览等入口发送内容到输入框在冷启动或工具窗隐藏时丢失：先排队，面板就绪 / 可见后再追加，保留已有草稿顺序且不抢焦点。",
+            "修复插件会话丢失用户与项目级 MCP 服务器：创建会话时将磁盘上的 user / project 级 MCP 合并进会话配置（支持 http / sse 与 stdio、项目级 `cwd` 归一、保留工作区信任门控），不再被显式清单整替；会话档案完整保存与恢复 http 形态及新增字段。",
+            "修复后台子代理仍在运行时标签提前熄灭：子代理运行期间标签保持运行态，主回合结束不提前打勾，子代理收尾且标签未选中时才补勾。",
+            "修复关闭标签确认弹窗锚点跟随鼠标导致「关闭其他标签页」链式确认逐个向右下漂移：改为固定锚定标签行右下，整条链停在同一位置。"
+          ]
+        }
+      ]
+    },
+    "en": {
+      "sections": [
+        {
+          "title": "Adapted",
+          "items": [
+            "**Mobile remote relay migrated to the official V2 protocol**: ZCode 4.2.0 retired the old relay endpoint, so the plugin moves to V2 (two-step HTTP device registration and device-token handshake, the `/api/v1/remote/ws2` endpoint, new QR-code parameters); the state machine follows the official policy (heartbeat and watchdog, exponential backoff reconnect, self-healing on kick and auth failure), fixing connection errors and pairing failures.",
+            "**New call surface of mobile 4.2.x**: added the host channels newly required by H5 4.2.0 / 4.2.1 and window-controller task operations (archive, restore, pin, rename, soft delete, mark read / unread), filled in `system.info` fields such as `homedir` / `platform` plus the terminal shell list response; fixed the home-page error bar and send failures (issue #62), the mobile settings page crash, task operation failures, and send failures caused by invalid model reasoning levels."
+          ]
+        },
+        {
+          "title": "Added",
+          "items": [
+            "**Chrome/Edge browser extension bridge**: a new extension-bridge card under Settings → Smart Operations → Browser prepares and loads the bundled MV3 extension (auto-unpacked to `~/.zcgui/browser-extension`); once connected to the local bridge, it lists and claims your own browser tabs (reusing existing logins), with multi-tab claims, occupancy conflict handling and release at any time, a session-top banner listing each claimed tab, a \"browser debugging\" badge in history and an active state on the browser button; after claiming, the input box automatically gets the `browser-use:control-browser` skill chip and a debug prompt up front (the count updates for multiple tabs and is removed once all are released without edits).",
+            "**Smart Operations entry**: a quick popover in the input box inserts the computer-control skill (`zcgui-computer-use`) in one click, or claims connected Chrome / Edge tabs grouped by browser; the former \"Computer Control\" input button is renamed to \"Smart Operations\".",
+            "**Local HTML rendered preview and selection references**: `.html` / `.htm` files get a JCEF rendered preview editor by default (source / preview / split layouts), with text / CSS / XPath search and yellow highlighting, a Ctrl+F find bar, refresh, font scaling and navigate-away protection; selected text in the preview can be sent via right-click as an `@file:line` reference to the input box (dynamically rendered text degrades to a file-only reference); behavior settings add a master switch and a duplicate-entry hint when the old HTML Render plugin is enabled.",
+            "**PPTX in the knowledge base**: `.pptx` files can be collected and their slide text extracted per page (numeric page ordering, paragraph line breaks; image-only pages are title-searchable only); the knowledge tree gets a PPT badge and `kb_add` supports PowerPoint.",
+            "**Enable/disable built-in and account channels**: built-in / account channel cards in model management get a channel-level toggle; disabled channels are filtered out of the model list, pickers and light-task models, while the management page keeps the disabled card so it can be re-enabled at any time.",
+            "**Always show GLM usage in the context popup**: behavior settings add an \"Always show GLM usage\" toggle (off by default); when on, third-party channels that actually route through GLM such as gateway routers show plan usage too, without being limited to the bigmodel channel; the quota section renders only when data is available, showing no error or blank box while loading or on failure.",
+            "**Immediate forced mode for context compaction**: the compaction trigger gains \"Immediate forced (interrupt and resume)\" — reaching the threshold mid-turn interrupts the current turn, compacts and resumes automatically; selectable in behavior settings and the context popup.",
+            "**Reply language**: behavior settings add a reply-language field and save action, sharing the same `setting.json` with the ZCode client; blank follows the conversation language, and a save takes effect on the next turn.",
+            "**Ultra thought level**: the thought-level selector adds the `ultra` label and a lightning icon."
+          ]
+        },
+        {
+          "title": "Fixed",
+          "items": [
+            "Fixed third-party model thought levels being replaced by `enabled` from the built-in catalog's fallback rule, causing failed turns and failed model switches: thought-level resolution now uses personal model rule value sets, ignores the fallback rule, and passes the requested level through unchanged when only the fallback matches; deferred switches now fail immediately on permanent parameter errors instead of retrying in vain.",
+            "Fixed light tasks only reading the built-in catalog and ignoring personal model rules, which made \"Regenerate title\" report that the generation channel was unavailable: title, polish, AI commit message and explain now share the effective value-set resolution and pass `providerId`.",
+            "Fixed the tool-parameter stream banner sticking after a network drop / stream retry: retries now discard the failed attempt's tail (streaming text, reasoning lines and unfinished tool rows settle immediately), and the banner disappears when the tool finishes.",
+            "Fixed notification-woken follow-up replies folding the original turn's conclusion into the process section: conclusions are now preserved per wake boundary, and the folded view labels their source (subagent / background command / background task).",
+            "Fixed conclusion-less process sections being folded whole after a steer or interruption: conclusion-less sections expand by default (only the latest turn auto-folds, older turns auto-collapse), steered follow-up steps merge into the same process section; turns stopped by the user show a \"User interrupted this turn\" note at the bottom that survives reopening the session.",
+            "Fixed external text sent from the run console, previews and similar entries being lost on cold start or while the tool window is hidden: text queues first and appends once the panel is ready / visible, keeping the existing draft order without stealing focus.",
+            "Fixed plugin sessions losing user- and project-level MCP servers: session creation now merges on-disk user / project MCP servers into the session config (supporting http / sse and stdio, normalizing project-level `cwd`, preserving the workspace trust gate) instead of being replaced by the explicit list; the session profile fully persists and restores the http shape and new fields.",
+            "Fixed tabs turning off early while background subagents are still running: tabs stay in the running state during subagent work, the main turn ending no longer adds a checkmark early, and the checkmark lands when the subagent finishes and the tab is not selected.",
+            "Fixed the close-tab confirmation dialog following the mouse and drifting down-right across chained confirmations (\"Close other tabs\"): it now anchors to the bottom-right of the tab row, so the whole chain stays in place."
+          ]
+        }
+      ]
+    }
+  },
+  {
     "version": "0.4.9",
     "date": "2026-12-11",
     "zh": {
