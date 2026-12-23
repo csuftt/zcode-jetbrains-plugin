@@ -10488,22 +10488,46 @@ if (!window.__ZCODE_LOG_HOOK__) {
     }
 
     private fun handleBrowserExtensionClaimTab(msg: JsonObject): JsonObject {
-        val browserId = msg["browserId"]?.jsonPrimitive?.contentOrNull ?: return errorResponse("缺少 browserId")
-        val tabId = msg["tabId"]?.jsonPrimitive?.contentOrNull ?: return errorResponse("缺少 tabId")
+        val browserId = msg["browserId"]?.jsonPrimitive?.contentOrNull
+            ?: return browserExtensionFailureResponse("browserExtensionClaimTab", "缺少 browserId", msg)
+        val tabId = msg["tabId"]?.jsonPrimitive?.contentOrNull
+            ?: return browserExtensionFailureResponse("browserExtensionClaimTab", "缺少 tabId", msg)
         val sessionId = msg["sessionId"]?.jsonPrimitive?.contentOrNull ?: ""
         val workspace = msg["workspaceKey"]?.jsonPrimitive?.contentOrNull ?: project.basePath.orEmpty()
-        return extensionExecutor()?.claimExtensionTab(browserId, tabId, sessionId, workspace)
-            ?: errorResponse("浏览器扩展未连接")
+        val response = extensionExecutor()?.claimExtensionTab(browserId, tabId, sessionId, workspace)
+            ?: browserExtensionFailureResponse("browserExtensionClaimTab", "浏览器扩展未连接", msg)
+        return withBrowserExtensionRequestId(response, msg)
     }
 
     private fun handleBrowserExtensionReleaseTab(msg: JsonObject): JsonObject {
-        val browserId = msg["browserId"]?.jsonPrimitive?.contentOrNull ?: return errorResponse("缺少 browserId")
-        val tabId = msg["tabId"]?.jsonPrimitive?.contentOrNull ?: return errorResponse("缺少 tabId")
+        val browserId = msg["browserId"]?.jsonPrimitive?.contentOrNull
+            ?: return browserExtensionFailureResponse("browserExtensionReleaseTab", "缺少 browserId", msg)
+        val tabId = msg["tabId"]?.jsonPrimitive?.contentOrNull
+            ?: return browserExtensionFailureResponse("browserExtensionReleaseTab", "缺少 tabId", msg)
         val sessionId = msg["sessionId"]?.jsonPrimitive?.contentOrNull ?: ""
         val workspace = msg["workspaceKey"]?.jsonPrimitive?.contentOrNull ?: project.basePath.orEmpty()
         val force = msg["force"]?.jsonPrimitive?.booleanOrNull == true
-        return extensionExecutor()?.releaseExtensionTab(browserId, tabId, sessionId, workspace, force)
-            ?: errorResponse("浏览器扩展未连接")
+        val response = extensionExecutor()?.releaseExtensionTab(browserId, tabId, sessionId, workspace, force)
+            ?: browserExtensionFailureResponse("browserExtensionReleaseTab", "浏览器扩展未连接", msg)
+        return withBrowserExtensionRequestId(response, msg)
+    }
+
+    /** claim/release 本地预期失败：按同 op typed ok:false 返回（可选 requestId 透传），避免落入无归属全局 error。 */
+    private fun browserExtensionFailureResponse(op: String, message: String, msg: JsonObject): JsonObject =
+        buildJsonObject {
+            put("op", op)
+            put("ok", false)
+            put("error", message)
+            msg["requestId"]?.jsonPrimitive?.contentOrNull?.let { put("requestId", it) }
+        }
+
+    /** 本地 IPC 关联：原样回显可选 requestId（不改 Chrome 扩展协议），供前端区分在途认领/交还来源。 */
+    private fun withBrowserExtensionRequestId(response: JsonObject, msg: JsonObject): JsonObject {
+        val requestId = msg["requestId"]?.jsonPrimitive?.contentOrNull ?: return response
+        return buildJsonObject {
+            for ((key, value) in response) put(key, value)
+            put("requestId", requestId)
+        }
     }
 
     /** Newly created sessions adopt any settings-claimed (unbound) extension tabs before responding. */

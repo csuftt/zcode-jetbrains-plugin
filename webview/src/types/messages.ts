@@ -794,8 +794,8 @@ export type JavaRequest =  | { op: 'askUserPendingState' }
   | { op: 'browserExtensionUnpack' }
   | { op: 'browserExtensionOpenDirectory' }
   | { op: 'browserExtensionOpenPage'; browserName: 'Google Chrome' | 'Microsoft Edge' }
-  | { op: 'browserExtensionClaimTab'; browserId: string; tabId: string; sessionId?: string; workspaceKey?: string }
-  | { op: 'browserExtensionReleaseTab'; browserId: string; tabId: string; sessionId?: string; workspaceKey?: string; force?: boolean }
+  | { op: 'browserExtensionClaimTab'; browserId: string; tabId: string; sessionId?: string; workspaceKey?: string; requestId?: string }
+  | { op: 'browserExtensionReleaseTab'; browserId: string; tabId: string; sessionId?: string; workspaceKey?: string; force?: boolean; requestId?: string }
   | { op: 'browserExtensionRefreshTabs'; browserId: string; sessionId?: string; workspaceKey?: string; managedWorkspaces?: string[] }
   | { op: 'browserExtensionSessionStatus'; sessionId: string; workspaceKey?: string }
   | { op: 'browserExtensionClaimedSessions' }
@@ -2201,10 +2201,10 @@ export type JavaResponse =
   /** 官方 Chrome/Edge extension bridge 状态与已连接后端 */
   | { op: 'browserExtensionStatus'; running: boolean; port?: number; error?: string; directory: string; connections: { browserId: string; browserName?: string; browserVersion?: string; extensionVersion: string; instanceId: string; generation: number }[] }
   | { op: 'browserExtensionAction'; action: string; ok: boolean; directory?: string; error?: string }
-  | { op: 'browserExtensionClaimTab'; ok: boolean; tab?: unknown; error?: BrowserExtensionError; browserId?: string; tabId?: string; sessionId?: string }
-  | { op: 'browserExtensionClaimed'; ok: boolean; tab?: unknown; error?: BrowserExtensionError; browserId?: string; tabId?: string; sessionId?: string }
-  | { op: 'browserExtensionReleaseTab'; ok: boolean; error?: BrowserExtensionError; browserId?: string; tabId?: string; sessionId?: string; forced?: boolean }
-  | { op: 'browserExtensionReleased'; ok: boolean; error?: BrowserExtensionError; browserId?: string; tabId?: string; sessionId?: string; forced?: boolean }
+  | { op: 'browserExtensionClaimTab'; ok: boolean; tab?: unknown; error?: BrowserExtensionError; browserId?: string; tabId?: string; sessionId?: string; requestId?: string }
+  | { op: 'browserExtensionClaimed'; ok: boolean; tab?: unknown; error?: BrowserExtensionError; browserId?: string; tabId?: string; sessionId?: string; requestId?: string }
+  | { op: 'browserExtensionReleaseTab'; ok: boolean; error?: BrowserExtensionError; browserId?: string; tabId?: string; sessionId?: string; forced?: boolean; requestId?: string }
+  | { op: 'browserExtensionReleased'; ok: boolean; error?: BrowserExtensionError; browserId?: string; tabId?: string; sessionId?: string; forced?: boolean; requestId?: string }
   | { op: 'browserExtensionRefreshTabs'; browserId: string; userTabs: ExternalBrowserTab[]; error?: string }
   | { op: 'browserExtensionClaimedSessions'; sessionIds: string[] }
   | {

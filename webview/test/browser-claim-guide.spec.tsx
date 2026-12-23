@@ -8,7 +8,7 @@
  */
 // @vitest-environment jsdom
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
-import { render, cleanup, act } from '@testing-library/react'
+import { render, cleanup, act, fireEvent } from '@testing-library/react'
 
 const sentRequests: Array<Record<string, unknown>> = []
 const messageHandlers: Array<(msg: Record<string, unknown>) => void> = []
@@ -31,6 +31,7 @@ vi.mock('@/ipc/bridge', () => ({
 import '@/i18n/config'
 import { useStore, handleResponse } from '@/store/useStore'
 import { InputBox } from '@/components/InputBox'
+import type { SendAttachmentInput } from '@/types/messages'
 import { serializeEditor } from '@/utils/inlineFileTags'
 import { skillRefText } from '@/utils/skillRefPattern'
 import {
@@ -299,6 +300,311 @@ describe('InputBox 浏览标签页认领指引', () => {
   })
 })
 
+describe('待命认领后发送首条消息（懒创建自动补绑定）', () => {
+  function setupWithStoreSend() {
+    const onSend = vi.fn((text: string, _filePaths: string[], attachments: SendAttachmentInput[]) => {
+      useStore.getState().sendMessage(text, attachments)
+    })
+    const { container } = render(
+      <InputBox
+        onSend={onSend}
+        currentModel={{ modelId: 'GLM-5.2', providerId: 'p1' }}
+        onModelSelect={() => {}}
+      />,
+    )
+    const editor = container.querySelector('.input-editable') as HTMLElement
+    const sendBtn = (Array.from(container.querySelectorAll('button')).find(
+      (b) => b.className.includes('submit-button') && !b.className.includes('stop-button'),
+    ) ?? container.querySelector('.submit-button')) as HTMLButtonElement
+    return { editor, sendBtn, onSend }
+  }
+
+  it('发送首条后自动补绑定回执不重新插入指引：输入框为空、无模板、无幽灵排队，仅发送一次', () => {
+    useStore.setState({
+      currentSessionId: null,
+      currentWorkspacePath: 'G:\\mock',
+      activeWorkspacePath: 'G:\\mock',
+      projectPath: 'G:\\mock',
+      sessions: [],
+      streaming: false,
+      pendingFirstMessage: null,
+      pendingFirstAttachments: null,
+      creatingSession: false,
+    })
+    const { editor, sendBtn, onSend } = setupWithStoreSend()
+    deliverCommands([SKILL])
+
+    // 待命态（sid=null）用户主动认领：生产回执形态（无 sessionId/browserId，tab 内带 tabId）
+    act(() => {
+      useStore.getState().claimBrowserExtensionTab('b1', 't1')
+    })
+    dispatch({
+      op: 'browserExtensionClaimTab',
+      ok: true,
+      tab: { tabId: 't1', title: '标签一', url: 'https://a.example' },
+    })
+    expect(editor.querySelector(CHIP_SELECTOR)).not.toBeNull()
+    expect(guideTextNode(editor)!.nodeValue).toBe(SINGLE_TEXT)
+
+    // 用户补写需求后点击发送（onSend 调 store.sendMessage，与 App attachments 传法一致）
+    guideTextNode(editor)!.nodeValue = `${SINGLE_TEXT}帮我检查登录流程`
+    const sentBody = serializeEditor(editor)
+    fireEvent.input(editor)
+    fireEvent.click(sendBtn)
+    expect(onSend).toHaveBeenCalledTimes(1)
+    expect(editor.textContent).toBe('')
+
+    // 懒创建回执：自动带新 sid 补发 claim；回执到达前编辑器保持为空
+    dispatch({ op: 'createSession', sessionId: 'sess_new', workspacePath: 'G:\\mock' })
+    const claimReqs = sentRequests.filter((r) => r.op === 'browserExtensionClaimTab')
+    expect(claimReqs).toHaveLength(2)
+    expect(claimReqs[1]).toMatchObject({ sessionId: 'sess_new', browserId: 'b1', tabId: 't1' })
+    expect(editor.textContent).toBe('')
+    expect(sentRequests.filter((r) => r.op === 'send')).toHaveLength(1)
+    expect(sentRequests.find((r) => r.op === 'send')).toMatchObject({
+      sessionId: 'sess_new',
+      text: sentBody,
+    })
+
+    // 自动补绑定回执到达（旧格式无 requestId 也兼容）
+    dispatch({
+      op: 'browserExtensionClaimTab',
+      ok: true,
+      tab: { tabId: 't1', title: '标签一', url: 'https://a.example' },
+    })
+
+    expect(editor.querySelector(CHIP_SELECTOR)).toBeNull()
+    expect(guideTextNode(editor)).toBeNull()
+    expect(editor.textContent).toBe('')
+    expect(useStore.getState().queuedMessages).toEqual([])
+    expect(sentRequests.filter((r) => r.op === 'send')).toHaveLength(1)
+    expect(useStore.getState().extensionClaims).toEqual({ b1: 't1' })
+    expect(useStore.getState().browserSessionStatus?.claims).toEqual([
+      expect.objectContaining({ browserId: 'b1', tabId: 't1' }),
+    ])
+  })
+
+  it('自动补绑定回执迟到且已有新草稿：不污染新草稿；用户再次主动认领仍插入指引', () => {
+    useStore.setState({
+      currentSessionId: null,
+      currentWorkspacePath: 'G:\\mock',
+      activeWorkspacePath: 'G:\\mock',
+      projectPath: 'G:\\mock',
+      sessions: [],
+      streaming: false,
+      pendingFirstMessage: null,
+      pendingFirstAttachments: null,
+      creatingSession: false,
+    })
+    const { editor, sendBtn } = setupWithStoreSend()
+    deliverCommands([SKILL])
+
+    act(() => {
+      useStore.getState().claimBrowserExtensionTab('b1', 't1')
+    })
+    const standbyReq = sentRequests.filter((r) => r.op === 'browserExtensionClaimTab').at(-1)!
+    dispatch({
+      op: 'browserExtensionClaimTab',
+      ok: true,
+      requestId: standbyReq.requestId,
+      tab: { tabId: 't1', title: '标签一', url: 'https://a.example' },
+    })
+    guideTextNode(editor)!.nodeValue = `${SINGLE_TEXT}帮我检查登录流程`
+    fireEvent.input(editor)
+    fireEvent.click(sendBtn)
+    dispatch({ op: 'createSession', sessionId: 'sess_new', workspacePath: 'G:\\mock' })
+
+    const claimReqs = sentRequests.filter((r) => r.op === 'browserExtensionClaimTab')
+    const autoReq = claimReqs[1]
+    expect(autoReq?.requestId).toEqual(expect.any(String))
+    expect(autoReq.requestId).not.toBe(standbyReq.requestId)
+
+    // 自动补绑定回执到达前，用户已在新会话输入自己的草稿
+    editor.textContent = '我自己的新草稿'
+    fireEvent.input(editor)
+    dispatch({
+      op: 'browserExtensionClaimTab',
+      ok: true,
+      requestId: autoReq.requestId,
+      tab: { tabId: 't1', title: '标签一', url: 'https://a.example' },
+    })
+    expect(editor.textContent).toBe('我自己的新草稿')
+    expect(editor.querySelector(CHIP_SELECTOR)).toBeNull()
+    expect(guideTextNode(editor)).toBeNull()
+    expect(useStore.getState().extensionClaims).toEqual({ b1: 't1' })
+
+    // 真正用户再次主动认领：仍按主动意图插入指引并保留新草稿
+    act(() => {
+      useStore.getState().claimBrowserExtensionTab('b1', 't2')
+    })
+    const activeReq = sentRequests.filter((r) => r.op === 'browserExtensionClaimTab').at(-1)!
+    dispatch({
+      op: 'browserExtensionClaimTab',
+      ok: true,
+      requestId: activeReq.requestId,
+      tab: { tabId: 't2', title: '标签二', url: 'https://b.example' },
+    })
+    expect(editor.querySelector(CHIP_SELECTOR)).not.toBeNull()
+    expect(serializeEditor(editor)).toBe(
+      `${skillRefText(BROWSER_CLAIM_GUIDE_SKILL, SKILL.path)} ${MULTI_2_TEXT}我自己的新草稿`,
+    )
+  })
+
+  it('自动补绑与用户主动认领并发：自动回执不产生指引且不清除新 pending，主动回执正常插入', () => {
+    useStore.setState({
+      currentSessionId: null,
+      currentWorkspacePath: 'G:\\mock',
+      activeWorkspacePath: 'G:\\mock',
+      projectPath: 'G:\\mock',
+      sessions: [],
+      streaming: false,
+      pendingFirstMessage: null,
+      pendingFirstAttachments: null,
+      creatingSession: false,
+    })
+    const { editor, sendBtn } = setupWithStoreSend()
+    deliverCommands([SKILL])
+    act(() => {
+      useStore.getState().claimBrowserExtensionTab('b1', 't1')
+    })
+    const standbyReq = sentRequests.filter((r) => r.op === 'browserExtensionClaimTab').at(-1)!
+    dispatch({
+      op: 'browserExtensionClaimTab',
+      ok: true,
+      requestId: standbyReq.requestId,
+      tab: { tabId: 't1', title: '标签一', url: 'https://a.example' },
+    })
+    guideTextNode(editor)!.nodeValue = `${SINGLE_TEXT}帮我检查登录流程`
+    fireEvent.input(editor)
+    fireEvent.click(sendBtn)
+    dispatch({ op: 'createSession', sessionId: 'sess_new', workspacePath: 'G:\\mock' })
+    const autoReq = sentRequests.filter((r) => r.op === 'browserExtensionClaimTab')[1]
+
+    // 自动补绑定在途时，用户又主动认领另一标签（覆盖单一 pending）
+    act(() => {
+      useStore.getState().claimBrowserExtensionTab('b1', 't2')
+    })
+    const activeReq = sentRequests.filter((r) => r.op === 'browserExtensionClaimTab').at(-1)!
+    expect(useStore.getState().extensionPendingContext).toMatchObject({
+      browserId: 'b1',
+      tabId: 't2',
+      requestId: activeReq.requestId,
+    })
+
+    // 自动补绑定回执先到：按 requestId 关联为自动来源，不插指引、不清用户新 pending
+    dispatch({
+      op: 'browserExtensionClaimTab',
+      ok: true,
+      requestId: autoReq.requestId,
+      tab: { tabId: 't1', title: '标签一', url: 'https://a.example' },
+    })
+    expect(editor.textContent).toBe('')
+    expect(editor.querySelector(CHIP_SELECTOR)).toBeNull()
+    expect(useStore.getState().extensionPendingContext).toMatchObject({
+      browserId: 'b1',
+      tabId: 't2',
+      requestId: activeReq.requestId,
+    })
+
+    // 用户主动认领回执随后到：正常插入指引并清 pending
+    dispatch({
+      op: 'browserExtensionClaimTab',
+      ok: true,
+      requestId: activeReq.requestId,
+      tab: { tabId: 't2', title: '标签二', url: 'https://b.example' },
+    })
+    expect(useStore.getState().extensionPendingContext).toBeNull()
+    expect(editor.querySelector(CHIP_SELECTOR)).not.toBeNull()
+    expect(serializeEditor(editor)).toBe(
+      `${skillRefText(BROWSER_CLAIM_GUIDE_SKILL, SKILL.path)} ${MULTI_2_TEXT}`,
+    )
+    expect(useStore.getState().browserSessionStatus?.claims).toHaveLength(2)
+  })
+
+  it('待命期主动认领请求在新建会话后才回执：视为过期，不向新会话草稿插入指引', () => {
+    useStore.setState({
+      currentSessionId: null,
+      currentWorkspacePath: 'G:\\mock',
+      activeWorkspacePath: 'G:\\mock',
+      projectPath: 'G:\\mock',
+      sessions: [],
+      streaming: false,
+      pendingFirstMessage: null,
+      pendingFirstAttachments: null,
+      creatingSession: false,
+    })
+    const { editor, sendBtn } = setupWithStoreSend()
+    deliverCommands([SKILL])
+
+    act(() => {
+      useStore.getState().claimBrowserExtensionTab('b1', 't1')
+    })
+    const standbyReq = sentRequests.filter((r) => r.op === 'browserExtensionClaimTab').at(-1)!
+    editor.textContent = '帮我检查登录流程'
+    fireEvent.input(editor)
+    fireEvent.click(sendBtn)
+    dispatch({ op: 'createSession', sessionId: 'sess_new', workspacePath: 'G:\\mock' })
+    // 待命认领回执尚未到达，建会话时未捕获到 extensionClaims，不会自动补绑定
+    expect(sentRequests.filter((r) => r.op === 'browserExtensionClaimTab')).toHaveLength(1)
+
+    editor.textContent = '新草稿'
+    fireEvent.input(editor)
+    dispatch({
+      op: 'browserExtensionClaimTab',
+      ok: true,
+      requestId: standbyReq.requestId,
+      tab: { tabId: 't1', title: '标签一', url: 'https://a.example' },
+    })
+    expect(editor.textContent).toBe('新草稿')
+    expect(editor.querySelector(CHIP_SELECTOR)).toBeNull()
+    expect(guideTextNode(editor)).toBeNull()
+    expect(useStore.getState().browserClaimGuide).toBeNull()
+  })
+
+  it('自动补绑定失败仍展示错误并清 pending，不插指引', () => {
+    useStore.setState({
+      currentSessionId: null,
+      currentWorkspacePath: 'G:\\mock',
+      activeWorkspacePath: 'G:\\mock',
+      projectPath: 'G:\\mock',
+      sessions: [],
+      streaming: false,
+      pendingFirstMessage: null,
+      pendingFirstAttachments: null,
+      creatingSession: false,
+    })
+    const { editor, sendBtn } = setupWithStoreSend()
+    deliverCommands([SKILL])
+    act(() => {
+      useStore.getState().claimBrowserExtensionTab('b1', 't1')
+    })
+    const standbyReq = sentRequests.filter((r) => r.op === 'browserExtensionClaimTab').at(-1)!
+    dispatch({
+      op: 'browserExtensionClaimTab',
+      ok: true,
+      requestId: standbyReq.requestId,
+      tab: { tabId: 't1', title: '标签一', url: 'https://a.example' },
+    })
+    guideTextNode(editor)!.nodeValue = `${SINGLE_TEXT}帮我检查登录流程`
+    fireEvent.input(editor)
+    fireEvent.click(sendBtn)
+    dispatch({ op: 'createSession', sessionId: 'sess_new', workspacePath: 'G:\\mock' })
+    const autoReq = sentRequests.filter((r) => r.op === 'browserExtensionClaimTab')[1]
+
+    dispatch({
+      op: 'browserExtensionClaimTab',
+      ok: false,
+      requestId: autoReq.requestId,
+      error: 'claim failed',
+    })
+    expect(useStore.getState().browserError).toBe('claim failed')
+    expect(useStore.getState().extensionPendingTab).toBeNull()
+    expect(useStore.getState().extensionPendingContext).toBeNull()
+    expect(editor.textContent).toBe('')
+    expect(editor.querySelector(CHIP_SELECTOR)).toBeNull()
+  })
+})
+
 describe('InputBox 认领指引技能清单懒加载兜底', () => {
   it('清单未加载：认领时直发 listCommands，回包后补插带 path 的 chip', () => {
     const { editor } = setup()
@@ -399,6 +705,100 @@ describe('store 认领指引回执层', () => {
     const g6 = useStore.getState().browserClaimGuide!
     expect(g6).toMatchObject({ count: 0, browserLabel: '', action: 'release' })
     expect(g6.seq).toBeGreaterThan(g5.seq)
+  })
+
+  it('无 requestId 且无 pending 的兼容回执（回执自带目标）在活跃会话仍产生指引', () => {
+    dispatch({
+      op: 'browserExtensionClaimed',
+      ok: true,
+      browserId: 'b1',
+      tabId: 't1',
+    })
+    expect(useStore.getState().browserClaimGuide).toMatchObject({
+      count: 1,
+      browserLabel: 'Chrome',
+      action: 'claim',
+    })
+    expect(useStore.getState().extensionClaims).toEqual({ b1: 't1' })
+  })
+
+  it('无 requestId 但明确关联待命的 pending 在会话建立后回执过期，不产生指引', () => {
+    useStore.setState({
+      currentSessionId: null,
+      extensionPendingTab: 'b1:t1',
+      extensionPendingContext: { browserId: 'b1', tabId: 't1', sessionId: null },
+      browserClaimGuide: null,
+    })
+    useStore.setState({ currentSessionId: 'sess_new' })
+    dispatch({
+      op: 'browserExtensionClaimed',
+      ok: true,
+      tab: { tabId: 't1' },
+    })
+    expect(useStore.getState().browserClaimGuide).toBeNull()
+    expect(useStore.getState().extensionPendingContext).toBeNull()
+  })
+
+  it('带 requestId 但无在途登记的 release 回执：整帧忽略，不清当前会话横幅', () => {
+    useStore.setState({
+      browserSessionStatus: {
+        sessionId: 'sess_cur',
+        ok: true,
+        debuggerAttached: true,
+        claims: [
+          { browserId: 'b1', tabId: 't1', debuggerAttached: true },
+          { browserId: 'b2', tabId: 't3', debuggerAttached: true },
+        ],
+      },
+      extensionClaims: { b1: 't1', b2: 't3' },
+      browserError: null,
+    })
+    dispatch({
+      op: 'browserExtensionReleaseTab',
+      ok: true,
+      requestId: 'unknown-release-id',
+    })
+    expect(useStore.getState().browserSessionStatus?.claims).toHaveLength(2)
+    expect(useStore.getState().extensionClaims).toEqual({ b1: 't1', b2: 't3' })
+    expect(useStore.getState().browserClaimGuide).toBeNull()
+    expect(useStore.getState().browserError).toBeNull()
+  })
+
+  it('带 requestId 的过期失败回执：不写当前会话错误/claims，不清其他当前 pending', () => {
+    useStore.setState({ currentSessionId: null })
+    act(() => {
+      useStore.getState().claimBrowserExtensionTab('b1', 't1')
+    })
+    const staleReq = sentRequests.filter((r) => r.op === 'browserExtensionClaimTab').at(-1)!
+    useStore.setState({ currentSessionId: 'sess_new' })
+    act(() => {
+      useStore.getState().claimBrowserExtensionTab('b1', 't2')
+    })
+    const activeReq = sentRequests.filter((r) => r.op === 'browserExtensionClaimTab').at(-1)!
+    useStore.setState({
+      extensionClaims: { b1: 't1' },
+      browserSessionStatus: {
+        sessionId: 'sess_new',
+        ok: true,
+        debuggerAttached: true,
+        claims: [{ browserId: 'b1', tabId: 't1', debuggerAttached: true }],
+      },
+      browserError: null,
+    })
+
+    dispatch({
+      op: 'browserExtensionClaimTab',
+      ok: false,
+      requestId: staleReq.requestId,
+      error: 'old standby failure',
+    })
+    expect(useStore.getState().browserError).toBeNull()
+    expect(useStore.getState().extensionClaims).toEqual({ b1: 't1' })
+    expect(useStore.getState().extensionPendingContext).toMatchObject({
+      browserId: 'b1',
+      tabId: 't2',
+      requestId: activeReq.requestId,
+    })
   })
 
   it('stale 回执与失败回执不产生新指引信号', () => {

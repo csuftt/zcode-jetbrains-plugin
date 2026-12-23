@@ -894,6 +894,31 @@ let browserSessionStatusRequestFor: string | null = null
 /** 认领指引信号序号：每次认领/交还成功回执单调递增（驱动 InputBox 同步，含 count=0） */
 let browserClaimGuideSeq = 0
 
+/** 认领/交还请求来源：自动补绑定（懒创建后自愈）不产生新的输入框指引 */
+type BrowserExtensionPendingSource = 'user' | 'autoBind'
+interface BrowserExtensionPendingRequest {
+  browserId: string
+  tabId: string
+  sessionId: string | null
+  source: BrowserExtensionPendingSource
+}
+/** 在途认领/交还请求登记（requestId 由本地 IPC 回显，多请求并发时避免互相覆盖误判来源） */
+let browserExtensionRequestSeq = 0
+const BROWSER_EXTENSION_PENDING_LIMIT = 32
+const browserExtensionPendingRequests = new Map<string, BrowserExtensionPendingRequest>()
+function nextBrowserExtensionRequestId(): string {
+  return `browser-ext-${++browserExtensionRequestSeq}`
+}
+function trackBrowserExtensionPendingRequest(requestId: string, req: BrowserExtensionPendingRequest): void {
+  browserExtensionPendingRequests.set(requestId, req)
+  // 无回执请求（超时/通道丢失）不能无限累积：按登记顺序淘汰最旧条目，仅影响迟到回执的精确关联
+  while (browserExtensionPendingRequests.size > BROWSER_EXTENSION_PENDING_LIMIT) {
+    const oldest = browserExtensionPendingRequests.keys().next().value
+    if (oldest === undefined) break
+    browserExtensionPendingRequests.delete(oldest)
+  }
+}
+
 /** 由最新认领状态生成输入框指引信号（claims 优先，extensionClaims 兜底） */
 function nextBrowserClaimGuideSignal(
   action: 'claim' | 'release',
@@ -2313,8 +2338,8 @@ interface StoreState {
   extensionTabsByBrowser: Record<string, ExternalBrowserTab[]>
   extensionClaims: Record<string, string | undefined>
   extensionPendingTab: string | null
-  /** claim/release 在途目标（携带发起时 sessionId，回包无 identity 时可靠还原且防跨会话漂移） */
-  extensionPendingContext: { browserId: string; tabId: string; sessionId: string | null } | null
+  /** claim/release 在途目标（携带发起时 sessionId 与 requestId/来源，回包无 identity 时可靠还原且防跨会话漂移） */
+  extensionPendingContext: { browserId: string; tabId: string; sessionId: string | null; requestId?: string; source?: BrowserExtensionPendingSource } | null
   /** 当前会话外部浏览器状态（browserExtensionSessionStatus 归一结果） */
   browserSessionStatus: BrowserSessionStatus | null
   /** 最近一次认领/交还成功回执的输入框指引信号（seq 单调递增驱动 InputBox 同步） */
@@ -2726,7 +2751,7 @@ interface StoreState {
   openBrowserExtensionDirectory: () => void
   openBrowserExtensionPage: (browserName: 'Google Chrome' | 'Microsoft Edge') => void
   unpackBrowserExtension: () => void
-  claimBrowserExtensionTab: (browserId: string, tabId: string) => void
+  claimBrowserExtensionTab: (browserId: string, tabId: string, opts?: { autoBind?: boolean }) => void
   releaseBrowserExtensionTab: (browserId: string, tabId: string, force?: boolean) => void
   refreshBrowserExtensionTabs: (browserId: string) => void
   /** 清除内置浏览器数据（cache=保留 Cookie 与本地站点数据；all=全清）*/
@@ -4863,12 +4888,15 @@ export const useStore = create<StoreState>((set, get) => ({
     sendToJava({ op: 'browserExtensionUnpack' })
   },
 
-  claimBrowserExtensionTab: (browserId, tabId) => {
+  claimBrowserExtensionTab: (browserId, tabId, opts) => {
     const sid = get().currentSessionId ?? null
+    const requestId = nextBrowserExtensionRequestId()
+    const source: BrowserExtensionPendingSource = opts?.autoBind ? 'autoBind' : 'user'
+    trackBrowserExtensionPendingRequest(requestId, { browserId, tabId, sessionId: sid, source })
     set({
       browserError: null,
       extensionPendingTab: `${browserId}:${tabId}`,
-      extensionPendingContext: { browserId, tabId, sessionId: sid },
+      extensionPendingContext: { browserId, tabId, sessionId: sid, requestId, source },
     })
     sendToJava({
       op: 'browserExtensionClaimTab',
@@ -4876,15 +4904,18 @@ export const useStore = create<StoreState>((set, get) => ({
       tabId,
       ...(sid ? { sessionId: sid } : {}),
       workspaceKey: browserWorkspaceKey(get()),
+      requestId,
     })
   },
 
   releaseBrowserExtensionTab: (browserId, tabId, force) => {
     const sid = get().currentSessionId ?? null
+    const requestId = nextBrowserExtensionRequestId()
+    trackBrowserExtensionPendingRequest(requestId, { browserId, tabId, sessionId: sid, source: 'user' })
     set({
       browserError: null,
       extensionPendingTab: `${browserId}:${tabId}`,
-      extensionPendingContext: { browserId, tabId, sessionId: sid },
+      extensionPendingContext: { browserId, tabId, sessionId: sid, requestId, source: 'user' },
     })
     sendToJava({
       op: 'browserExtensionReleaseTab',
@@ -4893,6 +4924,7 @@ export const useStore = create<StoreState>((set, get) => ({
       ...(sid ? { sessionId: sid } : {}),
       ...(force ? { force: true } : {}),
       workspaceKey: browserWorkspaceKey(get()),
+      requestId,
     })
   },
 
@@ -6284,8 +6316,9 @@ export function handleResponse(
         // 订阅新会话（Java 端 handleSubscribe 内部会先 resume 激活）
         sendToJava({ op: 'subscribe', sessionId: sid, workspacePath: ws })
         // 待命态认领自愈：带新会话重发 claim（幂等；后端已迁移时直接命中已有 claim）
+        // 标记 autoBind：成功回执只刷新绑定/横幅，不再向已清空的输入框重插认领指引
         for (const [browserId, tabId] of standbyExtensionClaims) {
-          if (tabId) get().claimBrowserExtensionTab(browserId, tabId)
+          if (tabId) get().claimBrowserExtensionTab(browserId, tabId, { autoBind: true })
         }
         // 待命态定时任务落库：会话已建好，任务绑定真实 sid（归属唯一化）
         if (pendingSchedule) {
@@ -8209,16 +8242,41 @@ export function handleResponse(
 
     case 'browserExtensionClaimTab':
     case 'browserExtensionClaimed': {
-      const ctx = get().extensionPendingContext
+      const requestId = typeof msg.requestId === 'string' && msg.requestId ? msg.requestId : undefined
+      const pendingRequest = requestId ? browserExtensionPendingRequests.get(requestId) : undefined
+      if (requestId) {
+        browserExtensionPendingRequests.delete(requestId)
+        // 重复回执/登记已淘汰：整帧忽略，避免用空上下文把当前会话的认领/横幅清空
+        if (!pendingRequest) break
+      }
+      const stateCtx = get().extensionPendingContext
+      // 带 requestId 的回执优先按请求精确关联；无 requestId 的旧回执沿用单一 pending 兼容
+      const ctx = requestId ? pendingRequest! : stateCtx
       const curSid = get().currentSessionId
       const resSid = typeof msg.sessionId === 'string' && msg.sessionId ? msg.sessionId : ctx?.sessionId ?? null
-      const stale = resSid != null && curSid !== resSid
+      // 跨会话迟到；或明确关联到待命（ctx.sessionId=null）的请求在会话已建立后才回包：
+      // 按过期回执丢弃，避免向新会话已清空/已有新草稿的输入框插入指引。
+      // 无 requestId 且无 pending 上下文的兼容回执沿用旧行为（仅按回执 sessionId 判 stale）
+      const stale =
+        (resSid != null && curSid !== resSid) ||
+        (curSid != null && (requestId ? pendingRequest?.sessionId === null : ctx?.sessionId === null))
       const target = browserExtensionResultTarget(msg, ctx)
       const pendingKey = get().extensionPendingTab
       const matchesPending =
         !!ctx &&
         (!target.browserId || target.browserId === ctx.browserId) &&
         (!target.tabId || target.tabId === ctx.tabId)
+      const clearPendingForRequest = requestId
+        ? !stateCtx || stateCtx.requestId === requestId
+        : matchesPending || !ctx
+      const clearPendingForSuccess = requestId
+        ? clearPendingForRequest
+        : matchesPending || !ctx || pendingKey == null
+      const pendingSource = requestId ? pendingRequest?.source : ctx?.source
+      const isAutoBind = pendingSource === 'autoBind'
+      if (!requestId && stateCtx?.requestId && clearPendingForRequest) {
+        browserExtensionPendingRequests.delete(stateCtx.requestId)
+      }
       const err = browserExtensionErrorText(msg.error)
       if (msg.ok && !err) {
         if (!stale && target.browserId && target.tabId) {
@@ -8260,29 +8318,42 @@ export function handleResponse(
             extensionClaims: nextClaims,
             extensionTabsByBrowser: nextTabs,
             browserSessionStatus: nextStatus,
-            browserClaimGuide: nextBrowserClaimGuideSignal(
-              'claim',
-              nextStatus.claims,
-              nextClaims,
-              get().browserExtensionState?.connections,
-            ),
-            ...(matchesPending || !ctx ? { extensionPendingTab: null, extensionPendingContext: null } : {}),
+            // 自动补绑定成功不驱动输入框插入/更新指引；认领状态、横幅与后续 sessionStatus 刷新照常
+            ...(isAutoBind
+              ? {}
+              : {
+                  browserClaimGuide: nextBrowserClaimGuideSignal(
+                    'claim',
+                    nextStatus.claims,
+                    nextClaims,
+                    get().browserExtensionState?.connections,
+                  ),
+                }),
+            ...(clearPendingForSuccess ? { extensionPendingTab: null, extensionPendingContext: null } : {}),
             browserError: null,
           })
           if (curSid) get().loadBrowserExtensionSessionStatus()
-        } else if (matchesPending || !ctx || pendingKey == null) {
+        } else if (clearPendingForSuccess) {
           set({ extensionPendingTab: null, extensionPendingContext: null })
         }
       } else {
         const message = err ?? i18n.t('browser.external.claimFailed')
-        const nextClaims = { ...get().extensionClaims }
-        if (target.browserId && nextClaims[target.browserId] === target.tabId) {
-          delete nextClaims[target.browserId]
-        }
-        if (matchesPending || !ctx) {
-          set({ extensionPendingTab: null, extensionPendingContext: null, browserError: message, extensionClaims: nextClaims })
-        } else if (!stale) {
-          set({ browserError: message, extensionClaims: nextClaims })
+        if (requestId && stale) {
+          // 明确过期的带 id 失败：不回写当前会话错误/claims，仅在归属当前 pending 时清理
+          if (clearPendingForRequest) {
+            set({ extensionPendingTab: null, extensionPendingContext: null })
+          }
+        } else {
+          const nextClaims = { ...get().extensionClaims }
+          if (target.browserId && nextClaims[target.browserId] === target.tabId) {
+            delete nextClaims[target.browserId]
+          }
+          const failedState = { browserError: message, extensionClaims: nextClaims }
+          if (clearPendingForRequest) {
+            set({ extensionPendingTab: null, extensionPendingContext: null, ...failedState })
+          } else if (!stale) {
+            set(failedState)
+          }
         }
       }
       break
@@ -8290,16 +8361,36 @@ export function handleResponse(
 
     case 'browserExtensionReleaseTab':
     case 'browserExtensionReleased': {
-      const ctx = get().extensionPendingContext
+      const requestId = typeof msg.requestId === 'string' && msg.requestId ? msg.requestId : undefined
+      const pendingRequest = requestId ? browserExtensionPendingRequests.get(requestId) : undefined
+      if (requestId) {
+        browserExtensionPendingRequests.delete(requestId)
+        if (!pendingRequest) break
+      }
+      const stateCtx = get().extensionPendingContext
+      const ctx = requestId ? pendingRequest! : stateCtx
       const curSid = get().currentSessionId
       const resSid = typeof msg.sessionId === 'string' && msg.sessionId ? msg.sessionId : ctx?.sessionId ?? null
-      const stale = resSid != null && curSid !== resSid
+      const stale =
+        (resSid != null && curSid !== resSid) ||
+        (curSid != null && (requestId ? pendingRequest?.sessionId === null : ctx?.sessionId === null))
       const target = browserExtensionResultTarget(msg, ctx)
       const pendingKey = get().extensionPendingTab
       const matchesPending =
         !!ctx &&
         (!target.browserId || target.browserId === ctx.browserId) &&
         (!target.tabId || target.tabId === ctx.tabId)
+      const clearPendingForRequest = requestId
+        ? !stateCtx || stateCtx.requestId === requestId
+        : matchesPending || !ctx
+      const clearPendingForSuccess = requestId
+        ? clearPendingForRequest
+        : matchesPending || !ctx || pendingKey == null
+      const pendingSource = requestId ? pendingRequest?.source : ctx?.source
+      const isAutoBind = pendingSource === 'autoBind'
+      if (!requestId && stateCtx?.requestId && clearPendingForRequest) {
+        browserExtensionPendingRequests.delete(stateCtx.requestId)
+      }
       const err = browserExtensionErrorText(msg.error)
       if (msg.ok && !err) {
         if (!stale) {
@@ -8341,23 +8432,38 @@ export function handleResponse(
             extensionClaims: nextClaims,
             extensionTabsByBrowser: nextTabs,
             browserSessionStatus: nextStatus,
-            browserClaimGuide: nextBrowserClaimGuideSignal(
-              'release',
-              nextStatus?.claims,
-              nextClaims,
-              get().browserExtensionState?.connections,
-            ),
-            ...(matchesPending || !ctx || pendingKey == null ? { extensionPendingTab: null, extensionPendingContext: null } : {}),
+            ...(isAutoBind
+              ? {}
+              : {
+                  browserClaimGuide: nextBrowserClaimGuideSignal(
+                    'release',
+                    nextStatus?.claims,
+                    nextClaims,
+                    get().browserExtensionState?.connections,
+                  ),
+                }),
+            ...(clearPendingForSuccess ? { extensionPendingTab: null, extensionPendingContext: null } : {}),
             browserError: null,
           })
           if (target.browserId) get().refreshBrowserExtensionTabs(target.browserId)
           get().loadBrowserExtensionSessionStatus()
-        } else if (matchesPending || !ctx || pendingKey == null) {
+        } else if (clearPendingForSuccess) {
           set({ extensionPendingTab: null, extensionPendingContext: null })
         }
       } else {
         const message = err ?? i18n.t('browser.external.releaseFailed')
-        if (matchesPending || !ctx) {
+        if (requestId && stale) {
+          // 明确过期的带 id 失败：不回写当前会话错误，仅在归属当前 pending 时清理
+          if (clearPendingForRequest) {
+            set({ extensionPendingTab: null, extensionPendingContext: null })
+          }
+        } else if (requestId) {
+          if (clearPendingForRequest) {
+            set({ extensionPendingTab: null, extensionPendingContext: null, browserError: message })
+          } else {
+            set({ browserError: message })
+          }
+        } else if (clearPendingForRequest) {
           set({ extensionPendingTab: null, extensionPendingContext: null, browserError: message })
         } else if (!stale) {
           set({ browserError: message })
