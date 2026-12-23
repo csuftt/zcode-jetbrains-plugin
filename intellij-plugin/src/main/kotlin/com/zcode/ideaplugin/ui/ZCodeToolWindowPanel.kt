@@ -166,6 +166,12 @@ class ZCodeToolWindowPanel(
     // 与 ● 互斥、● 优先；回合结束时本标签未被选中才点亮，点进标签即清；易失态不持久化
     @Volatile
     private var tabTurnFinished: Boolean = false
+    // 本标签当前会话是否有运行中的子代理（webview 推送，sessionId 配对防切会话/清位后
+    // 迟到推送残留）。主回合结束但后台子代理仍在跑时保持 ●，否则标签看着像任务已结束
+    @Volatile
+    private var tabSubagentRunning: Boolean = false
+    @Volatile
+    private var tabSubagentRunningSession: String? = null
 
     // ============ 流式订阅状态 ============
     // 当前选中的 sessionId（标签持久化 + 生成中状态归属判断）
@@ -375,6 +381,24 @@ class ZCodeToolWindowPanel(
          *  豆腐风险已排查：逻辑字体 Dialog/SansSerif 级联链全覆盖 U+2714（单字体缺口由
          *  Segoe UI Symbol 兜底渲染为单色粗勾，与 ● 同级风险），2026-10-09 */
         const val TAB_TURN_FINISHED_MARK = "✔"
+
+        /** 标签展示文案（纯函数供单测）：主回合生成中/子代理运行中 → ●（优先），
+         *  其次「回合结束待查看」✔，否则基础会话名 */
+        internal fun tabDisplayText(
+            base: String,
+            streaming: Boolean,
+            subagentRunning: Boolean,
+            turnFinished: Boolean,
+        ): String = when {
+            streaming || subagentRunning -> "$base ●"
+            turnFinished -> "$base $TAB_TURN_FINISHED_MARK"
+            else -> base
+        }
+
+        /** 回合结束/子代理收尾后是否亮「回合结束待查看」✔（纯函数供单测）：
+         *  子代理仍在跑不亮（保持 ●），标签已选中不亮 */
+        internal fun tabTurnFinishedAfterEnd(selected: Boolean, subagentRunning: Boolean): Boolean =
+            !subagentRunning && !selected
 
         /**
          * 本标签是否为「无会话空标签」（批量关闭 + 关闭免确认的判据）：
@@ -1577,6 +1601,7 @@ if (!window.__ZCODE_LOG_HOOK__) {
                         "toggleDetachPin" -> handleToggleDetachPin()
                         "forceRepaint" -> handleForceRepaint()
                         "setTabTitle" -> handleSetTabTitle(msg)
+                        "setTabSubagentRunning" -> handleSetTabSubagentRunning(msg)
                         "clearTabSession" -> handleClearTabSession()
                         "appearanceSave" -> handleAppearanceSave(msg)
                         "zoomQuery" -> handleZoomQuery()
@@ -1799,6 +1824,8 @@ if (!window.__ZCODE_LOG_HOOK__) {
      */
     private fun handleClearTabSession(): JsonObject {
         currentSessionId = null
+        tabSubagentRunning = false
+        tabSubagentRunningSession = null
         lastPushedTitle = null
         lastPushedWsPath = null
         applyTabDisplayName() // 进入待命态：空心色块 + 「无会话」提示 tooltip（下面两个复位可能 early-return 不刷新）
@@ -2250,11 +2277,12 @@ if (!window.__ZCODE_LOG_HOOK__) {
         val standby = isStandbyUnbound()
         val wasStandby = lastAppliedStandby
         lastAppliedStandby = standby
-        val display = when {
-            tabStreaming -> "$baseTabTitle ●"
-            tabTurnFinished -> "$baseTabTitle $TAB_TURN_FINISHED_MARK"
-            else -> baseTabTitle
-        }
+        val display = tabDisplayText(
+            baseTabTitle,
+            streaming = tabStreaming,
+            subagentRunning = subagentRunningForCurrent(),
+            turnFinished = tabTurnFinished,
+        )
         SwingUtilities.invokeLater {
             if (disposed) return@invokeLater
             content.displayName = display
@@ -2288,6 +2316,12 @@ if (!window.__ZCODE_LOG_HOOK__) {
         detachedToWindow = detached
     }
     fun isDetachedToWindow(): Boolean = detachedToWindow
+
+    /** 本标签当前会话是否有运行中的子代理（webview 推送值按 sessionId 配对，防跨会话残留）*/
+    private fun subagentRunningForCurrent(): Boolean =
+        tabSubagentRunning &&
+            !tabSubagentRunningSession.isNullOrBlank() &&
+            tabSubagentRunningSession == currentSessionId
 
     /** 本标签生成中状态变化（turn.started/completed/failed 驱动）*/
     private fun setTabStreaming(active: Boolean) {
@@ -2326,7 +2360,11 @@ if (!window.__ZCODE_LOG_HOOK__) {
             if (disposed) return@invokeLater
             tabStreaming = false
             val manager = attachedContent?.manager
-            tabTurnFinished = manager != null && manager.selectedContent !== attachedContent
+            // 后台子代理仍在跑：保持 ●，不亮完成标记（主回合结束≠任务结束）
+            tabTurnFinished = tabTurnFinishedAfterEnd(
+                selected = manager == null || manager.selectedContent === attachedContent,
+                subagentRunning = subagentRunningForCurrent(),
+            )
             applyTabDisplayName()
         }
     }
@@ -2338,8 +2376,48 @@ if (!window.__ZCODE_LOG_HOOK__) {
         applyTabDisplayName()
     }
 
-    /** 本标签当前会话是否生成中（关闭二次确认的提示增强用）*/
-    fun isTabStreaming(): Boolean = tabStreaming
+    /** 本标签当前会话是否生成中或子代理在跑（关闭二次确认/状态栏运行计数共用）*/
+    fun isTabStreaming(): Boolean = tabStreaming || subagentRunningForCurrent()
+
+    /**
+     * 前端推送当前会话是否有运行中的子代理（折叠栏「N 个子代理运行中」同源：agents 合并
+     * 列表 / 子代理活动 / backgroundWorks 投影任一在跑）→ 保持标签 ● 直到子代理收尾。
+     * 主回合结束（turn.completed）时若子代理仍在后台跑，此前会熄 ● 致标签看着像任务结束。
+     * sessionId 配对防切会话/清位后迟到推送误点亮；子代理收尾且主回合已结束时补结束标记。
+     */
+    private fun handleSetTabSubagentRunning(msg: JsonObject): JsonObject {
+        val running = msg["running"]?.jsonPrimitive?.booleanOrNull == true
+        val sid = msg["sessionId"]?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() }
+        val nextRunning = running && sid != null
+        val nextSession = if (nextRunning) sid else null
+        val wasActive = subagentRunningForCurrent()
+        if (nextRunning == tabSubagentRunning && nextSession == tabSubagentRunningSession) {
+            return buildJsonObject { put("op", "tabSubagentRunningSet") }
+        }
+        tabSubagentRunning = nextRunning
+        tabSubagentRunningSession = nextSession
+        val activeNow = subagentRunningForCurrent()
+        val endedForCurrent = wasActive && !activeNow
+        SwingUtilities.invokeLater {
+            if (disposed) return@invokeLater
+            when {
+                activeNow -> {
+                    tabTurnFinished = false
+                    applyTabDisplayName()
+                }
+                endedForCurrent && !tabStreaming -> {
+                    val manager = attachedContent?.manager
+                    tabTurnFinished = tabTurnFinishedAfterEnd(
+                        selected = manager == null || manager.selectedContent === attachedContent,
+                        subagentRunning = false,
+                    )
+                    applyTabDisplayName()
+                }
+                else -> applyTabDisplayName()
+            }
+        }
+        return buildJsonObject { put("op", "tabSubagentRunningSet") }
+    }
 
     /** 本面板状态变化后同步 TabState（订阅会话/标题变化）*/
     private fun persistSelfTabState() {

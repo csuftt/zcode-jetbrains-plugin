@@ -868,6 +868,8 @@ export type JavaRequest =  | { op: 'askUserPendingState' }
   /** workspacePath=会话归属目录：Java 侧据此算标签色块颜色（2026-11-02 统一配色）；
    *  letter=会话名首字符：单工作区时作色块文字（目录字符无区分度），多工作区不传 */
   | { op: 'setTabTitle'; title: string; sessionId?: string; workspacePath?: string; letter?: string }
+  /** 子代理运行态推送（标签 ● 保持：主回合结束但后台子代理仍在跑时保持点亮）*/
+  | { op: 'setTabSubagentRunning'; running: boolean; sessionId?: string }
   /** 外观配置全量回存 IDE（权威源，重启经 __ZCODE_APPEARANCE__ 注入回前端）*/
   | { op: 'appearanceSave'; config: AppearanceConfig }
   /** 通用 kv 增量回存 IDE（entries=改动 key 的 upsert，deletes=要删的 key；权威源重启经 __ZCODE_KVSTORE__ 注入）*/
@@ -2044,6 +2046,7 @@ export type JavaResponse =
   | { op: 'externalOpened' }
   | { op: 'browserPaneToggled'; visible: boolean }
   | { op: 'tabTitleSet' }
+  | { op: 'tabSubagentRunningSet' }
   | { op: 'appearanceSave' }
   | { op: 'kvSave' }
   /** 权威 kv 下发（kvLoad 的响应；注入兜底通道）*/

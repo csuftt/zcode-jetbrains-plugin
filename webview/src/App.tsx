@@ -42,6 +42,7 @@ import { firstCharUpper } from '@/utils/format'
 import { resolveWsColorIndex } from '@/utils/wsColors'
 import { readNewSessionConfig } from '@/utils/newSessionConfig'
 import { extractTitleExcerpt } from '@/utils/titleExcerpt'
+import { hasRunningSubagentsForSession } from '@/utils/subagentStatus'
 import { resolveWorktreeSource } from '@/utils/worktreeSource'
 import { cancelForceRepaint, scheduleForceRepaint, watchFullscreenOverlays } from '@/utils/forceRepaint'
 import { APP_VERSION } from '@/version/version'
@@ -64,6 +65,9 @@ export default function App() {
   const loadingMessages = useStore((s) => s.loadingMessages)
   const streaming = useStore((s) => s.streaming)
   const streamingMessageId = useStore((s) => s.streamingMessageId)
+  // 当前会话是否有运行中的子代理（含 backgroundWorks 投影的 subagent 条目）：
+  // 推给 Java 侧保持标签 ●——主回合结束但后台子代理仍在跑时，标签不能提前熄 ●
+  const tabSubagentRunning = useStore((s) => hasRunningSubagentsForSession(s))
   const waitingSince = useStore((s) => s.waitingSince)
   const lastError = useStore((s) => s.lastError)
   const lastNotice = useStore((s) => s.lastNotice)
@@ -419,6 +423,16 @@ export default function App() {
     }, 500)
     return () => clearTimeout(timer)
   }, [sessionTitle, currentSessionId, pushWsPath])
+
+  // 子代理运行态推给 Java：标签 ● 在主回合结束后仍随运行中的子代理保持点亮，
+  // 子代理收尾才熄（否则标签看着像任务已结束）。sessionId 供 Java 配对防跨会话残留
+  useEffect(() => {
+    sendToJava({
+      op: 'setTabSubagentRunning',
+      running: tabSubagentRunning,
+      sessionId: currentSessionId ?? undefined,
+    })
+  }, [tabSubagentRunning, currentSessionId])
 
   return (
     <div className="app">

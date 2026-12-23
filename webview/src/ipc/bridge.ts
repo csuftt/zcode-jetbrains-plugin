@@ -2488,6 +2488,8 @@ flowchart LR
       return { op: 'browserPaneToggled', visible: false }
     case 'setTabTitle':
       return { op: 'tabTitleSet' }
+    case 'setTabSubagentRunning':
+      return { op: 'tabSubagentRunningSet' }
     case 'appearanceSave':
       // mock 模式 localStorage 即权威源，保存仅回执
       return { op: 'appearanceSave' }
