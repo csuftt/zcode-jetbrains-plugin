@@ -6,10 +6,12 @@ import com.zcode.ideaplugin.protocol.model.Workspace
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.boolean
+import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.long
+import kotlinx.serialization.json.put
 import org.junit.jupiter.api.AfterEach
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.io.TempDir
@@ -276,5 +278,144 @@ class SessionMcpServerPersistenceTest {
         f.writeText("not json{{{")
         System.setProperty("zcode.sessionMcpStore.path", f.toString())
         assertNull(SessionMcpServerStore.load("sess_any"), "损坏档案按无记录处理（fail-soft）")
+    }
+
+    // ============ http/sse 形态与协议可选字段（cwd/protocolVersion）=======
+
+    private fun httpSpec() = McpServerSpec(
+        name = "remote-http",
+        command = null,
+        args = listOf("ignored-arg"),
+        env = mapOf("IGNORED_ENV" to "1"),
+        isolation = "session",
+        timeoutMs = 15_000L,
+        scope = "user",
+        alwaysLoad = true,
+        type = "http",
+        url = "https://mcp.example.com/mcp",
+        headers = mapOf("Authorization" to "Bearer token"),
+        cwd = "C:\\ignored-cwd",
+        protocolVersion = "auto",
+        oauth = buildJsonObject {
+            put("type", "client_credentials")
+            put("clientId", "cid")
+            put("clientSecret", "csecret")
+        },
+    )
+
+    private fun stdioFieldsSpec() = McpServerSpec(
+        name = "remote-stdio",
+        command = "node",
+        args = listOf("server.js"),
+        env = mapOf("K" to "V"),
+        isolation = "workspace",
+        timeoutMs = 60_000L,
+        scope = "workspace",
+        alwaysLoad = true,
+        cwd = "G:\\mock\\cwd",
+        protocolVersion = "2026-07-28",
+    )
+
+    @Test
+    fun `NEW代 http与stdio形态 wire字段正确 重启resume无损回灌`() {
+        val storeFile = tempDir.resolve("session-mcp-http-new.json")
+        System.setProperty("zcode.sessionMcpStore.path", storeFile.toString())
+        val echo = tempDir.resolve("echo-http-new.jsonl")
+        val specs = listOf(httpSpec(), stdioFieldsSpec())
+        startFake(echo, newGen = true).use { a ->
+            a.createSession(Workspace("G:\\mock"), PermissionMode.YOLO, mcpServers = specs)
+        }
+        val createWire = echoLines(echo)
+            .first { it["method"]!!.jsonPrimitive.content == "session/create" }["params"]!!.jsonObject["mcpServers"]!!.jsonArray
+        assertEquals(2, createWire.size)
+
+        val http = createWire[0].jsonObject
+        assertEquals("remote-http", http["name"]!!.jsonPrimitive.content)
+        assertEquals("http", http["type"]!!.jsonPrimitive.content)
+        assertEquals("https://mcp.example.com/mcp", http["url"]!!.jsonPrimitive.content)
+        assertEquals(
+            "Bearer token",
+            http["headers"]!!.jsonArray.single().jsonObject["value"]!!.jsonPrimitive.content,
+        )
+        assertEquals("client_credentials", http["oauth"]!!.jsonObject["type"]!!.jsonPrimitive.content)
+        assertNull(http["command"], "http 分支不得带 command")
+        assertNull(http["args"], "http 分支不得带 args")
+        assertNull(http["env"], "http 分支不得带 env")
+        assertNull(http["cwd"], "http 分支不得带 cwd")
+        assertEquals("session", http["isolation"]!!.jsonPrimitive.content)
+        assertEquals(15_000L, http["timeoutMs"]!!.jsonPrimitive.long)
+        assertEquals("auto", http["protocolVersion"]!!.jsonPrimitive.content)
+        assertEquals("user", http["scope"]!!.jsonPrimitive.content)
+        assertEquals(true, http["alwaysLoad"]!!.jsonPrimitive.boolean)
+
+        val stdio = createWire[1].jsonObject
+        assertEquals("remote-stdio", stdio["name"]!!.jsonPrimitive.content)
+        assertEquals("node", stdio["command"]!!.jsonPrimitive.content)
+        assertEquals(listOf("server.js"), stdio["args"]!!.jsonArray.map { it.jsonPrimitive.content })
+        assertEquals("V", stdio["env"]!!.jsonArray.single().jsonObject["value"]!!.jsonPrimitive.content)
+        assertEquals("workspace", stdio["isolation"]!!.jsonPrimitive.content)
+        assertEquals("G:\\mock\\cwd", stdio["cwd"]!!.jsonPrimitive.content)
+        assertEquals("2026-07-28", stdio["protocolVersion"]!!.jsonPrimitive.content)
+        assertEquals("workspace", stdio["scope"]!!.jsonPrimitive.content)
+        assertEquals(true, stdio["alwaysLoad"]!!.jsonPrimitive.boolean)
+
+        // 新 client 实例（内存清零）resume：从磁盘档案回灌，wire 应与 create 完全一致
+        startFake(echo, newGen = true).use { b ->
+            b.resume("sess_mcp_fake", Workspace("G:\\mock"))
+        }
+        val resumeWire = echoLines(echo)
+            .first { it["method"]!!.jsonPrimitive.content == "session/resume" }["params"]!!.jsonObject["mcpServers"]!!.jsonArray
+        assertEquals(createWire, resumeWire, "resume 经磁盘档案回灌后 wire 形态必须无损")
+    }
+
+    @Test
+    fun `OLD代 wire裁掉scope alwaysLoad cwd 但保留http形态与protocolVersion`() {
+        val storeFile = tempDir.resolve("session-mcp-http-old.json")
+        System.setProperty("zcode.sessionMcpStore.path", storeFile.toString())
+        val echo = tempDir.resolve("echo-http-old.jsonl")
+        val specs = listOf(httpSpec(), stdioFieldsSpec())
+        startFake(echo, newGen = false).use { a ->
+            a.createSession(Workspace("G:\\mock"), PermissionMode.YOLO, mcpServers = specs)
+        }
+        val wire = echoLines(echo)
+            .first { it["method"]!!.jsonPrimitive.content == "session/create" }["params"]!!.jsonObject["mcpServers"]!!.jsonArray
+        val http = wire[0].jsonObject
+        assertEquals("http", http["type"]!!.jsonPrimitive.content)
+        assertEquals("https://mcp.example.com/mcp", http["url"]!!.jsonPrimitive.content)
+        assertEquals(
+            "Bearer token",
+            http["headers"]!!.jsonArray.single().jsonObject["value"]!!.jsonPrimitive.content,
+        )
+        assertEquals("auto", http["protocolVersion"]!!.jsonPrimitive.content, "protocolVersion 各代均支持，不裁")
+        assertNull(http["scope"], "OLD 代 wire 不得携带 scope")
+        assertNull(http["alwaysLoad"], "OLD 代 wire 不得携带 alwaysLoad")
+        assertNull(http["cwd"], "http 分支本就不得带 cwd")
+
+        val stdio = wire[1].jsonObject
+        assertEquals("node", stdio["command"]!!.jsonPrimitive.content)
+        assertEquals("2026-07-28", stdio["protocolVersion"]!!.jsonPrimitive.content)
+        assertNull(stdio["scope"], "OLD 代 wire 不得携带 scope")
+        assertNull(stdio["alwaysLoad"], "OLD 代 wire 不得携带 alwaysLoad")
+        assertNull(stdio["cwd"], "OLD 代 wire 不得携带 cwd（与两键同代门控）")
+
+        // 磁盘档案保全量（含新键与 http 形态），供新版本 resume 回归
+        val archived = SessionMcpServerStore.load("sess_mcp_fake")
+        assertEquals(2, archived?.size)
+        assertEquals("user", archived?.get(0)?.scope)
+        assertEquals("https://mcp.example.com/mcp", archived?.get(0)?.url)
+        assertEquals("workspace", archived?.get(1)?.scope)
+        assertEquals("G:\\mock\\cwd", archived?.get(1)?.cwd)
+        assertEquals(true, archived?.get(1)?.alwaysLoad)
+
+        // OLD 代新客户端 resume 同样裁剪
+        startFake(echo, newGen = false).use { b ->
+            b.resume("sess_mcp_fake", Workspace("G:\\mock"))
+        }
+        val resumeWire = echoLines(echo)
+            .first { it["method"]!!.jsonPrimitive.content == "session/resume" }["params"]!!.jsonObject["mcpServers"]!!.jsonArray
+        assertNull(resumeWire[0].jsonObject["scope"])
+        assertNull(resumeWire[1].jsonObject["scope"])
+        assertNull(resumeWire[1].jsonObject["cwd"])
+        assertEquals("auto", resumeWire[0].jsonObject["protocolVersion"]!!.jsonPrimitive.content)
     }
 }

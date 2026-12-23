@@ -2313,29 +2313,62 @@ class ZCodeProtocolClient private constructor(
 
     private fun mcpServersJson(servers: List<McpServerSpec>): JsonArray = buildJsonArray {
         servers.forEach { s ->
-            add(buildJsonObject {
-                put("name", s.name)
-                put("command", s.command)
-                put("args", JsonArray(s.args.map { JsonPrimitive(it) }))
-                put("env", JsonArray(s.env.map { (k, v) ->
-                    buildJsonObject {
-                        put("name", k)
-                        put("value", v)
+            // http/sse 与 stdio 是 strict union 两分支，字段不得互串（http 不许带
+            // command/args/env/cwd，stdio 不许带 type/url/headers）
+            if (s.url != null || s.type != null) {
+                val url = s.url ?: return@forEach
+                add(buildJsonObject {
+                    put("name", s.name)
+                    put("type", if (s.type == "sse") "sse" else "http")
+                    put("url", url)
+                    put("headers", JsonArray(s.headers.map { (k, v) ->
+                        buildJsonObject {
+                            put("name", k)
+                            put("value", v)
+                        }
+                    }))
+                    s.oauth?.let { put("oauth", it) }
+                    s.isolation?.let { put("isolation", it) }
+                    s.timeoutMs?.let { put("timeoutMs", it) }
+                    // protocolVersion 各代 schema（v3.14.3 起）均支持，不随新键裁剪
+                    s.protocolVersion?.let { put("protocolVersion", it) }
+                    if (mcpServerKeysAllowed) {
+                        s.scope?.let { put("scope", it) }
+                        s.alwaysLoad?.let { put("alwaysLoad", it) }
                     }
-                }))
-                s.isolation?.let { put("isolation", it) }
-                s.timeoutMs?.let { put("timeoutMs", it) }
-                // 3.16+（NEW 代且 cjs 实含两键才下发，缺陷HO 内容探测）：scope 绕开
-                // workspace-mcp-trust 撞名门控；alwaysLoad 防 toolSearchMode 延迟加载。
-                // 老版 zcodeProtocolMcpServerSchema 是 strict——未知键即拒（缺陷HH：OLD
-                // 代建会话必炸 -32602 mcpServers.0: Invalid input；缺陷HO：3.12.3~3.15
-                // 的 NEW 代同样拒，issue#51）。磁盘档案（SessionMcpServerStore）保全量
-                // 不门控，wire 面统一在此裁剪
-                if (mcpServerKeysAllowed) {
-                    s.scope?.let { put("scope", it) }
-                    s.alwaysLoad?.let { put("alwaysLoad", it) }
-                }
-            })
+                })
+            } else {
+                val command = s.command ?: return@forEach
+                add(buildJsonObject {
+                    put("name", s.name)
+                    put("command", command)
+                    put("args", JsonArray(s.args.map { JsonPrimitive(it) }))
+                    put("env", JsonArray(s.env.map { (k, v) ->
+                        buildJsonObject {
+                            put("name", k)
+                            put("value", v)
+                        }
+                    }))
+                    // cwd 与 scope/alwaysLoad 同为 3.17.1+ 新键，同代门控（OLD 代 strict
+                    // schema 拒未知键，见缺陷HH/HO）
+                    if (mcpServerKeysAllowed) {
+                        s.cwd?.let { put("cwd", it) }
+                    }
+                    s.isolation?.let { put("isolation", it) }
+                    s.timeoutMs?.let { put("timeoutMs", it) }
+                    s.protocolVersion?.let { put("protocolVersion", it) }
+                    // 3.16+（NEW 代且 cjs 实含两键才下发，缺陷HO 内容探测）：scope 绕开
+                    // workspace-mcp-trust 撞名门控；alwaysLoad 防 toolSearchMode 延迟加载。
+                    // 老版 zcodeProtocolMcpServerSchema 是 strict——未知键即拒（缺陷HH：OLD
+                    // 代建会话必炸 -32602 mcpServers.0: Invalid input；缺陷HO：3.12.3~3.15
+                    // 的 NEW 代同样拒，issue#51）。磁盘档案（SessionMcpServerStore）保全量
+                    // 不门控，wire 面统一在此裁剪
+                    if (mcpServerKeysAllowed) {
+                        s.scope?.let { put("scope", it) }
+                        s.alwaysLoad?.let { put("alwaysLoad", it) }
+                    }
+                })
+            }
         }
     }
 

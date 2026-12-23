@@ -4,6 +4,8 @@ import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.put
+import java.io.File
+import java.nio.file.Files
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
@@ -199,5 +201,286 @@ class McpConfigReaderTest {
         val launch = assertNotNull(McpConfigReader.resolvedStdioLaunch(target, "G:/mock/ws"))
         assertFalse(launch.second.any { it.contains("\${ZCODE_PLUGIN_ROOT}") }, "展开后不应残留占位符: ${launch.second}")
         assertTrue(launch.second.any { it.replace('\\', '/').endsWith("/mcp/server.mjs") }, "应解析到插件根下入口: ${launch.second}")
+    }
+
+    // ============ 会话注入面（session/create 顶层 mcpServers） ============
+
+    private fun stdioEntry(
+        name: String = "srv",
+        scope: String = "user",
+        enabled: Boolean = true,
+        command: String? = "node",
+        args: List<String> = emptyList(),
+        envValues: Map<String, String> = emptyMap(),
+        cwd: String? = null,
+        configPath: String = "C:/ws/.zcode/config.json",
+        pluginName: String? = null,
+        raw: JsonObject? = null,
+    ) = McpConfigReader.McpServerInfo(
+        name = name, scope = scope, transport = "stdio", command = command,
+        args = args, url = null, envKeys = envValues.keys.toList(), envValues = envValues,
+        headerValues = emptyMap(), enabled = enabled, configPath = configPath,
+        pluginName = pluginName, cwd = cwd, raw = raw,
+        status = null, toolCount = null, statusError = null, updatedAt = null,
+    )
+
+    private fun writeText(file: File, text: String) {
+        file.parentFile?.mkdirs()
+        file.writeText(text, Charsets.UTF_8)
+    }
+
+    private fun withTempHome(block: (home: File, root: File) -> Unit) {
+        val realHome = System.getProperty("user.home")
+        val root = Files.createTempDirectory("zcode-mcp-test").toFile()
+        val home = File(root, "home").apply { mkdirs() }
+        System.setProperty("user.home", home.absolutePath)
+        try {
+            block(home, root)
+        } finally {
+            System.setProperty("user.home", realHome)
+            root.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun `toSessionSpec user stdio 替换占位符并透传可选字段`() {
+        val entry = stdioEntry(
+            command = "\${CLAUDE_PROJECT_DIR}/bin/tool",
+            args = listOf("\${CLAUDE_PROJECT_DIR}/a.json", "--flag"),
+            envValues = mapOf("ROOT" to "\${CLAUDE_PROJECT_DIR}/data"),
+            cwd = "\${CLAUDE_PROJECT_DIR}/sub",
+            raw = buildJsonObject {
+                put("command", "\${CLAUDE_PROJECT_DIR}/bin/tool")
+                put("timeoutMs", 9000)
+                put("alwaysLoad", true)
+                put("protocolVersion", "auto")
+                put("isolation", "workspace")
+            },
+        )
+        val spec = assertNotNull(McpConfigReader.toSessionSpec(entry, "G:/mock/ws"))
+        assertEquals("user", spec.scope)
+        assertEquals("G:/mock/ws/bin/tool", spec.command)
+        assertEquals(listOf("G:/mock/ws/a.json", "--flag"), spec.args)
+        assertEquals("G:/mock/ws/data", spec.env["ROOT"])
+        assertEquals("G:/mock/ws/sub", spec.cwd)
+        assertEquals(9000L, spec.timeoutMs)
+        assertEquals(true, spec.alwaysLoad)
+        assertEquals("auto", spec.protocolVersion)
+        assertEquals("workspace", spec.isolation)
+    }
+
+    @Test
+    fun `toSessionSpec project 映射 workspace 且未配置 isolation 为 null`() {
+        val entry = stdioEntry(scope = "project", raw = buildJsonObject { put("command", "node") })
+        val spec = assertNotNull(McpConfigReader.toSessionSpec(entry, "G:/mock/ws"))
+        assertEquals("workspace", spec.scope)
+        assertNull(spec.isolation, "未配置 isolation 应省略键（不落默认 session）")
+        assertNull(spec.timeoutMs)
+        assertNull(spec.alwaysLoad)
+        assertNull(spec.protocolVersion)
+
+        val bogus = stdioEntry(raw = buildJsonObject { put("isolation", "global") })
+        assertNull(McpConfigReader.toSessionSpec(bogus, "G:/mock/ws")?.isolation)
+    }
+
+    @Test
+    fun `toSessionSpec disabled plugin host 返回 null`() {
+        assertNull(McpConfigReader.toSessionSpec(stdioEntry(enabled = false), "G:/mock/ws"))
+        assertNull(McpConfigReader.toSessionSpec(stdioEntry(scope = "plugin"), "G:/mock/ws"))
+        assertNull(McpConfigReader.toSessionSpec(stdioEntry(scope = "host"), "G:/mock/ws"))
+    }
+
+    @Test
+    fun `toSessionSpec http 与 sse 形态字段映射`() {
+        val oauth = buildJsonObject {
+            put("type", "client_credentials")
+            put("clientId", "cid")
+            put("clientSecret", "csecret")
+        }
+        val http = McpConfigReader.McpServerInfo(
+            name = "remote-http", scope = "user", transport = "http", command = null,
+            args = emptyList(), url = "\${ZCODE_BASE_URL}/mcp",
+            envKeys = emptyList(), envValues = emptyMap(),
+            headerValues = mapOf("Authorization" to "Bearer x", "X-Ws" to "\${CLAUDE_PROJECT_DIR}"),
+            enabled = true, configPath = "C:/ws/.zcode/config.json", pluginName = null,
+            raw = buildJsonObject {
+                put("type", "http")
+                put("url", "\${ZCODE_BASE_URL}/mcp")
+                put("oauth", oauth)
+                put("timeoutMs", 15000)
+                put("protocolVersion", "legacy")
+            },
+            status = null, toolCount = null, statusError = null, updatedAt = null,
+        )
+        val h = assertNotNull(McpConfigReader.toSessionSpec(http, "G:/mock/ws"))
+        assertEquals("http", h.type)
+        assertEquals("https://zcode.z.ai/mcp", h.url)
+        assertNull(h.command)
+        assertEquals("Bearer x", h.headers["Authorization"])
+        assertEquals("G:/mock/ws", h.headers["X-Ws"])
+        assertEquals(oauth, h.oauth)
+        assertEquals(15000L, h.timeoutMs)
+        assertEquals("legacy", h.protocolVersion)
+        assertEquals("user", h.scope)
+        assertNull(h.isolation)
+
+        val sse = McpConfigReader.McpServerInfo(
+            name = "remote-sse", scope = "project", transport = "sse", command = null,
+            args = emptyList(), url = "https://example.com/sse", envKeys = emptyList(),
+            envValues = emptyMap(), headerValues = emptyMap(), enabled = true,
+            configPath = "C:/ws/zcode.json", pluginName = null,
+            raw = buildJsonObject { put("type", "sse"); put("url", "https://example.com/sse") },
+            status = null, toolCount = null, statusError = null, updatedAt = null,
+        )
+        val s = assertNotNull(McpConfigReader.toSessionSpec(sse, "G:/mock/ws"))
+        assertEquals("sse", s.type)
+        assertEquals("https://example.com/sse", s.url)
+        assertEquals("workspace", s.scope)
+        assertTrue(s.headers.isEmpty())
+    }
+
+    @Test
+    fun `sessionSpecs 合并磁盘用户与项目配置并按优先级去重`() = withTempHome { home, root ->
+        writeText(
+            File(home, ".zcode/cli/config.json"),
+            """
+            {"mcp":{"servers":{
+              "user-only":{"command":"ucmd","args":["${'$'}{CLAUDE_PROJECT_DIR}/u"],"env":{"K":"${'$'}{CLAUDE_PROJECT_DIR}/v"},"cwd":"${'$'}{CLAUDE_PROJECT_DIR}/c","timeoutMs":5000,"alwaysLoad":true,"protocolVersion":"auto","isolation":"workspace"},
+              "same-user-proj":{"command":"from-user"},
+              "user-http":{"type":"http","url":"https://u.example/mcp","headers":{"Authorization":"Bearer t"}},
+              "user-disabled":{"command":"off","enabled":false}
+            }}}
+            """.trimIndent(),
+        )
+        // 插件贡献条目（scan 可见、sessionSpecs 必须排除）
+        File(home, ".zcode/cli/plugins/data/myplugin@mkt").mkdirs()
+        writeText(
+            File(home, ".zcode/cli/plugins/cache/mkt/myplugin/1.0.0/.mcp.json"),
+            """{"mcpServers":{"plugin-only":{"command":"pcmd"}}}""",
+        )
+
+        val repo = File(root, "repo")
+        File(repo, ".git").mkdirs()
+        val ws = File(repo, "sub/work").apply { mkdirs() }
+        // .git 之上的目录不参与发现
+        writeText(File(root, "zcode.json"), """{"mcp":{"servers":{"outside-repo":{"command":"x"}}}}""")
+        writeText(
+            File(repo, "zcode.json"),
+            """{"mcp":{"servers":{"ancestor-only":{"command":"anc"},"same-proj-order":{"command":"root"},"same-user-proj":{"command":"from-root-proj"}}}}""",
+        )
+        writeText(
+            File(repo, "sub/zcode.json"),
+            """{"mcp":{"servers":{"mid-only":{"command":"mid"},"same-proj-order":{"command":"mid"}}}}""",
+        )
+        writeText(
+            File(ws, "zcode.json"),
+            """{"mcp":{"servers":{"dir-priority":{"command":"zcode-json"},"same-proj-order":{"command":"work-zcode-json"}}}}""",
+        )
+        writeText(
+            File(ws, ".zcode/config.json"),
+            """{"mcp":{"servers":{"dir-priority":{"command":"zcode-dir"},"same-proj-order":{"command":"work-zcode-dir"},"same-user-proj":{"command":"from-proj"}}}}""",
+        )
+
+        val wsPath = ws.absolutePath
+        val scanned = McpConfigReader.scan(wsPath)
+        assertTrue(scanned.any { it.name == "plugin-only" && it.scope == "plugin" }, "插件条目应被 scan 读到")
+
+        val specs = McpConfigReader.sessionSpecs(wsPath)
+        assertEquals(
+            listOf(
+                "user-only", "same-user-proj", "user-http",
+                "dir-priority", "same-proj-order", "mid-only", "ancestor-only",
+            ),
+            specs.map { it.name },
+            "只注入 enabled 的 user/project 条目且顺序稳定（扫描优先级顺序）",
+        )
+        val byName = specs.associateBy { it.name }
+        assertEquals("from-user", byName["same-user-proj"]!!.command, "user 覆盖 project")
+        assertEquals("zcode-dir", byName["dir-priority"]!!.command, "同目录 .zcode/config.json 高于 zcode.json")
+        assertEquals("work-zcode-dir", byName["same-proj-order"]!!.command, "base 目录高于祖先")
+        assertEquals("mid", byName["mid-only"]!!.command, "sub 祖先目录参与发现")
+        assertEquals("anc", byName["ancestor-only"]!!.command, "遇到 .git 的根目录参与发现")
+        assertNull(byName["outside-repo"], ".git 之上的目录不参与发现")
+        assertFalse("user-disabled" in byName)
+        assertFalse("plugin-only" in byName, "plugin 条目由 CLI 自己加载，不得注入")
+
+        val userStdio = assertNotNull(byName["user-only"])
+        assertEquals("user", userStdio.scope)
+        assertEquals("ucmd", userStdio.command)
+        assertEquals(listOf("$wsPath/u"), userStdio.args)
+        assertEquals("$wsPath/v", userStdio.env["K"])
+        assertEquals("$wsPath/c", userStdio.cwd)
+        assertEquals(5000L, userStdio.timeoutMs)
+        assertEquals(true, userStdio.alwaysLoad)
+        assertEquals("auto", userStdio.protocolVersion)
+        assertEquals("workspace", userStdio.isolation)
+
+        val userHttp = assertNotNull(byName["user-http"])
+        assertEquals("user", userHttp.scope)
+        assertEquals("http", userHttp.type)
+        assertEquals("https://u.example/mcp", userHttp.url)
+        assertEquals("Bearer t", userHttp.headers["Authorization"])
+        assertNull(userHttp.command)
+        assertNull(userHttp.isolation)
+
+        assertEquals("user", byName["same-user-proj"]!!.scope)
+        assertEquals("workspace", byName["same-proj-order"]!!.scope)
+        assertEquals("workspace", byName["mid-only"]!!.scope)
+        // 项目级 stdio 的 cwd 归一（CLI normalizeProjectMcpServer）：缺省 = 配置文件基准目录
+        assertEquals(File(repo, "sub").canonicalFile, File(byName["mid-only"]!!.cwd!!).canonicalFile)
+        assertEquals(ws.canonicalFile, File(byName["dir-priority"]!!.cwd!!).canonicalFile)
+    }
+
+    @Test
+    fun `sessionSpecs 主配置为空或缺失时回退 agents mcp json`() = withTempHome { home, root ->
+        writeText(
+            File(home, ".agents/mcp.json"),
+            """{"mcpServers":{"legacy-user":{"command":"lu","args":["a"]}}}""",
+        )
+        val repo = File(root, "repo")
+        File(repo, ".git").mkdirs()
+        val ws = File(repo, "ws").apply { mkdirs() }
+        // 主配置存在但 mcp.servers 为空 → 触发回退
+        writeText(File(ws, ".zcode/config.json"), """{"mcp":{"servers":{}}}""")
+        writeText(
+            File(ws, ".agents/mcp.json"),
+            """{"mcpServers":{"legacy-proj":{"command":"lp"}}}""",
+        )
+        // 祖先目录的回退文件不生效（fallback 只挂 base/.zcode/config.json 槽位）
+        writeText(
+            File(repo, ".agents/mcp.json"),
+            """{"mcpServers":{"legacy-ancestor":{"command":"la"}}}""",
+        )
+
+        val specs = McpConfigReader.sessionSpecs(ws.absolutePath)
+        val byName = specs.associateBy { it.name }
+        assertEquals(setOf("legacy-user", "legacy-proj"), byName.keys)
+        assertEquals("user", byName["legacy-user"]!!.scope)
+        assertEquals("workspace", byName["legacy-proj"]!!.scope)
+        assertEquals(ws.canonicalFile, File(byName["legacy-proj"]!!.cwd!!).canonicalFile, "回退条目 cwd 基准=ws")
+
+        val scanned = McpConfigReader.scan(ws.absolutePath).associateBy { it.name }
+        assertEquals(File(home, ".agents/mcp.json").absolutePath, scanned["legacy-user"]!!.configPath)
+        assertEquals(File(ws, ".agents/mcp.json").absolutePath, scanned["legacy-proj"]!!.configPath)
+    }
+
+    @Test
+    fun `主配置 mcp servers 非空时不读 agents 回退`() = withTempHome { home, root ->
+        writeText(
+            File(home, ".zcode/cli/config.json"),
+            """{"mcp":{"servers":{"main-user":{"command":"mu"}}}}""",
+        )
+        writeText(File(home, ".agents/mcp.json"), """{"mcpServers":{"legacy-user":{"command":"lu"}}}""")
+        val repo = File(root, "repo")
+        File(repo, ".git").mkdirs()
+        val ws = File(repo, "ws").apply { mkdirs() }
+        writeText(
+            File(ws, ".zcode/config.json"),
+            """{"mcp":{"servers":{"main-proj":{"command":"mp"}}}}""",
+        )
+        writeText(File(ws, ".agents/mcp.json"), """{"mcpServers":{"legacy-proj":{"command":"lp"}}}""")
+
+        val names = McpConfigReader.sessionSpecs(ws.absolutePath).map { it.name }
+        assertEquals(listOf("main-user", "main-proj"), names)
     }
 }

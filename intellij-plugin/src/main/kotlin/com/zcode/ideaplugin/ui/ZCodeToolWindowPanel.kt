@@ -3403,10 +3403,16 @@ if (!window.__ZCODE_LOG_HOOK__) {
     }
 
     /**
-     * 会话注入面汇总（CUA + 知识库）：各自开关/环境门控，任一非空才带 mcpServers。
+     * 会话注入面汇总：磁盘配置的用户/项目级 MCP + CUA + 知识库。
+     * CLI 把显式 mcpServers 当完整覆盖配置（不合并磁盘配置），所以必须把磁盘配置的
+     * user/project 级 enabled 服务器一并带上；插件自带 CUA/KB 放最后（CLI 数组转 map
+     * 时同名后者胜出，保持插件注入权威）。磁盘配置解析失败不得阻断建会话。
      * 知识库空库不注入（issue#54）；kb entryCount 走服务懒连接（sweep 启动后通常已开）。
      */
-    private fun sessionMcpSpecs(): List<com.zcode.ideaplugin.protocol.model.McpServerSpec>? = buildList {
+    private fun sessionMcpSpecs(workspacePath: String?): List<com.zcode.ideaplugin.protocol.model.McpServerSpec>? = buildList {
+        runCatching {
+            workspacePath?.takeIf { it.isNotBlank() }?.let { addAll(McpConfigReader.sessionSpecs(it)) }
+        }
         com.zcode.ideaplugin.cua.CuaFeature.specIfEnabled()?.let { add(it) }
         runCatching {
             com.zcode.ideaplugin.kb.KbFeature.specIfEnabled(
@@ -3430,7 +3436,6 @@ if (!window.__ZCODE_LOG_HOOK__) {
         }
         val startRef = worktreeReq["startRef"]?.jsonPrimitive?.content?.takeIf { it.isNotBlank() } ?: "HEAD"
         val thoughtLevel = msg["thoughtLevel"]?.jsonPrimitive?.content
-        val mcpSpecs = sessionMcpSpecs()
         val source = java.nio.file.Path.of(workspacePath)
         pushToWebview(buildJsonObject {
             put("op", "worktreeProgress")
@@ -3447,11 +3452,12 @@ if (!window.__ZCODE_LOG_HOOK__) {
         )
         val result = try {
             creator.create(source, startRef, createSession = { cwd ->
+                // 注入面按副本 cwd 重算（createSession 的 workspace 就是这个目录）
                 val sid = client.createSession(
                     com.zcode.ideaplugin.protocol.model.Workspace(cwd.toString()),
                     com.zcode.ideaplugin.protocol.model.PermissionMode.YOLO,
                     thoughtLevel = thoughtLevel,
-                    mcpServers = mcpSpecs,
+                    mcpServers = sessionMcpSpecs(cwd.toString()),
                 )
                 bindExtensionClaimsForSession(sid, cwd.toString(), workspacePath)
                 sid
@@ -3567,7 +3573,7 @@ if (!window.__ZCODE_LOG_HOOK__) {
         val thoughtLevel = msg["thoughtLevel"]?.jsonPrimitive?.content
         // 电脑控制/知识库注入：各开关开且环境满足时挂 MCP server
         // （定时任务/远程会话不注入——后台无人监督的桌面控制不做）
-        val mcpSpecs = sessionMcpSpecs()
+        val mcpSpecs = sessionMcpSpecs(createWs)
         if (mcpSpecs != null) {
             log.info("createSession injecting mcpServers: ${mcpSpecs.map { it.name }}")
         }
@@ -3608,7 +3614,7 @@ if (!window.__ZCODE_LOG_HOOK__) {
         }
         val client = project.zCodeService().getClient()
         val thoughtLevel = msg["thoughtLevel"]?.jsonPrimitive?.content
-        val mcpSpecs = sessionMcpSpecs()
+        val mcpSpecs = sessionMcpSpecs(spec.worktreeRoot)
         val sid = client.createSession(
             com.zcode.ideaplugin.protocol.model.Workspace(spec.worktreeRoot),
             com.zcode.ideaplugin.protocol.model.PermissionMode.YOLO,

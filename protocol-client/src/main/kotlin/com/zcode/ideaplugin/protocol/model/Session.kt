@@ -44,24 +44,38 @@ data class CreateSessionResult(
 )
 
 /**
- * session/create、session/resume 的顶层 mcpServers 数组条目（wire 面 stdio 形态，
- * 源码 zcodeProtocolMcpServerSchema strict：无 type；env 是 {name,value} 数组）。
- * 用途：电脑控制功能注入 zcgui-computer-use server（diag-cua-inject.py 实测通道）。
+ * session/create、session/resume 的顶层 mcpServers 数组条目。
+ * 源码 zcodeProtocolMcpServerSchema strict union 两形态：
+ * - stdio（[type] 与 [url] 皆无）：name、command、args、env 必填；cwd/isolation/
+ *   protocolVersion/timeoutMs/scope/alwaysLoad 可选；env 是 {name,value} 数组。
+ * - http/sse（[type] 非空或 [url] 非空）：name、type（"http"|"sse"）、url、headers
+ *   （{name,value} 数组，必填可为空）必填；oauth/isolation/protocolVersion/timeoutMs/
+ *   scope/alwaysLoad 可选；不允许 command/args/env/cwd。
+ *
+ * scope 对应源码 runtime config 的 source.kind：磁盘用户配置（~/.zcode/cli/config.json
+ * 等）→"user"，项目配置（zcode.json/.zcode/config.json 等）→"workspace"（走工作区可信
+ * 门控，不得伪装成 user 绕过）；插件自带注入（CUA/KB）恒 "user"。
+ *
+ * wire 面新键按 [ZCodeProtocolClient] 的 mcpServerKeysAllowed 门控（旧代 strict schema
+ * 拒未知键），磁盘档案保全量不裁剪。
  */
 data class McpServerSpec(
     val name: String,
-    val command: String,
+    /** stdio 启动命令；http/sse 形态为 null */
+    val command: String? = null,
     val args: List<String> = emptyList(),
     /** 环境变量键值对，序列化为 [{name,value}] 数组 */
     val env: Map<String, String> = emptyMap(),
-    /** "session" = 每会话独立进程（CUA 状态隔离首选）；"workspace" = 每工作区共享 */
+    /** "session" = 每会话独立进程（CUA 状态隔离首选）；"workspace" = 每工作区共享。
+     *  磁盘配置条目未写 isolation 时显式传 null（省略键，沿用 CLI 默认，不改语义） */
     val isolation: String? = "session",
     val timeoutMs: Long? = null,
     /**
      * 3.17.x 新增 optional "user"|"workspace"（源码 zcode-protocol/index.ts:776）。
      * 不带时名字与项目配置声明的 MCP server 撞名 → 被 workspace-mcp-trust 门控打成
      * untrusted 拒连（callTool 抛 workspace_mcp_pending_trust）；带 "user" 完全绕开门控。
-     * 插件注入恒 "user"（工具面由插件自己管理，不属工作区声明域）。
+     * 插件注入恒 "user"（工具面由插件自己管理，不属工作区声明域）；磁盘配置按来源映射
+     * （user→"user"，project→"workspace"）。
      * wire 下发门控见 mcpServersJson（缺陷HH+HO）：OLD 代 strict schema 拒未知键，
      * NEW 代 3.12.3~3.15 区间同样拒（两键 ≈3.16 线才进 schema）——按 cjs 内容探测，
      * 探测漏网由 -32602 裁键自愈兜底。
@@ -74,6 +88,18 @@ data class McpServerSpec(
      * wire 下发门控同 scope（缺陷HH+HO）。
      */
     val alwaysLoad: Boolean? = null,
+    /** http/sse 形态："http"|"sse"；null 且无 url = stdio */
+    val type: String? = null,
+    /** http/sse 形态端点；stdio 为 null */
+    val url: String? = null,
+    /** http/sse 请求头（序列化为 [{name,value}] 数组） */
+    val headers: Map<String, String> = emptyMap(),
+    /** stdio 进程工作目录（3.17.1+，wire 下发门控同 scope/alwaysLoad） */
+    val cwd: String? = null,
+    /** "auto"|"legacy"|"2026-07-28"（各代 schema 均支持，不随新键门控裁剪） */
+    val protocolVersion: String? = null,
+    /** http/sse 的 OAuth 配置原样透传（zcodeProtocolMcpOAuthSchema） */
+    val oauth: JsonObject? = null,
 )
 
 @Serializable

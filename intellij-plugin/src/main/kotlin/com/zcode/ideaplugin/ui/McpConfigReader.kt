@@ -1,9 +1,11 @@
 package com.zcode.ideaplugin.ui
 
 import com.zcode.ideaplugin.protocol.OfficialMcpAuth
+import com.zcode.ideaplugin.protocol.model.McpServerSpec
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.boolean
+import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
@@ -12,12 +14,16 @@ import java.io.File
 import java.nio.file.Files
 
 /**
- * MCP 服务器磁盘配置读取器（设置页「MCP 列表」数据源之一）
+ * MCP 服务器磁盘配置读取器（设置页「MCP 列表」与会话注入面数据源）
  *
  * 三来源合并（先到先得，全局优先）：
  *   user    ~/.zcode/cli/config.json 的 mcp.servers 节点（标准配置位置，已实验验证）
- *   project 项目根 zcode.json / .zcode/config.json 的 mcp.servers（CLI 项目配置发现路径）
+ *   project 项目配置：对齐 CLI getProjectConfigDirectories（自 base 向上遇到 .git 即停，
+ *           未遇到只看 base）；目录内 .zcode/config.json 高于 zcode.json，更深目录高于祖先
  *   plugin  ~/.zcode/cli/plugins 下各插件根的 .mcp.json（标准 MCP 格式 mcpServers）
+ *
+ * 旧版回退（对齐 CLI fallbackPaths）：主文件 mcp.servers 为空/缺失时，用户级读
+ * ~/.agents/mcp.json、项目 base 级读 base/.agents/mcp.json 的顶层 mcpServers。
  *
  * 连接状态/toolCount 不在配置里 —— 由 handleListMcpServers 调 RPC mcp/list 按名合并。
  */
@@ -69,15 +75,25 @@ object McpConfigReader {
         val home = System.getProperty("user.home") ?: return emptyList()
         val result = LinkedHashMap<String, McpServerInfo>()
 
-        // 1. 全局
+        // 1. 全局（CLI 语义：user 覆盖 project）
         val globalConfig = File(home, ".zcode/cli/config.json")
-        parseConfigServers(globalConfig, "mcp", "servers", scope = "user", pluginName = null, out = result)
+        parseMcpConfig(
+            globalConfig, scope = "user", pluginName = null,
+            fallback = File(home, ".agents/mcp.json"), out = result,
+        )
 
-        // 2. 项目级（CLI 发现路径：zcode.json 与 .zcode/config.json）
+        // 2. 项目级（配置目录发现对齐 CLI；读取顺序=优先级从高到低）
         if (!projectBasePath.isNullOrBlank()) {
             val base = File(projectBasePath)
-            parseConfigServers(File(base, "zcode.json"), "mcp", "servers", scope = "project", pluginName = null, out = result)
-            parseConfigServers(File(base, ".zcode/config.json"), "mcp", "servers", scope = "project", pluginName = null, out = result)
+            projectConfigDirectories(base).forEachIndexed { index, dir ->
+                // CLI 的 fallbackPaths 只挂在 base/.zcode/config.json 这个槽位
+                parseMcpConfig(
+                    File(dir, ".zcode/config.json"), scope = "project", pluginName = null,
+                    fallback = if (index == 0) File(base, ".agents/mcp.json") else null,
+                    out = result,
+                )
+                parseMcpConfig(File(dir, "zcode.json"), scope = "project", pluginName = null, out = result)
+            }
         }
 
         // 3. 插件贡献（.mcp.json 标准格式）
@@ -86,23 +102,55 @@ object McpConfigReader {
         return result.values.toList()
     }
 
-    /** 解析 config 形态文件：servers 节点路径形如 mcp.servers（嵌套键） */
-    private fun parseConfigServers(
+    /**
+     * 配置目录发现（CLI getProjectConfigDirectories 的镜像）：自 base 逐级向上收集，
+     * 遇到含 .git（目录或文件）的目录即停；全程无 .git 只返回 base 本身（不扫祖先）。
+     * 返回顺序按读取优先级：base（最深）→ 根目录（祖先）。
+     */
+    private fun projectConfigDirectories(base: File): List<File> {
+        val dirs = ArrayList<File>()
+        var current: File? = base.absoluteFile
+        while (current != null) {
+            dirs.add(current)
+            val marker = File(current, ".git")
+            if (marker.isDirectory || marker.isFile) return dirs
+            current = current.parentFile
+        }
+        return listOf(base.absoluteFile)
+    }
+
+    /** 解析 config 形态文件（mcp.servers）；为空/缺失时按 CLI fallbackPaths 读旧版 mcpServers */
+    private fun parseMcpConfig(
         file: File,
-        vararg nodePath: String,
         scope: String,
         pluginName: String?,
         out: MutableMap<String, McpServerInfo>,
+        fallback: File? = null,
     ) {
-        val root = readJson(file) ?: return
-        var node: kotlinx.serialization.json.JsonElement? = root
-        for (key in nodePath) {
-            node = node?.let { runCatching { it.jsonObject[key] }.getOrNull() } ?: return
+        val servers = runCatching { readJson(file)?.get("mcp")?.jsonObject?.get("servers")?.jsonObject }
+            .getOrNull()
+        if (servers != null && servers.isNotEmpty()) {
+            mergeServers(servers, scope, pluginName, file.absolutePath, out)
+            return
         }
-        val servers = runCatching { node?.jsonObject }.getOrNull() ?: return
+        if (fallback != null) {
+            val legacy = runCatching { readJson(fallback)?.get("mcpServers")?.jsonObject }.getOrNull()
+            if (legacy != null && legacy.isNotEmpty()) {
+                mergeServers(legacy, scope, pluginName, fallback.absolutePath, out)
+            }
+        }
+    }
+
+    private fun mergeServers(
+        servers: JsonObject,
+        scope: String,
+        pluginName: String?,
+        configPath: String,
+        out: MutableMap<String, McpServerInfo>,
+    ) {
         servers.forEach { (name, cfg) ->
             if (name in out) return@forEach
-            val info = parseServerEntry(name, cfg, scope, pluginName, file.absolutePath) ?: return@forEach
+            val info = parseServerEntry(name, cfg, scope, pluginName, configPath) ?: return@forEach
             out[name] = info
         }
     }
@@ -218,6 +266,88 @@ object McpConfigReader {
             }.toMap()
         }
         return emptyMap()
+    }
+
+    // ============ 会话注入面（session/create 顶层 mcpServers） ============
+
+    /**
+     * 磁盘配置的用户/项目级 enabled 服务器 → 会话注入 spec（顺序稳定=scan 顺序）。
+     * CLI 把显式 mcpServers 当完整覆盖配置（不合并磁盘与项目配置），所以必须把磁盘
+     * 配置里的用户/项目级服务器一并带上，否则插件会话中用户/项目级 MCP（如
+     * magpie-memory）全部丢失。
+     */
+    fun sessionSpecs(workspacePath: String): List<McpServerSpec> =
+        scan(workspacePath)
+            .filter { it.enabled && (it.scope == "user" || it.scope == "project") }
+            .mapNotNull { toSessionSpec(it, workspacePath) }
+
+    /**
+     * 单条磁盘配置 → McpServerSpec：仅 enabled 且 scope 为 user/project 的条目参与注入
+     * （plugin 由 CLI 自己加载，host/runtime 是运行时合成条目）。scope 按来源映射：
+     * user→"user"，project→"workspace"（走工作区可信门控，不得伪装成 user 绕过）。
+     * 占位符按 [substitute] 替换；raw 可选字段校验后透传，未配置 isolation 传 null
+     * （省略 wire 键，沿用 CLI 默认而非 spec 默认值 "session"）。
+     */
+    fun toSessionSpec(s: McpServerInfo, workspacePath: String): McpServerSpec? {
+        if (!s.enabled) return null
+        if (s.scope != "user" && s.scope != "project") return null
+        fun sub(v: String) = substitute(s, workspacePath, v)
+        val raw = s.raw
+        val isolation = str(raw?.get("isolation"))?.takeIf { it == "session" || it == "workspace" }
+        val alwaysLoad = runCatching { raw?.get("alwaysLoad")?.jsonPrimitive?.booleanOrNull }.getOrNull()
+        val timeoutMs = str(raw?.get("timeoutMs"))?.toLongOrNull()?.takeIf { it > 0 }
+        val protocolVersion = str(raw?.get("protocolVersion"))
+            ?.takeIf { it == "auto" || it == "legacy" || it == "2026-07-28" }
+        val oauth = raw?.get("oauth") as? JsonObject
+        val mappedScope = if (s.scope == "project") "workspace" else "user"
+
+        return if (s.transport == "stdio") {
+            val command = s.command ?: return null
+            McpServerSpec(
+                name = s.name,
+                command = sub(command),
+                args = s.args.map { sub(it) },
+                env = s.envValues.entries.associate { (k, v) -> k to sub(v) },
+                isolation = isolation,
+                timeoutMs = timeoutMs,
+                scope = mappedScope,
+                alwaysLoad = alwaysLoad,
+                cwd = normalizedProjectCwd(s, s.cwd?.let { sub(it) }),
+                protocolVersion = protocolVersion,
+            )
+        } else {
+            val url = s.url ?: return null
+            McpServerSpec(
+                name = s.name,
+                command = null,
+                type = if (s.transport == "sse") "sse" else "http",
+                url = sub(url),
+                headers = s.headerValues.entries.associate { (k, v) -> k to sub(v) },
+                isolation = isolation,
+                timeoutMs = timeoutMs,
+                scope = mappedScope,
+                alwaysLoad = alwaysLoad,
+                protocolVersion = protocolVersion,
+                oauth = oauth,
+            )
+        }
+    }
+
+    /**
+     * CLI normalizeProjectMcpServer 的镜像：项目级 stdio 的 cwd 缺省 "."、相对路径
+     * 按配置文件所在基准目录展开（.zcode/config.json 与 .agents/mcp.json 的基准=其上级
+     * 目录）；不归一的话显式注入会落到会话 cwd 而非 CLI 原本的行为。
+     */
+    private fun normalizedProjectCwd(s: McpServerInfo, resolvedCwd: String?): String? {
+        if (s.scope != "project") return resolvedCwd
+        val parent = File(s.configPath).parentFile
+        val baseDir = if (parent?.name == ".zcode" || parent?.name == ".agents") parent.parentFile else parent
+        if (baseDir == null) return resolvedCwd
+        if (!resolvedCwd.isNullOrBlank() && (File(resolvedCwd).isAbsolute || resolvedCwd.startsWith("/"))) {
+            return resolvedCwd
+        }
+        val rel = resolvedCwd?.takeIf { it.isNotBlank() } ?: "."
+        return if (rel == ".") baseDir.absolutePath else File(baseDir, rel).toPath().normalize().toString()
     }
 
     // ============ 协议参数转换（mcp/list 显式传参） ============

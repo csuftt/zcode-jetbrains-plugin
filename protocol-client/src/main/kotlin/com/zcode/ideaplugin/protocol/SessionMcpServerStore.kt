@@ -3,7 +3,10 @@ package com.zcode.ideaplugin.protocol
 import com.zcode.ideaplugin.protocol.model.McpServerSpec
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.buildJsonArray
 import kotlinx.serialization.json.buildJsonObject
@@ -76,7 +79,9 @@ internal object SessionMcpServerStore {
     }
 
     // ───────────────────────── JSON 形状 ─────────────────────────
-    // {"<sessionId>":[{name,command,args[],env:[{name,value}],isolation?,timeoutMs?,scope?,alwaysLoad?},...]}
+    // {"<sessionId>":[{name,command,args[],env:[{name,value}],cwd?,isolation?,timeoutMs?,
+    //   protocolVersion?,scope?,alwaysLoad?},...]}；http/sse 条目为
+    // {name,type,url,headers:[{name,value}],oauth?,isolation?,timeoutMs?,protocolVersion?,scope?,alwaysLoad?}
 
     private fun readRoot(): Map<String, JsonArray> {
         val f = storeFile()
@@ -101,24 +106,38 @@ internal object SessionMcpServerStore {
     }
 
     /**
-     * 编码落盘（规格保全量，含 3.17.x scope/alwaysLoad）。磁盘档案不按代际/内容探测
-     * 裁剪——wire 面统一在 ZCodeProtocolClient.mcpServersJson 收口（缺陷HH 代际 +
-     * 缺陷HO 内容探测），这里裁了会让 CLI 在新旧间切换时丢信息、回不去。
+     * 编码落盘（规格保全量，含 3.17.x scope/alwaysLoad/cwd 与 http/sse 形态）。磁盘档案
+     * 不按代际/内容探测裁剪——wire 面统一在 ZCodeProtocolClient.mcpServersJson 收口
+     * （缺陷HH 代际 + 缺陷HO 内容探测），这里裁了会让 CLI 在新旧间切换时丢信息、回不去。
      */
     private fun encodeServers(servers: List<McpServerSpec>): JsonArray = buildJsonArray {
         servers.forEach { s ->
             add(buildJsonObject {
                 put("name", s.name)
-                put("command", s.command)
-                put("args", JsonArray(s.args.map { kotlinx.serialization.json.JsonPrimitive(it) }))
-                put("env", JsonArray(s.env.map { (k, v) ->
-                    buildJsonObject {
-                        put("name", k)
-                        put("value", v)
-                    }
-                }))
+                if (s.url != null || s.type != null) {
+                    put("type", if (s.type == "sse") "sse" else "http")
+                    s.url?.let { put("url", it) }
+                    put("headers", JsonArray(s.headers.map { (k, v) ->
+                        buildJsonObject {
+                            put("name", k)
+                            put("value", v)
+                        }
+                    }))
+                    s.oauth?.let { put("oauth", it) }
+                } else {
+                    s.command?.let { put("command", it) }
+                    put("args", JsonArray(s.args.map { JsonPrimitive(it) }))
+                    put("env", JsonArray(s.env.map { (k, v) ->
+                        buildJsonObject {
+                            put("name", k)
+                            put("value", v)
+                        }
+                    }))
+                    s.cwd?.let { put("cwd", it) }
+                }
                 s.isolation?.let { put("isolation", it) }
                 s.timeoutMs?.let { put("timeoutMs", it) }
+                s.protocolVersion?.let { put("protocolVersion", it) }
                 s.scope?.let { put("scope", it) }
                 s.alwaysLoad?.let { put("alwaysLoad", it) }
             })
@@ -127,19 +146,66 @@ internal object SessionMcpServerStore {
 
     private fun decodeServers(arr: JsonArray): List<McpServerSpec> = arr.map { el ->
         val o = el.jsonObject
-        McpServerSpec(
-            name = o["name"]!!.jsonPrimitive.content,
-            command = o["command"]!!.jsonPrimitive.content,
-            args = o["args"]?.jsonArray?.map { it.jsonPrimitive.content } ?: emptyList(),
-            env = o["env"]?.jsonArray?.mapNotNull { e ->
+        val name = o["name"]!!.jsonPrimitive.content
+        val type = optString(o, "type")
+        val url = optString(o, "url")
+        // 旧档案只有 stdio 形态（带 command、无 type/url），按缺键自然走 stdio 分支
+        if (url != null || type != null) {
+            McpServerSpec(
+                name = name,
+                command = null,
+                type = if (type == "sse") "sse" else "http",
+                url = url,
+                headers = decodeStringMap(o["headers"]),
+                isolation = optString(o, "isolation"),
+                timeoutMs = optString(o, "timeoutMs")?.toLongOrNull(),
+                scope = optString(o, "scope"),
+                alwaysLoad = optBoolean(o, "alwaysLoad"),
+                protocolVersion = optString(o, "protocolVersion"),
+                oauth = o["oauth"] as? JsonObject,
+            )
+        } else {
+            McpServerSpec(
+                name = name,
+                command = optString(o, "command"),
+                args = o["args"]?.jsonArray?.mapNotNull { primitiveString(it) } ?: emptyList(),
+                env = decodeStringMap(o["env"]),
+                isolation = optString(o, "isolation"),
+                timeoutMs = optString(o, "timeoutMs")?.toLongOrNull(),
+                scope = optString(o, "scope"),
+                alwaysLoad = optBoolean(o, "alwaysLoad"),
+                cwd = optString(o, "cwd"),
+                protocolVersion = optString(o, "protocolVersion"),
+            )
+        }
+    }
+
+    private fun optString(o: JsonObject, key: String): String? = primitiveString(o[key])
+
+    private fun optBoolean(o: JsonObject, key: String): Boolean? {
+        val el = o[key] ?: return null
+        if (el is JsonNull) return null
+        return runCatching { el.jsonPrimitive.booleanOrNull }.getOrNull()
+    }
+
+    private fun primitiveString(el: JsonElement?): String? {
+        if (el == null || el is JsonNull) return null
+        return runCatching { el.jsonPrimitive.content }.getOrNull()
+    }
+
+    /** headers/env 兼容 [{name,value}] 数组（写入形态）与 {K:V} 对象 */
+    private fun decodeStringMap(element: JsonElement?): Map<String, String> {
+        if (element == null || element is JsonNull) return emptyMap()
+        runCatching {
+            return element.jsonObject.entries.associate { (k, v) -> k to (primitiveString(v) ?: "") }
+        }
+        runCatching {
+            return element.jsonArray.mapNotNull { e ->
                 val eo = e.jsonObject
-                val n = eo["name"]?.jsonPrimitive?.content ?: return@mapNotNull null
-                n to (eo["value"]?.jsonPrimitive?.content ?: "")
-            }?.toMap() ?: emptyMap(),
-            isolation = o["isolation"]?.jsonPrimitive?.content,
-            timeoutMs = o["timeoutMs"]?.jsonPrimitive?.content?.toLongOrNull(),
-            scope = o["scope"]?.jsonPrimitive?.content,
-            alwaysLoad = o["alwaysLoad"]?.jsonPrimitive?.booleanOrNull,
-        )
+                val n = primitiveString(eo["name"]) ?: return@mapNotNull null
+                n to (primitiveString(eo["value"]) ?: "")
+            }.toMap()
+        }
+        return emptyMap()
     }
 }
