@@ -254,12 +254,25 @@ class ZCodeServiceImpl(private val project: Project) : ZCodeService, com.intelli
 
     private val lock = ReentrantLock()
 
+    /** 进程级 Browser Extension Bridge：跨项目窗口共享一个扩展连接 registry。 */
+    private val browserExtensionBridge = com.zcode.ideaplugin.ui.BrowserExtensionBridgeServer(
+        authToken = com.zcode.ideaplugin.ui.BrowserExtensionInstaller.bridgeToken(),
+        logger = { message -> log.info(message) },
+    )
+
     /** 所有已注册面板（多标签页，每个标签一个）*/
     private val panels = java.util.concurrent.CopyOnWriteArrayList<ZCodeToolWindowPanel>()
 
     /** 当前激活面板（标签切换时更新；外部推送与 askUser fallback 的目标）*/
     @Volatile
     private var activePanel: ZCodeToolWindowPanel? = null
+
+    // ============ 冷启动待投递文本（激活面板尚未创建时的接力队列）============
+    // 工具窗冷启动/隐藏时 pushTextToInput 先 show()，面板创建与前端挂载是异步的：
+    // 无激活面板期间文本先落服务级队列，激活面板就绪/切换时转交面板级待投递队列
+    // （ZCodeToolWindowPanel.offerPendingTextToInput），再等 frontendReady 冲刷。
+    private val pendingTextInputLock = Any()
+    private var pendingTextInputs: List<String> = emptyList()
 
     // ============ 全局共享内嵌浏览器（跨会话标签，协议单一 idea-iab）============
     @Volatile
@@ -583,9 +596,15 @@ class ZCodeServiceImpl(private val project: Project) : ZCodeService, com.intelli
                     notifyTurnEndIfWanted(event)
                 }
             }
-            val executor = com.zcode.ideaplugin.ui.ZCodeBrowserExecutor(project)
+            runCatching { browserExtensionBridge.start() }
+                .onFailure { log.warn("[browser-extension-bridge] start failed: ${it.message}") }
+            // 解包随包扩展（~/.zcgui/browser-extension），不等用户点设置页按钮：
+            // 装上插件/重启 IDE 后扩展目录即就位；旧目录 ~/.zcode/cli/browser-extension 不再触碰。
+            runCatching { com.zcode.ideaplugin.ui.BrowserExtensionInstaller.unpack() }
+                .onFailure { log.warn("[browser-extension] auto unpack failed: ${it.message}") }
+            val executor = com.zcode.ideaplugin.ui.ZCodeBrowserExecutor(project, browserExtensionBridge)
             browserExecutor = executor
-            c.browserListHandler = { executor.listBrowsers() }
+            c.browserListHandler = { params -> executor.listBrowsers(params) }
             c.browserExecuteHandler = { params -> executor.execute(params) }
             browserHandlerRegistered = true
             log.info("[browser-use] host handlers bound (interaction/browserList + browserExecute)")
@@ -960,7 +979,15 @@ class ZCodeServiceImpl(private val project: Project) : ZCodeService, com.intelli
 
     override fun registerPanel(panel: ZCodeToolWindowPanel) {
         if (panel !in panels) panels.add(panel)
-        if (activePanel == null) activePanel = panel
+        if (activePanel == null) {
+            activePanel = panel
+            // 冷启动多标签恢复会连续注册多个面板，推迟到当前 EDT 批次结束再按最终
+            // activePanel 冲刷，避免把待投递文本交给先注册的非激活懒加载标签
+            com.intellij.openapi.application.ApplicationManager.getApplication().invokeLater {
+                if (project.isDisposed) return@invokeLater
+                flushPendingTextInputs()
+            }
+        }
     }
 
     override fun unregisterPanel(panel: ZCodeToolWindowPanel) {
@@ -971,7 +998,34 @@ class ZCodeServiceImpl(private val project: Project) : ZCodeService, com.intelli
     }
 
     override fun setActivePanel(panel: ZCodeToolWindowPanel) {
-        activePanel = panel
+        synchronized(pendingTextInputLock) { activePanel = panel }
+        flushPendingTextInputs()
+    }
+
+    override fun offerTextToInput(text: String) {
+        if (text.isEmpty()) return
+        var direct: ZCodeToolWindowPanel? = null
+        synchronized(pendingTextInputLock) {
+            val p = activePanel
+            if (p != null) {
+                direct = p
+            } else {
+                pendingTextInputs = pendingTextInputs + text
+            }
+        }
+        direct?.offerPendingTextToInput(text)
+    }
+
+    /** 服务级冷启动队列转交当前激活面板（面板内部再按 frontendReady 排队/直推）*/
+    private fun flushPendingTextInputs() {
+        val target = activePanel ?: return
+        val queued = synchronized(pendingTextInputLock) {
+            if (pendingTextInputs.isEmpty()) return
+            val out = pendingTextInputs
+            pendingTextInputs = emptyList()
+            out
+        }
+        queued.forEach { target.offerPendingTextToInput(it) }
     }
 
     override fun getActivePanel(): ZCodeToolWindowPanel? = activePanel
@@ -1096,12 +1150,15 @@ class ZCodeServiceImpl(private val project: Project) : ZCodeService, com.intelli
     }
 
     override fun dispose() {
-        // 项目级服务销毁：先停协议客户端（杀 app-server 进程树）。
+        // 项目级服务销毁：先停协议客户端（杀 app-server 进程树），再断开本项目服务持有的扩展桥。
         // 不停的后果（2026-08-24 实战）：正在执行的回合在无 UI 监督的僵尸进程上自主
         // 续跑，其反向请求打到已 dispose 的容器（browser-use 全废），事件仍被转发、
         // 污染重开项目后的 webview（同会话双流交错）
         try { shutdown() } catch (e: Exception) {
             log.warn("Failed to stop protocol client on project dispose: ${e.message}")
+        }
+        try { browserExtensionBridge.stop() } catch (e: Exception) {
+            log.warn("Failed to stop browser extension bridge: ${e.message}")
         }
         // 从宿主探针聚合集中摘除（先于释放浏览器实例）
         activeInstances.remove(this)

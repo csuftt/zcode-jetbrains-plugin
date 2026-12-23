@@ -12,8 +12,9 @@ import com.zcode.ideaplugin.protocol.relay.ChannelCodec
 import com.zcode.ideaplugin.protocol.relay.JdkWebSocketTransportFactory
 import com.zcode.ideaplugin.protocol.relay.Relay
 import com.zcode.ideaplugin.protocol.relay.RelayClient
-import com.zcode.ideaplugin.protocol.relay.RelayCredentials
 import com.zcode.ideaplugin.protocol.relay.RelayCrypto
+import com.zcode.ideaplugin.protocol.relay.RelayCredentials
+import com.zcode.ideaplugin.protocol.relay.RelayHttpApi
 import com.zcode.ideaplugin.protocol.relay.RelayState
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
@@ -65,6 +66,9 @@ class ZCodeRemoteService : Disposable {
     @Volatile private var lastQrUrl: String? = null
     @Volatile private var lastError: String? = null
 
+    /** 最近一次 connect 用的代理 selector（unpair 的 deleteDevice HTTP 复用同源代理） */
+    @Volatile private var lastProxySelector: java.net.ProxySelector? = null
+
     val deviceName: String
         get() = "ZCode JetBrains (${com.intellij.openapi.application.ApplicationInfo.getInstance().versionName})"
 
@@ -91,17 +95,24 @@ class ZCodeRemoteService : Disposable {
         // 读不到时 QR URL 不带该参数（实测 H5 正常加载），auth_init 仍走兜底常量
         val detectedAppVersion = resolveHostAppVersion()
         val hostAppVersion = detectedAppVersion ?: Relay.APP_VERSION
-        // relay WS 由插件进程直发：代理环境下直连不通，须显式挂共享 setting.json 的
-        // 代理（与官方客户端同源三键；noProxy 后缀匹配内建于 selector，额度 monitor
+        // relay WS/HTTP 由插件进程直发：代理环境下直连不通，须显式挂共享 setting.json
+        // 的代理（与官方客户端同源三键；noProxy 后缀匹配内建于 selector，额度 monitor
         // HTTP 同规则）。重连复用同一 factory 实例，selector 无需重建
         val proxySelector = com.zcode.ideaplugin.protocol.ProxyConfigStore.read().let { proxyConfig ->
             log.info("remote relay proxy: ${proxyConfig.logSummary}")
             proxyConfig.toJavaProxySelector()
         }
+        lastProxySelector = proxySelector
+        // V2（2026-12-14 随官方 4.2.0 迁移）：注册/token 走 HTTP（RelayHttpApi），WS
+        // 握手带短时设备 token；JWT 取自 CLI credentials.json 的 zcodejwttoken（每次
+        // connect 现取，CLI 后台轮换后自然跟上）。JWT 缺失 = 官方 auth-required 语义，
+        // RelayClient 直接停机，UI 提示先登录
         val relayClient = RelayClient(
             config = RelayClient.RelayConfig(deviceName = deviceName.take(64), appVersion = hostAppVersion),
             credentials = credentials,
+            jwtProvider = ::readRelayJwt,
             transportFactory = JdkWebSocketTransportFactory(proxySelector),
+            httpApi = RelayHttpApi(proxySelector = proxySelector),
         )
         relayClient.onDeviceRegistered = { updated ->
             saveCredentials(updated)
@@ -223,9 +234,20 @@ class ZCodeRemoteService : Disposable {
         }
     }
 
-    /** 清除配对（凭据重置为全新设备，下次 connect 重新注册） */
+    /** 清除配对（V2：服务端设备记录一并删除（官方换号/重置同语义）+ 本地凭据重置，
+     *  下次 connect 全新注册） */
     @Synchronized
     fun unpair(): JsonObject {
+        // 服务端删旧设备（尽力而为）：JWT 读不到（未登录）或失败只记日志——残留
+        // 记录由服务端清理策略兜底，不阻断本地重置
+        val sid = client?.credentials?.deviceSid
+        val jwt = readRelayJwt()
+        if (sid != null && jwt != null) {
+            runCatching {
+                RelayHttpApi(proxySelector = lastProxySelector).deleteDevice(jwt, sid)
+                log.info("remote device deleted on relay: $sid")
+            }.onFailure { log.warn("remote device delete failed (ignored): ${it.message}") }
+        }
         disconnect()
         PasswordSafe.instance.set(credentialAttributes(), null)
         log.info("remote credentials cleared")
@@ -332,6 +354,8 @@ class ZCodeRemoteService : Disposable {
                           runningSessionIds.remove(sessionId) != null
                       }
         if (!changed) return
+        // 相位真实翻转 → 任务行缓存失效（readTree/listTaskList 行内 status 随相位变）
+        runCatching { handlers.invalidateTaskRowsCache() }
         // 标签「●」/「✔」视觉同步（缺陷HI）：本汇点覆盖 legacy turn.* 与 v4 turnHeader
         // 帧扫描两路，且不受面板 subscribedSessions 闸门/线程竞态影响——本地回合、
         // 其他标签发送、手机远程驱动都能让绑定该会话的标签实时亮灭
@@ -552,6 +576,7 @@ class ZCodeRemoteService : Disposable {
         if (payload["kind"]?.jsonPrimitive?.contentOrNull == "snapshot") return
         val deltas = payload["deltas"]?.jsonArray ?: return
         var running: Boolean? = null
+        var seenRow: String? = null
         for (el in deltas) {
             val op = el as? JsonObject ?: continue
             if (op["op"]?.jsonPrimitive?.contentOrNull != "row.appended" &&
@@ -560,6 +585,12 @@ class ZCodeRemoteService : Disposable {
             val row = op["row"]?.jsonObject ?: continue
             if (row["kind"]?.jsonPrimitive?.contentOrNull != "turnHeader") continue
             running = row["state"]?.jsonPrimitive?.contentOrNull == "running"
+            seenRow = "${op["op"]?.jsonPrimitive?.contentOrNull}/${row["state"]?.jsonPrimitive?.contentOrNull}"
+        }
+        // 诊断日志（缺陷IX 第五轮后首轮实锤：4.2.0 CLI 下 completed 帧 state 相位未实时
+        // 清理，靠 5min 探针兜底=首页转圈 5 分钟；turnHeader 每回合至多两条，INFO 合规）
+        if (seenRow != null) {
+            log.info("[turn-phase] scan session=$sessionId row=$seenRow -> running=$running (inSet=${runningSessionIds.containsKey(sessionId)})")
         }
         // 同帧多行取最后一个 turnHeader（理论少见，防御）；null=本帧无相位变化
         running?.let { onSessionTurnPhase(sessionId, it) }
@@ -783,8 +814,10 @@ class ZCodeRemoteService : Disposable {
 
     /** 纠偏候选门槛（缺陷EH）：事件集合判 running 且条目超过此时长无相位刷新才值得问。
      *  条目时刻只在相位翻转时刷新（单 step 长回合不刷新），超门槛≠已结束——probe 复核
-     *  权威兜底，无误清（projection.status=running 则续期条目） */
-    private val STALE_RUNNING_RECHECK_MS = 5 * 60_000L
+     *  权威兜底，无误清（projection.status=running 则续期条目）。4.2.0 CLI 下 turnHeader
+     *  完成帧的实时扫描失灵（2026-12-14 真机：首页转圈 5min 才被旧阈值纠正），压到 60s
+     *  ——probe 有 60s/会话节流，长回合每分钟一次 messageLimit=1 轻读可接受 */
+    private val STALE_RUNNING_RECHECK_MS = 60_000L
 
     /** 复核确认仍在运行的会话（sessionId → 确认时刻）。独立于 runningSessionIds
      * （事件喂源）：probe 单向捞回、不纠偏——事件说 running 而查询说 idle 时信事件
@@ -865,19 +898,29 @@ class ZCodeRemoteService : Disposable {
             runCatching {
                 val obj = json.parseToJsonElement(payload).jsonObject
                 fun str(key: String) = obj[key]?.jsonPrimitive?.content
-                val mid = str("deviceMid"); val sid = str("deviceSid"); val hash = str("passHash")
-                if (!mid.isNullOrBlank() && !hash.isNullOrBlank()) {
-                    return RelayCredentials(deviceMid = mid, deviceSid = sid, passHash = hash)
+                val mid = str("deviceMid"); val sid = str("deviceSid")
+                // V2 起只要求 mid（passHash 体系废弃；旧存量里的 hash 值读出来也不再用）
+                if (!mid.isNullOrBlank()) {
+                    return RelayCredentials(deviceMid = mid, deviceSid = sid, passHash = str("passHash") ?: "")
                 }
             }.onFailure { log.warn("remote credentials parse failed: ${it.message}") }
         }
-        val password = RelayCrypto.createPassword()
         return RelayCredentials(
             deviceMid = "idea-" + java.util.UUID.randomUUID().toString().replace("-", ""),
             deviceSid = null,
-            passHash = RelayCrypto.createPassHash(password),
+            passHash = "",
         )
     }
+
+    /**
+     * V2 relay 鉴权 JWT：CLI credentials.json 的 zcodejwttoken（解密管道与
+     * AccountProviderBridge 同源）。每次 connect 现取——CLI 后台会轮换该 token，
+     * 缓存旧值会 401（auth-required 停机语义见 RelayClient.connect）。
+     */
+    private fun readRelayJwt(): String? = runCatching {
+        com.zcode.ideaplugin.protocol.AccountProviderBridge
+            .readCredentialEntries()["zcodejwttoken"]
+    }.getOrNull()?.takeIf { it.isNotBlank() }
 
     private fun saveCredentials(credentials: RelayCredentials) {
         val payload = buildJsonObject {

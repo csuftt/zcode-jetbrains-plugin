@@ -40,6 +40,7 @@ import com.zcode.ideaplugin.ZCodeBundle
 import com.zcode.ideaplugin.ZCodeIcons
 import com.zcode.ideaplugin.action.pushRefs
 import com.zcode.ideaplugin.action.pushTextToInput
+import com.zcode.ideaplugin.htmlpreview.HtmlPreviewFileEditorProvider
 import com.zcode.ideaplugin.ui.ZCodeToolWindowFactory
 import com.zcode.ideaplugin.zCodeService
 import com.zcode.kb.core.KbContent
@@ -1177,7 +1178,7 @@ class KnowledgeToolWindowPanel(private val project: Project) : JPanel(BorderLayo
     }
 
     /**
-     * 打开分流：html→IDE 内置预览（用户指定）；其余先 `openFile` 交给 IDE 自选编辑器
+     * 打开分流：html→启用时走 ZC-GUI 渲染预览，否则走 IDE 内置预览；其余先 `openFile` 交给 IDE 自选编辑器
      * （word/pdf 插件生态），**返回空编辑器（如未装 excel 插件的 xls——真机：静默无反应）
      * 兜底落系统默认应用**；VFS 找不到文件同样落系统应用。
      */
@@ -1219,19 +1220,31 @@ class KnowledgeToolWindowPanel(private val project: Project) : JPanel(BorderLayo
     }
 
     /**
-     * IDE 内置预览（Browser Preview，JCEF 渲染 + 右上角浏览器切换）：复刻包私有
-     * OpenHtmlInEmbeddedBrowserAction 的路径——WebPreviewVirtualFile(wrap 原文件 +
-     * file:// Url) 交给 FileEditorManager，WebPreviewEditorProvider（editorTypeId=
-     * web-preview-editor）负责创建编辑器，tab 标题自动带「的预览」。构造失败降级
-     * 源码打开（provider 缺席的精简发行版仍可用）。
+     * 优先使用已启用的 ZC-GUI HTML 渲染编辑器。若功能关闭或文件在开启功能前已经打开，
+     * 沿用 IDE 内置 Browser Preview：将 WebPreviewVirtualFile 交给 FileEditorManager。
+     * 内置预览构造失败时降级源码打开。
      */
     private fun openHtmlPreview(vf: com.intellij.openapi.vfs.VirtualFile) {
+        val editorManager = FileEditorManager.getInstance(project)
+        try {
+            val provider = HtmlPreviewFileEditorProvider()
+            if (provider.accept(project, vf)) {
+                editorManager.openFile(vf, true)
+                val editorTypeId = provider.getEditorTypeId()
+                if (editorManager.getComposite(vf)?.allProviders?.any { it.editorTypeId == editorTypeId } == true) {
+                    editorManager.setSelectedEditor(vf, editorTypeId)
+                    return
+                }
+            }
+        } catch (ex: Exception) {
+            log.warn("Knowledge Base: ZC-GUI html preview open failed: ${ex.message}")
+        }
         try {
             val previewFile = WebPreviewVirtualFile(vf, Urls.newLocalFileUrl(vf))
-            FileEditorManager.getInstance(project).openFile(previewFile, true)
+            editorManager.openFile(previewFile, true)
         } catch (ex: Exception) {
             log.warn("Knowledge Base: html preview open failed, fallback to source: ${ex.message}")
-            FileEditorManager.getInstance(project).openFile(vf, true)
+            editorManager.openFile(vf, true)
         }
     }
 
@@ -1657,7 +1670,7 @@ class KnowledgeToolWindowPanel(private val project: Project) : JPanel(BorderLayo
     // ───────────────────────── renderer ─────────────────────────
 
     /**
-     * 条目图标。办公文档四类（doc·docx/xls·xlsx/pdf/mhtml）**无条件用插件维护的矢量
+     * 条目图标。办公文档（doc·docx/xls·xlsx/pptx/pdf/mhtml）**无条件用插件维护的矢量
      * 徽标**（SVG，任意缩放锐利）——真机五版实证：word 插件把 docx 判成 icon 为三横线
      * 样式的类型（独立资源 icon），判型/实例比较/引用比较均不可靠。其余扩展名走平台/
      * 插件判型（md→Markdown 等，与项目视图一致）。判型必须用**源文件名**（带扩展名，
@@ -1667,6 +1680,7 @@ class KnowledgeToolWindowPanel(private val project: Project) : JPanel(BorderLayo
         return when (e.fileExt.lowercase()) {
             ".docx", ".doc" -> kbIcon("kb-docx.svg")
             ".xls", ".xlsx" -> kbIcon("kb-xls.svg")
+            ".pptx" -> kbIcon("kb-pptx.svg")
             ".pdf" -> kbIcon("kb-pdf.svg")
             ".mhtml", ".mht" -> AllIcons.FileTypes.Html
             else -> {

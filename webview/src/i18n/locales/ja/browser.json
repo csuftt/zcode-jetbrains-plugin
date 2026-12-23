@@ -50,5 +50,35 @@
     "tagEmpty": "アクセス痕迹のみ",
     "note": "サイズはディスク上の概算値で、ブラウザ動作中に変動します。クリア後も使用中のページはリソースを即座に再キャッシュするため、値が戻るのは正常です。Cookie は全体カウント、キャッシュ/ストレージ件数は開いているタブのみ、ディスク検出サイトは履歴データの目印です。"
   },
-  "loading": "読み込み中…"
+  "external": {"title": "Chrome / Edge 拡張機能", "hint": "ユーザーがインストールした拡張機能に接続します。通常のブラウザーをスキャンしません。", "extensionTitle": "Chrome/Edge 拡張ブリッジ", "bridgeRunning": "ローカルブリッジ起動中（ポート {{port}}）", "bridgeDown": "ローカルブリッジ未起動", "extensionDirectory": "拡張機能フォルダー: {{path}}", "unpack": "拡張機能フォルダーを準備", "openDirectory": "拡張機能フォルダーを開く", "openChrome": "Chrome 拡張機能ページ", "openEdge": "Edge 拡張機能ページ", "installGuide": "拡張機能フォルダーは自動的に準備されます。ブラウザーで拡張機能ページを開き、デベロッパーモードを有効にして上記フォルダーを読み込みます。", "refresh": "タブを更新", "tabs": "利用可能なタブ", "claim": "AI に操作を許可", "claimed": "操作中", "claiming": "操作を取得中…", "release": "ユーザーに返す", "connected": "{{browser}} {{version}} に接続（拡張 {{extVersion}}）", "disconnected": "未接続", "noSession": "タブを AI に操作させる前に、チャットでセッションを開くか新規作成してください", "unboundClaimHint": "アクティブなセッションはありません。このワークスペースの最初のセッションに引き継がれます。", "claimFailed": "タブの取得に失敗しました", "releaseFailed": "タブの返却に失敗しました", "tabCount": "{{count}} 個のタブ", "tabsEmpty": "利用可能なタブはありません", "occupiedBy": "使用中：{{owner}}", "occupied": "使用中", "occupiedHint": "このタブは別のセッションが使用中のため、認領できません", "occupiedRelease": "占有を解放", "occupiedReleaseConfirmTitle": "このタブの占有を解除しますか？", "occupiedReleaseConfirmMessage": "現在の占有者によるこのタブのブラウザー操作を中断します。タブ自体は閉じられません。", "openSession": "セッションを開く", "ownerSession": "セッション {{session}}", "ownerWorkspace": "ワークスペース {{workspace}}", "ownerFallback": "別のセッション", "nativeDebugHint": "タブをデバッグしている間、Chrome はブラウザー全体に対してネイティブのデバッグバー（単一のタブ単位ではありません）を表示します。「キャンセル」を押すと停止します。"},
+  "smartAction": {
+    "entryTip": "スマート操作：コンピューター操作スキルの送信またはブラウザタブの引き受け",
+    "title": "スマート操作",
+    "refresh": "更新",
+    "cuaTitle": "コンピューター操作",
+    "cuaDesc": "スキル名 zcgui-computer-use を送信し、AI にこのデスクトップを操作させます",
+    "cuaAction": "挿入",
+    "cuaInserted": "挿入済み",
+    "browserTabs": "ブラウザタブ",
+    "browserSettings": "ブラウザー設定",
+    "checking": "ブラウザ拡張機能を確認中…",
+    "bridgeDown": "ブラウザ拡張ブリッジが起動していません",
+    "notConnected": "接続済みの Chrome / Edge 拡張機能が見つかりません",
+    "connectHint": "ブラウザーで拡張機能を読み込み接続を保つと、ここに引き受け可能なタブが表示されます",
+    "openSettings": "ブラウザー設定を開く",
+    "tabsLoading": "タブを読み込み中…"
+  },
+  "loading": "読み込み中…",
+  "claimGuide": {
+    "single": "このスキルで、引き受けた {{browser}} タブをデバッグしてください。要望：",
+    "multi": "このスキルで、引き受けた {{browser}} タブ（{{count}} 個）をデバッグしてください。要望："
+  },
+  "session": {
+    "openSettings": "ブラウザー設定",
+    "debuggerOn": "デバッガー接続中",
+    "debuggerOff": "デバッガー未接続",
+    "unknownBrowser": "外部ブラウザー",
+    "unknownTab": "無題のタブ",
+    "bindPending": "メッセージを送信してセッションを作成すると紐付けされます"
+  }
 }

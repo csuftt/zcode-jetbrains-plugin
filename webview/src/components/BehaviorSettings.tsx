@@ -21,6 +21,10 @@
  * 的自动压缩阈值写死且无配置入口（1M 窗口约 95 万才触发），这里是插件侧的补充
  * 触发；读取方 = store 回合结束善后处（调用时取值），无消息往返。
  *
+ * 始终显示 GLM 用量（默认关闭，utils/glmQuotaDisplayConfig.ts）：悬浮窗 GLM 额度区
+ * 默认按渠道判定（bigmodel 系才显示），路由网关等实际走 GLM 的第三方渠道开启后
+ * 跳过渠道判定；读取方 = ContextRing（渲染时取值）+ store 额度轮询（每 tick 取值）。
+ *
  * 轻任务模型（独立设置卡片，utils/enhanceConfig.ts 的 enhanceModel 字段）：润色、
  * AI 提交信息、会话标题重生成三个 generateText 轻任务统一的模型配置（Kotlin 侧
  * LightTaskModels 同源解析），默认跟随会话当前所选模型，失效后端回退兜底链；
@@ -49,8 +53,16 @@
  * AI 提交信息附加要求（utils/commitPromptConfig.ts）：IDE 提交框「AI 生成提交
  * 信息」按钮的附加要求，失焦即存（内容有变化才写 kv）；追加在内置规约之后优先
  * 遵循，并自动读取本仓库近期提交主题作为风格参照。留空只用默认风格。
+ *
+ * 回复语言（默认留空=跟随对话语言）：与 ZCode 客户端 3.19+ 共享 setting.json 顶层
+ * replyLanguage（不是 persist kv）——进入行为页签拉取、保存走 IPC 直写共享文件，
+ * 插件 app-server 每个 main_turn 反向读取，桌面端同样生效。
+ *
+ * HTML 渲染预览（默认开启，Kotlin 应用级 PropertiesComponent）：进入行为页拉取快照，
+ * 开关走 setHtmlPreviewEnabled 写全局；开启且原 HTML Render 插件活跃时提示重复入口，
+ * 打开或重新打开 HTML 文件后生效。
  */
-import { useMemo, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { SettingToggle } from './SettingToggle'
 import { PlanBadge } from './PlanBadge'
@@ -65,6 +77,7 @@ import {
   readAutoCompactConfig,
   writeAutoCompactConfig,
 } from '@/utils/autoCompactConfig'
+import { readGlmQuotaDisplayConfig, writeGlmQuotaDisplayConfig } from '@/utils/glmQuotaDisplayConfig'
 import {
   SEND_TIMEOUT_SECONDS_MAX,
   SEND_TIMEOUT_SECONDS_MIN,
@@ -85,11 +98,19 @@ export function BehaviorSettings() {
   const [collapse, setCollapse] = useState(readTurnCollapseConfig)
   const [turnTokens, setTurnTokens] = useState(readTurnTokensConfig)
   const models = useStore((s) => s.models)
+  // HTML 渲染预览开关（Kotlin 应用级 PropertiesComponent，默认开启；原插件活跃时提示重复入口）
+  const htmlPreviewEnabled = useStore((s) => s.htmlPreviewEnabled)
+  const htmlPreviewToggling = useStore((s) => s.htmlPreviewToggling)
+  const htmlPreviewOriginalActive = useStore((s) => s.htmlPreviewOriginalActive)
+  const loadHtmlPreviewEnabled = useStore((s) => s.loadHtmlPreviewEnabled)
+  const setHtmlPreviewEnabled = useStore((s) => s.setHtmlPreviewEnabled)
   const [modelOpen, setModelOpen] = useState(false)
   // 提问自动继续（插件自有 persist kv 配置，默认关=一直等待回答）
   const [askUserAuto, setAskUserAuto] = useState(readAskUserAutoConfig)
   // 上下文阈值自动压缩（persist kv 配置，默认关；读取方 = store 回合结束善后处）
   const [autoCompact, setAutoCompact] = useState(readAutoCompactConfig)
+  // 始终显示 GLM 用量（persist kv 配置，默认关；读取方 = ContextRing + store 额度轮询）
+  const [glmQuotaDisplay, setGlmQuotaDisplay] = useState(readGlmQuotaDisplayConfig)
   // 阈值输入框本地态：允许编辑中间态（空串），合法整数才落配置，失焦回显
   const [autoCompactInput, setAutoCompactInput] = useState(() => String(readAutoCompactConfig().thresholdPercent))
   // 发送确认超时（persist kv 配置，默认 30s；读取方 = Kotlin handleSend）
@@ -103,6 +124,11 @@ export function BehaviorSettings() {
   // AI 提交信息附加要求（persist kv 配置，IDE 提交框 AI 按钮读取；失焦即存）
   const [commitPrompt, setCommitPrompt] = useState(readCommitPromptConfig)
   const [commitPromptSaved, setCommitPromptSaved] = useState(false)
+
+  // 进入行为页拉取一次开关快照（含原 HTML Render 活跃态）
+  useEffect(() => {
+    loadHtmlPreviewEnabled()
+  }, [loadHtmlPreviewEnabled])
 
   const saveCommitPrompt = (text: string) => {
     setCommitPrompt(text)
@@ -127,6 +153,12 @@ export function BehaviorSettings() {
     const next = { ...autoCompact, ...patch }
     setAutoCompact(next)
     writeAutoCompactConfig(next)
+  }
+
+  const updateGlmQuotaDisplay = (patch: Partial<typeof glmQuotaDisplay>) => {
+    const next = { ...glmQuotaDisplay, ...patch }
+    setGlmQuotaDisplay(next)
+    writeGlmQuotaDisplayConfig(next)
   }
 
   const updateSendTimeout = (patch: Partial<typeof sendTimeout>) => {
@@ -189,6 +221,7 @@ export function BehaviorSettings() {
 
   return (
     <>
+      <ReplyLanguageSetting />
       <section className="basic-settings__section">
         <div className="basic-settings__field-header">
           <span className="basic-settings__field-label">{t('settings.behavior.turnCollapseTitle')}</span>
@@ -253,32 +286,71 @@ export function BehaviorSettings() {
           offHint={t('settings.behavior.autoCompact.offHint')}
         />
         {autoCompact.enabled && (
-          <div className="basic-settings__path-row">
-            <span className="basic-settings__field-label">
-              {t('settings.behavior.autoCompact.thresholdLabel')}
-            </span>
-            <input
-              type="number"
-              className="basic-settings__path-input"
-              min={AUTO_COMPACT_PERCENT_MIN}
-              max={AUTO_COMPACT_PERCENT_MAX}
-              value={autoCompactInput}
-              onChange={(e) => {
-                setAutoCompactInput(e.target.value)
-                const v = Number(e.target.value)
-                if (e.target.value !== '' && Number.isInteger(v) && v >= AUTO_COMPACT_PERCENT_MIN) {
-                  updateAutoCompact({ thresholdPercent: Math.min(v, AUTO_COMPACT_PERCENT_MAX) })
-                }
-              }}
-              onBlur={() => setAutoCompactInput(String(autoCompact.thresholdPercent))}
-            />
+          <div className="basic-settings__path-rows">
+            <div className="basic-settings__path-row">
+              <span className="basic-settings__field-label">
+                {t('settings.behavior.autoCompact.thresholdLabel')}
+              </span>
+              <input
+                type="number"
+                className="basic-settings__path-input"
+                min={AUTO_COMPACT_PERCENT_MIN}
+                max={AUTO_COMPACT_PERCENT_MAX}
+                value={autoCompactInput}
+                onChange={(e) => {
+                  setAutoCompactInput(e.target.value)
+                  const v = Number(e.target.value)
+                  if (e.target.value !== '' && Number.isInteger(v) && v >= AUTO_COMPACT_PERCENT_MIN) {
+                    updateAutoCompact({ thresholdPercent: Math.min(v, AUTO_COMPACT_PERCENT_MAX) })
+                  }
+                }}
+                onBlur={() => setAutoCompactInput(String(autoCompact.thresholdPercent))}
+              />
+            </div>
+            <div className="basic-settings__path-row">
+              <span className="basic-settings__field-label">
+                {t('settings.behavior.autoCompact.modeLabel')}
+              </span>
+              <select
+                className="basic-settings__path-select"
+                value={autoCompact.mode}
+                onChange={(e) => updateAutoCompact({ mode: e.target.value === 'immediate' ? 'immediate' : 'turnEnd' })}
+              >
+                <option value="turnEnd">{t('settings.behavior.autoCompact.modeTurnEnd')}</option>
+                <option value="immediate">{t('settings.behavior.autoCompact.modeImmediate')}</option>
+              </select>
+            </div>
           </div>
         )}
         <small className="basic-settings__hint">
           <span className="codicon codicon-info" />
           <span>
-            {t(autoCompact.enabled ? 'settings.behavior.autoCompact.enabledHint' : 'settings.behavior.autoCompact.hint')}
+            {t(
+              autoCompact.enabled
+                ? (autoCompact.mode === 'immediate'
+                    ? 'settings.behavior.autoCompact.enabledHintImmediate'
+                    : 'settings.behavior.autoCompact.enabledHint')
+                : 'settings.behavior.autoCompact.hint',
+            )}
           </span>
+        </small>
+      </section>
+      <section className="basic-settings__section">
+        <div className="basic-settings__field-header">
+          <span className="basic-settings__field-label">{t('settings.behavior.glmQuotaTitle')}</span>
+        </div>
+        <SettingToggle
+          icon="codicon-graph"
+          title={t('settings.behavior.glmQuotaDisplay.title')}
+          desc={t('settings.behavior.glmQuotaDisplay.desc')}
+          on={glmQuotaDisplay.alwaysShow}
+          onToggle={() => updateGlmQuotaDisplay({ alwaysShow: !glmQuotaDisplay.alwaysShow })}
+          onHint={t('settings.behavior.glmQuotaDisplay.onHint')}
+          offHint={t('settings.behavior.glmQuotaDisplay.offHint')}
+        />
+        <small className="basic-settings__hint">
+          <span className="codicon codicon-info" />
+          <span>{t('settings.behavior.glmQuotaDisplay.hint')}</span>
         </small>
       </section>
       <section className="basic-settings__section">
@@ -395,6 +467,32 @@ export function BehaviorSettings() {
         <small className="basic-settings__hint">
           <span className="codicon codicon-info" />
           <span>{t('settings.behavior.enhanceEnabled.hint')}</span>
+        </small>
+      </section>
+      <section className="basic-settings__section">
+        <div className="basic-settings__field-header">
+          <span className="basic-settings__field-label">{t('settings.behavior.htmlPreviewTitle')}</span>
+        </div>
+        <SettingToggle
+          icon="codicon-globe"
+          title={t('settings.behavior.htmlPreview.title')}
+          desc={t('settings.behavior.htmlPreview.desc')}
+          on={htmlPreviewEnabled === true}
+          busy={htmlPreviewToggling}
+          disabled={htmlPreviewEnabled == null}
+          onToggle={() => htmlPreviewEnabled != null && setHtmlPreviewEnabled(!htmlPreviewEnabled)}
+          onHint={t('settings.behavior.htmlPreview.onHint')}
+          offHint={t('settings.behavior.htmlPreview.offHint')}
+        />
+        {htmlPreviewEnabled === true && htmlPreviewOriginalActive && (
+          <small className="basic-settings__hint basic-settings__hint--warning">
+            <span className="codicon codicon-warning" />
+            <span>{t('settings.behavior.htmlPreview.duplicateHint')}</span>
+          </small>
+        )}
+        <small className="basic-settings__hint">
+          <span className="codicon codicon-info" />
+          <span>{t('settings.behavior.htmlPreview.hint')}</span>
         </small>
       </section>
       <section className="basic-settings__section">
@@ -536,5 +634,70 @@ export function BehaviorSettings() {
         </small>
       </section>
     </>
+  )
+}
+
+/**
+ * 回复语言设置：共享 setting.json 顶层 replyLanguage（空=跟随对话语言）。
+ * 挂载拉取回显；输入框仅在未被用户编辑时跟随快照刷新（同 ProxySettings 快照比较），
+ * 保存走 IPC 直写共享文件，由 app-server 下一轮反向读取生效。
+ */
+function ReplyLanguageSetting() {
+  const { t } = useTranslation()
+  const replyLanguage = useStore((s) => s.replyLanguage)
+  const saving = useStore((s) => s.replyLanguageSaving)
+  const loadReplyLanguage = useStore((s) => s.loadReplyLanguage)
+  const saveReplyLanguage = useStore((s) => s.saveReplyLanguage)
+  const [input, setInput] = useState('')
+  const lastSyncRef = useRef('')
+
+  useEffect(() => {
+    loadReplyLanguage()
+  }, [loadReplyLanguage])
+
+  useEffect(() => {
+    if (replyLanguage === null) return
+    const last = lastSyncRef.current
+    lastSyncRef.current = replyLanguage
+    setInput((cur) => (cur === last ? replyLanguage : cur))
+  }, [replyLanguage])
+
+  const handleSave = () => {
+    const trimmed = input.trim()
+    setInput(trimmed)
+    saveReplyLanguage(trimmed)
+  }
+
+  const label = t('settings.behavior.replyLanguage.label')
+  return (
+    <section className="basic-settings__section">
+      <div className="basic-settings__field-header">
+        <span className="codicon codicon-comment-discussion" />
+        <span className="basic-settings__field-label">{label}</span>
+      </div>
+      <div className="basic-settings__path-row">
+        <input
+          type="text"
+          className="basic-settings__path-input basic-settings__reply-language-input"
+          aria-label={label}
+          maxLength={256}
+          value={input}
+          onChange={(e) => setInput(e.target.value)}
+          onKeyDown={(e) => {
+            if (e.key === 'Enter' && !saving) handleSave()
+          }}
+          placeholder={t('settings.behavior.replyLanguage.placeholder')}
+          spellCheck={false}
+        />
+        <button type="button" className="basic-settings__save-btn" onClick={handleSave} disabled={saving}>
+          {saving && <span className="codicon codicon-loading codicon-modifier-spin" />}
+          {t('settings.behavior.replyLanguage.save')}
+        </button>
+      </div>
+      <small className="basic-settings__hint">
+        <span className="codicon codicon-info" />
+        <span>{t('settings.behavior.replyLanguage.hint')}</span>
+      </small>
+    </section>
   )
 }

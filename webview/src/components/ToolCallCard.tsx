@@ -36,6 +36,12 @@ import { isKbTool, kbToolLabel, kbActionSummary, kbResultHint } from '@/utils/kb
 import { FileIcon } from './FileIcon'
 import { CuaAppIcon } from './CuaAppIcon'
 import { KbIcon } from './KbIcon'
+import { BrowserBrandIcon } from './BrowserBrandIcon'
+import {
+  browserBrandFromStatus,
+  detectBrowserBrandForToolCall,
+  isBrowserDebugToolCall,
+} from '@/utils/browserTool'
 import { KbToolBody } from './KbToolBody'
 import '../styles/tool-call-card.less'
 
@@ -270,6 +276,19 @@ export function ToolCallCard({ part, cuaIconKey }: Props) {
   // Edit/Write 文件操作（cc-gui EditToolBlock：文件名点击打开 / diff / 刷新）；
   // 流式期间 file_path 从部分 JSON 提取（文件尚未落盘，不绑点击/刷新）
   const input = state.input as Record<string, unknown> | undefined
+  // 浏览器调试类 MCP 工具（browser-use 经 node_repl / mcp__*browser*__*）：
+  // 图标换成当前会话正在调试的浏览器官方图标（Chrome/Edge），普通 node_repl 仍用 package 图标
+  const browserCall = useMemo(
+    () => isBrowserDebugToolCall(tool, input, state.output),
+    [tool, input, state.output],
+  )
+  const storeBrowserBrand = useStore((s) =>
+    browserBrandFromStatus(s.browserSessionStatus, s.browserExtensionState?.connections),
+  )
+  const browserBrand = useMemo(
+    () => detectBrowserBrandForToolCall(tool, input, state.output, storeBrowserBrand),
+    [tool, input, state.output, storeBrowserBrand],
+  )
   const filePath = input
     ? String(input.file_path || input.path || '')
     : String(partialFields.file_path || partialFields.path || '')
@@ -471,6 +490,13 @@ export function ToolCallCard({ part, cuaIconKey }: Props) {
             fallback={
               isKbCard ? (
                 <KbIcon className="tool-card__kb-icon" />
+              ) : browserBrand ? (
+                <BrowserBrandIcon
+                  brand={browserBrand}
+                  className={`tool-card__brand-icon tool-card__brand-icon--${browserBrand}`}
+                />
+              ) : browserCall ? (
+                <span className="codicon codicon-browser" />
               ) : (
                 <span className={`codicon ${isCuaToolCard ? 'codicon-device-desktop' : toolIcon(tool)}`} />
               )

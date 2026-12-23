@@ -1,8 +1,9 @@
 /**
- * 电脑操作入口（InputBox topbar 左侧工具组，远程按钮右侧）
+ * 智能操作入口（InputBox topbar 左侧工具组，远程按钮右侧）
  *
- * 设置页「在输入框显示电脑操作按钮」开启且电脑控制启用后渲染。点击把
- * zcgui-computer-use 技能提及内联插进输入框（行为同 $ 面板选中该技能）。
+ * 设置页「在输入框显示智能操作入口」开启且电脑控制启用后渲染。点击打开
+ * SmartActionPopover 快捷弹层（第一项插入 zcgui-computer-use 技能提及，随后
+ * 列出可认领的浏览器标签页）；图标=cursor（与设置页「智能操作」页签同图标，避开技能 wand）。
  *
  * 2026-10-13 用户定稿：从「图标+文字」chip（钉最右）改为 icon-only 工具键，
  * 移入左侧工具组与远程按钮相邻。布局与 hover 由 .context-tool-btn 提供，
@@ -14,17 +15,16 @@
 
 .input-box-topbar {
   .cua-entry {
-    // 常亮态（会话已进电脑控制上下文：输入框装了 CUA 技能 chip 或本会话引用过）：
-    // 图标着 accent 色 + 微底色，顶栏「激活」状态的统一表达。:hover 并列同写
-    // 压过 .context-tool-btn:hover:not(:disabled) 的 hover 灰（active 优先）
+    // 常亮态（会话已进电脑控制上下文：输入框装了 CUA 技能 chip、本会话引用过，
+    // 或弹层打开中）：图标着 accent 色 + 微底色，顶栏「激活」状态的统一表达。
+    // :hover 并列同写压过 .context-tool-btn:hover:not(:disabled) 的 hover 灰
     &--active,
     &--active:hover {
       color: var(--accent-primary);
       background: var(--bg-hover);
     }
 
-    // device-desktop 字形撑满 em box，14px 视觉偏大；13px 对齐 remote 方形
-    // 字形定稿（phone-entry 同款考量）
+    // cursor 箭头字形与 remote 方形视觉对齐：13px（顶栏工具键统一 20×20）
     .codicon {
       font-size: 13px;
       line-height: 1;

@@ -34,6 +34,7 @@ import {
   writeAutoCompactConfig,
 } from '@/utils/autoCompactConfig'
 import { aggregateContextBreakdown, contextCategoryInfoKeys } from '@/utils/contextCategories'
+import { readGlmQuotaDisplayConfig } from '@/utils/glmQuotaDisplayConfig'
 import { quotaWindowRows, remainingPercent, formatRemainPct, WINDOW_LABEL_I18N } from '@/utils/quotaWindows'
 import type { QuotaWindowKey } from '@/utils/quotaWindows'
 import { lastTpsRound, weightedAvgTps } from '@/utils/tps'
@@ -71,9 +72,7 @@ export function ContextRing() {
   const currentModel = useStore((s) => s.currentModel)
   const currentSessionId = useStore((s) => s.currentSessionId)
   const quota = useStore((s) => s.quota)
-  const quotaLoading = useStore((s) => s.quotaLoading)
   const quotaFetchedAt = useStore((s) => s.quotaFetchedAt)
-  const usageError = useStore((s) => s.usageError)
   const loadQuota = useStore((s) => s.loadQuota)
   const sessionDebug = useStore((s) => s.sessionDebug)
   const loadSessionDebug = useStore((s) => s.loadSessionDebug)
@@ -108,8 +107,10 @@ export function ContextRing() {
         : RING_NORMAL_COLOR
 
   // bigmodel 系模型可查额度（coding-plan 订阅 + API Key 渠道，monitor 按账号返回套餐；
-  // 第三方 provider 不显示也不拉取）
-  const isGlmPlan = isBigmodelProvider(currentModel?.providerId)
+  // 第三方 provider 不显示也不拉取）。「始终显示 GLM 用量」开关（设置→行为）绕过渠道
+  // 判定：路由网关等实际走 GLM 的第三方渠道也显示（渲染时取值，无状态——设置页改动
+  // 后切回聊天视图 ChatView 重挂即应用，钉住打开期间配置不会变）
+  const isGlmPlan = isBigmodelProvider(currentModel?.providerId) || readGlmQuotaDisplayConfig().alwaysShow
 
   // 分类明细聚合（v1：session/read 的 runtime.breakdown；NEW 代：主回合完成事件的
   // contextUsageBreakdown，见 applyContextBreakdownEvent）。弹层合并「其他」保持紧凑。
@@ -171,7 +172,7 @@ export function ContextRing() {
     loadSessionDebug()
     // 本会话累计 token（session/usage）：与 TPS 同频懒加载，失败静默保留旧值
     loadSessionUsage()
-    // 额度懒加载：仅 GLM 套餐模型才拉取；无数据或超过 5 分钟则拉取
+    // 额度懒加载：GLM 套餐模型或开关开启时才拉取；无数据或超过 5 分钟则拉取
     // （在途判定用 isQuotaInFlight 而非裸 quotaLoading：应答丢失时超时放行，缺陷FM）
     if (isGlmPlan) {
       const stale = !quota || Date.now() - quotaFetchedAt > 5 * 60 * 1000
@@ -442,9 +443,33 @@ export function ContextRing() {
               </div>
               {autoCompact.enabled && (
                 <>
-                  <div className="ctx-popover__ac-hint">{t('usage.context.autoCompact.hint')}</div>
+                  <div className="ctx-popover__row ctx-popover__ac-mode-row">
+                    <span className="ctx-popover__label">{t('usage.context.autoCompact.modeLabel')}</span>
+                    <select
+                      className="ctx-popover__ac-select"
+                      value={autoCompact.mode}
+                      onChange={(e) => updateAutoCompact({ mode: e.target.value === 'immediate' ? 'immediate' : 'turnEnd' })}
+                      aria-label={t('usage.context.autoCompact.modeLabel')}
+                    >
+                      <option value="turnEnd">{t('usage.context.autoCompact.modeTurnEnd')}</option>
+                      <option value="immediate">{t('usage.context.autoCompact.modeImmediate')}</option>
+                    </select>
+                  </div>
+                  <div className="ctx-popover__ac-hint">
+                    {t(
+                      autoCompact.mode === 'immediate'
+                        ? 'usage.context.autoCompact.hintImmediate'
+                        : 'usage.context.autoCompact.hint',
+                    )}
+                  </div>
                   {overThreshold && (
-                    <div className="ctx-popover__warn">{t('usage.context.autoCompact.overThreshold')}</div>
+                    <div className="ctx-popover__warn">
+                      {t(
+                        autoCompact.mode === 'immediate'
+                          ? 'usage.context.autoCompact.overThresholdImmediate'
+                          : 'usage.context.autoCompact.overThreshold',
+                      )}
+                    </div>
                   )}
                 </>
               )}
@@ -556,14 +581,16 @@ export function ContextRing() {
               </div>
             )}
 
-            {/* GLM 额度窗口卡（仅 GLM 套餐模型）：官方客户端同构三列并排——
-                每列「窗口名 / 剩余% · 重置时间 / 彩色进度条」（5h 蓝/周 绿/工具 紫），
-                填充即剩余占比。三标准窗按 (type,unit,number) 挑选；其余形状落「通用额度」列
-                （超过 3 列自动换行）。套餐档位（MAX 等）以 chip 徽标缀标题右侧，
-                首字母大写其余小写（MAX→Max，2026-10-13 用户定稿）。
+            {/* GLM 额度窗口卡（GLM 套餐模型或「始终显示」开关开启，且实际拿到额度窗口数据）：
+                官方客户端同构三列并排——每列「窗口名 / 剩余% · 重置时间 / 彩色进度条」
+                （5h 蓝/周 绿/工具 紫），填充即剩余占比。三标准窗按 (type,unit,number) 挑选；
+                其余形状落「通用额度」列（超过 3 列自动换行）。套餐档位（MAX 等）以 chip
+                徽标缀标题右侧，首字母大写其余小写（MAX→Max，2026-10-13 用户定稿）。
                 reset 统一到分（fmtResetTimeCompact：当日 HH:mm / 跨日 MM-dd HH:mm），
-                MCP 额度独立接口不在 quota/limit 返回内，不展示 */}
-            {isGlmPlan && (
+                MCP 额度独立接口不在 quota/limit 返回内，不展示。
+                异常获取不到（查询失败 / 无窗口数据 / 仅加载中）整块不显示——即使当前是
+                GLM 渠道也不在弹窗里塞错误占位（2026-12-17 用户要求） */}
+            {isGlmPlan && quotaRows.length > 0 && (
               <div className="ctx-popover__section">
                 <div className="ctx-popover__title ctx-popover__quota-head">
                   <span className="ctx-popover__quota-title">
@@ -580,38 +607,30 @@ export function ContextRing() {
                     </span>
                   )}
                 </div>
-                {quotaRows.length ? (
-                  <div className="ctx-popover__quota-grid">
-                    {quotaRows.map(({ key, limit }, i) => {
-                      const remain = remainingPercent(limit)
-                      return (
-                        <div className="ctx-popover__quota" key={i}>
-                          <div className="ctx-popover__quota-label">
-                            {key === 'other' ? limitTitle(limit) : t(WINDOW_LABEL_I18N[key])}
-                          </div>
-                          <div className="ctx-popover__quota-meta">
-                            <span className="ctx-popover__quota-pct">{remain !== null ? formatRemainPct(remain) : '--'}</span>
-                            {limit.nextResetTime ? (
-                              <span className="ctx-popover__quota-reset">· {fmtResetTimeCompact(limit.nextResetTime)}</span>
-                            ) : null}
-                          </div>
-                          <div className="ctx-popover__quota-bar">
-                            <div
-                              className="ctx-popover__quota-bar-fill"
-                              style={{ width: `${remain ?? 0}%`, background: QUOTA_WINDOW_COLORS[key] }}
-                            />
-                          </div>
+                <div className="ctx-popover__quota-grid">
+                  {quotaRows.map(({ key, limit }, i) => {
+                    const remain = remainingPercent(limit)
+                    return (
+                      <div className="ctx-popover__quota" key={i}>
+                        <div className="ctx-popover__quota-label">
+                          {key === 'other' ? limitTitle(limit) : t(WINDOW_LABEL_I18N[key])}
                         </div>
-                      )
-                    })}
-                  </div>
-                ) : quotaLoading ? (
-                  <div className="ctx-popover__muted">{t('usage.context.quotaLoading')}</div>
-                ) : usageError ? (
-                  <div className="ctx-popover__muted ctx-popover__muted--error">{usageError}</div>
-                ) : (
-                  <div className="ctx-popover__muted">{t('usage.context.noQuota')}</div>
-                )}
+                        <div className="ctx-popover__quota-meta">
+                          <span className="ctx-popover__quota-pct">{remain !== null ? formatRemainPct(remain) : '--'}</span>
+                          {limit.nextResetTime ? (
+                            <span className="ctx-popover__quota-reset">· {fmtResetTimeCompact(limit.nextResetTime)}</span>
+                          ) : null}
+                        </div>
+                        <div className="ctx-popover__quota-bar">
+                          <div
+                            className="ctx-popover__quota-bar-fill"
+                            style={{ width: `${remain ?? 0}%`, background: QUOTA_WINDOW_COLORS[key] }}
+                          />
+                        </div>
+                      </div>
+                    )
+                  })}
+                </div>
               </div>
             )}
 

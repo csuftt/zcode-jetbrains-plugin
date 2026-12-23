@@ -129,6 +129,32 @@ class PersonalModelConfigRulesTest {
     }
 
     @Test
+    fun `optionSpecs reasoningLevel values 解析为个人档位值集`() {
+        val json = """
+          { "config": { "modelConfigRules": {
+            "providerModelRules": [
+              { "providerId": "magpie", "modelId": "group/coding",
+                "config": { "optionSpecs": {
+                  "reasoningLevel": { "values": ["low", "medium", "high", "xhigh", "max", "ultra"] }
+                }} },
+              { "providerId": "magpie", "modelId": "empty-values",
+                "config": { "optionSpecs": { "reasoningLevel": { "values": [] } } } },
+              { "providerId": "magpie", "modelId": "no-option",
+                "config": { "properties": { "contextWindow": 128000 } } }
+            ]
+          }}}
+        """.trimIndent()
+        val rules = PersonalModelConfigRules.load(config(json)).associate { (it.providerId to it.modelId) to it }
+        assertEquals(
+            listOf("low", "medium", "high", "xhigh", "max", "ultra"),
+            rules.getValue("magpie" to "group/coding").reasoningValues,
+        )
+        // 空数组/未声明都按未声明（null），不伪造值集
+        assertNull(rules.getValue("magpie" to "empty-values").reasoningValues)
+        assertNull(rules.getValue("magpie" to "no-option").reasoningValues)
+    }
+
+    @Test
     fun `缺文件与空形态安全降级为空表`() {
         assertEquals(emptyList<PersonalModelConfigRules.ModelRule>(),
             PersonalModelConfigRules.load(tempDir.resolve("missing.json")))

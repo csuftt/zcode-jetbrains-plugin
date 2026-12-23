@@ -50,5 +50,35 @@
     "tagEmpty": "仅有访问痕迹",
     "note": "占用为磁盘近似值（浏览器运行中会变化）；清理后仍在使用的页面会立即重新缓存资源，数值回升属正常现象。Cookie 为全量计数，缓存/存储条数仅统计当前已打开的标签页，磁盘站点为历史数据标记。"
   },
-  "loading": "加载中…"
+  "external": {"title": "接管用户 Chrome / Edge", "hint": "扩展连接到本机桥；只认领你明确选择的标签页。", "extensionTitle": "Chrome/Edge 扩展桥", "bridgeRunning": "本地桥已启动（端口 {{port}}）", "bridgeDown": "本地桥未运行", "extensionDirectory": "扩展目录：{{path}}", "unpack": "准备扩展目录", "openDirectory": "打开扩展目录", "openChrome": "打开 Chrome 扩展页", "openEdge": "打开 Edge 扩展页", "installGuide": "扩展目录已自动准备：打开对应浏览器的扩展页，启用开发者模式并加载上方目录。扩展首次加载后会自动连接本机桥。", "refresh": "刷新标签页", "tabs": "可用标签页", "claim": "交给 AI 控制", "claimed": "已认领", "claiming": "正在认领…", "release": "交还用户", "connected": "已连接 {{browser}} {{version}}（扩展 {{extVersion}}）", "disconnected": "未连接", "noSession": "请先在聊天中打开或新建一个会话，再交给 AI 控制标签页", "unboundClaimHint": "当前没有活动会话；认领后会在此工作区的首个会话中接管。", "claimFailed": "认领标签页失败", "releaseFailed": "交还标签页失败", "tabCount": "{{count}} 个标签页", "tabsEmpty": "暂无可用标签页", "occupiedBy": "占用中：{{owner}}", "occupied": "已被占用", "occupiedHint": "该标签页正被其他会话占用，不能重复认领", "occupiedRelease": "释放占用", "occupiedReleaseConfirmTitle": "释放该标签页的占用？", "occupiedReleaseConfirmMessage": "将中断占用者对该标签页的浏览器控制，标签页本身不会关闭。", "openSession": "打开会话", "ownerSession": "会话 {{session}}", "ownerWorkspace": "工作区 {{workspace}}", "ownerFallback": "其他会话", "nativeDebugHint": "调试标签页时，Chrome 会在浏览器顶部显示原生调试提示；该提示作用于整个浏览器而非单个标签页，点其中的「取消」会停止调试。"},
+  "smartAction": {
+    "entryTip": "智能操作：发送电脑操作技能或认领浏览器标签页",
+    "title": "智能操作",
+    "refresh": "刷新",
+    "cuaTitle": "电脑操作",
+    "cuaDesc": "发送技能名 zcgui-computer-use，让 AI 操作本机桌面",
+    "cuaAction": "插入",
+    "cuaInserted": "已插入",
+    "browserTabs": "浏览器标签页",
+    "browserSettings": "浏览器设置",
+    "checking": "正在检测浏览器扩展…",
+    "bridgeDown": "浏览器扩展桥未运行",
+    "notConnected": "未检测到已连接的 Chrome / Edge 扩展",
+    "connectHint": "在浏览器中加载扩展并保持连接后，这里会显示可认领的标签页",
+    "openSettings": "打开浏览器设置",
+    "tabsLoading": "正在读取标签页…"
+  },
+  "loading": "加载中…",
+  "claimGuide": {
+    "single": "用该技能调试已认领的 {{browser}} 标签页，我的需求：",
+    "multi": "用该技能调试已认领的 {{browser}} 标签页（{{count}} 个），我的需求："
+  },
+  "session": {
+    "openSettings": "浏览器设置",
+    "debuggerOn": "调试已连接",
+    "debuggerOff": "调试未连接",
+    "unknownBrowser": "外部浏览器",
+    "unknownTab": "未命名标签页",
+    "bindPending": "发送消息创建会话后绑定"
+  }
 }

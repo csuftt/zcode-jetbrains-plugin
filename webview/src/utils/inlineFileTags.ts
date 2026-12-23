@@ -91,10 +91,28 @@ export function buildSkillChipHTML(name: string, path?: string, description?: st
   )
 }
 
-/** 在当前光标位置插入内联技能 chip（chip 后补空格，光标移空格后可继续输入）*/
-export function insertSkillChipAtCursor(el: HTMLElement, name: string, path?: string, description?: string): void {
-  el.focus()
+/**
+ * 在当前光标位置插入内联技能 chip（chip 后补空格，光标移空格后可继续输入）
+ * @param opts.focus 是否聚焦编辑器（默认 true；隐藏视图冲刷等场景传 false，避免抢焦点）
+ * @returns 新插入的 chip 元素（调用方需持有引用做定位时使用）
+ */
+export function insertSkillChipAtCursor(
+  el: HTMLElement,
+  name: string,
+  path?: string,
+  description?: string,
+  opts?: { focus?: boolean },
+): HTMLElement | null {
+  // 先快照选区再按需 focus：Chromium focus 不动光标（恢复幂等），jsdom 会把
+  // selection 收敛到元素 0 位（不恢复则 chip 插错位置，同 insertPasteChipAtCursor）
   const sel = window.getSelection()
+  const saved =
+    sel && sel.rangeCount > 0 && el.contains(sel.anchorNode) ? sel.getRangeAt(0).cloneRange() : null
+  if (opts?.focus !== false) el.focus()
+  if (sel && saved) {
+    sel.removeAllRanges()
+    sel.addRange(saved)
+  }
   let range: Range
   if (sel && sel.rangeCount > 0 && el.contains(sel.anchorNode)) {
     range = sel.getRangeAt(0)
@@ -108,7 +126,7 @@ export function insertSkillChipAtCursor(el: HTMLElement, name: string, path?: st
   const tpl = document.createElement('template')
   tpl.innerHTML = buildSkillChipHTML(name, path, description)
   const chip = tpl.content.firstElementChild as HTMLElement | null
-  if (!chip) return
+  if (!chip) return null
   range.insertNode(chip)
   const space = document.createTextNode(' ')
   chip.after(space)
@@ -119,6 +137,7 @@ export function insertSkillChipAtCursor(el: HTMLElement, name: string, path?: st
     sel.removeAllRanges()
     sel.addRange(after)
   }
+  return chip
 }
 
 /**

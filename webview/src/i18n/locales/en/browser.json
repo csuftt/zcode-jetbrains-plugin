@@ -50,5 +50,35 @@
     "tagEmpty": "visit traces only",
     "note": "Sizes are approximate on-disk values and change while the browser runs; pages still in use re-cache their resources right after clearing, so values going back up is normal. Cookies are counted globally; cache/storage counts cover only open tabs; disk sites are markers of historical data."
   },
-  "loading": "Loading…"
+  "external": {"title": "Connect your Chrome / Edge", "hint": "Only connects to the browser extension installed by you; it does not scan ordinary browser instances.", "extensionTitle": "Chrome/Edge extension bridge", "bridgeRunning": "Local bridge running on port {{port}}", "bridgeDown": "Local bridge is not running", "extensionDirectory": "Extension directory: {{path}}", "unpack": "Prepare extension folder", "openDirectory": "Open extension folder", "openChrome": "Open Chrome extensions", "openEdge": "Open Edge extensions", "installGuide": "The extension folder is prepared automatically. Open the extension page in your browser, enable Developer mode, then load the folder above. The extension connects to the local bridge after loading.", "refresh": "Refresh tabs", "tabs": "Available tabs", "claim": "Let AI control", "claimed": "Claimed", "claiming": "Claiming…", "release": "Return to user", "connected": "Connected to {{browser}} {{version}} (extension {{extVersion}})", "disconnected": "Not connected", "noSession": "Open or start a chat session before letting AI control a tab", "unboundClaimHint": "No active session; this tab will be handed to the first session in this workspace.", "claimFailed": "Failed to claim tab", "releaseFailed": "Failed to return tab", "tabCount": "{{count}} tab(s)", "tabsEmpty": "No tabs available", "occupiedBy": "In use by {{owner}}", "occupied": "In use", "occupiedHint": "This tab is already in use by another session", "occupiedRelease": "Release control", "occupiedReleaseConfirmTitle": "Release this tab?", "occupiedReleaseConfirmMessage": "This will interrupt the current controller's browser control of this tab. The tab itself will not be closed.", "openSession": "Open session", "ownerSession": "session {{session}}", "ownerWorkspace": "workspace {{workspace}}", "ownerFallback": "another session", "nativeDebugHint": "While a tab is being debugged, Chrome shows its native debugging bar for the whole browser (not just one tab); clicking Cancel there stops debugging."},
+  "smartAction": {
+    "entryTip": "Smart actions: insert computer-control skill or claim browser tabs",
+    "title": "Smart actions",
+    "refresh": "Refresh",
+    "cuaTitle": "Computer control",
+    "cuaDesc": "Send the zcgui-computer-use skill so AI can operate this desktop",
+    "cuaAction": "Insert",
+    "cuaInserted": "Inserted",
+    "browserTabs": "Browser tabs",
+    "browserSettings": "Browser settings",
+    "checking": "Checking browser extension…",
+    "bridgeDown": "Browser extension bridge is not running",
+    "notConnected": "No connected Chrome / Edge extension",
+    "connectHint": "Load the extension in your browser and keep it connected; claimable tabs will appear here",
+    "openSettings": "Open browser settings",
+    "tabsLoading": "Loading tabs…"
+  },
+  "loading": "Loading…",
+  "claimGuide": {
+    "single": "Use this skill to debug the claimed {{browser}} tab. My request: ",
+    "multi": "Use this skill to debug the claimed {{browser}} tabs ({{count}}). My request: "
+  },
+  "session": {
+    "openSettings": "Browser settings",
+    "debuggerOn": "Debugger attached",
+    "debuggerOff": "Debugger detached",
+    "unknownBrowser": "External browser",
+    "unknownTab": "Untitled tab",
+    "bindPending": "Binds after you send a message to create a session"
+  }
 }

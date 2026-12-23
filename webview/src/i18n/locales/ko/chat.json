@@ -10,6 +10,7 @@
     "newSessionDisabled": "현재 세션이 비어 있어 새로 만들 필요가 없습니다",
     "newTab": "새 탭",
     "browser": "브라우저(펼치기/접기)",
+    "browserActive": "브라우저(이 세션에서 외부 탭 제어 중)",
     "searchSession": "대화 검색",
     "history": "기록",
     "settings": "설정",
@@ -39,6 +40,7 @@
     "imageZoomReset": "배율 초기화",
     "working": "작업 중",
     "worked": "작업 완료",
+    "userInterrupted": "사용자가 중단함",
     "tokensInOut": "{{input}} in · {{output}} out",
     "tokensTitle": "입력 {{input}} · 출력 {{output}} · 캐시 읽기 {{cache}} · 사고 {{reasoning}}",
     "processLabel": "실행 과정",
@@ -142,7 +144,10 @@
     "autoLockRunning": "컨텍스트 압축이 이미 실행 중이어서 이번 자동 압축은 건너뛰었습니다",
     "autoLockStuck": "자동 압축이 실행되지 않았습니다: 압축이 실행되지 않는데 압축 잠금이 점유되어 있습니다(대기 중인 압축이 막혔을 수 있음). 세션(또는 IDE)을 다시 시작하면 복구됩니다",
     "autoNotStarted": "자동 압축을 시작하지 못했습니다. 세션은 다시 사용할 수 있습니다",
-    "autoStillAbove": "압축 후에도 컨텍스트 사용률이 {{percent}}%로 자동 압축 임계값 이상입니다. 이 세션의 자동 압축은 잠시 중단됩니다. 임계값을 올려 주세요"
+    "autoStillAbove": "압축 후에도 컨텍스트 사용률이 {{percent}}%로 자동 압축 임계값 이상입니다. 이 세션의 자동 압축은 잠시 중단됩니다. 임계값을 올려 주세요",
+    "autoForcedStopping": "컨텍스트 사용률이 {{percent}}%로 자동 압축 임계값에 도달하여 현재 턴을 중단하고 압축 중…",
+    "autoResumeMessage": "컨텍스트가 압축되었습니다. 중단된 지점부터 이전 작업을 계속해 주세요.",
+    "autoResumeFailed": "자동 압축이 완료되지 않았으며 현재 턴이 중단되었습니다. 메시지를 보내 계속할 수 있습니다"
   },
   "timeline": {
     "modelChanged": "모델 전환됨",

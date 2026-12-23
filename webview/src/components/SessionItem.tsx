@@ -45,6 +45,8 @@ interface Props {
   unread?: boolean
   /** 已在该名称的标签打开（历史列表行内标记，undefined 不渲染；点击确认由父级承担）*/
   openTabName?: string
+  /** 该会话当前绑定了外部浏览器调试（历史列表徽标）*/
+  browserDebug?: boolean
   /** active=历史会话（默认）/ archived=已归档（回收站）*/
   variant?: 'active' | 'archived'
   /** 自定义标题渲染（搜索高亮用）*/
@@ -57,6 +59,7 @@ interface Props {
 
 function SessionItemInner({
   session, active, onSelect, onArchive, onRestore, onDelete, onTogglePin, pinned = false, unread = false, openTabName,
+  browserDebug = false,
   renderTitle,
   variant = 'active',
   selectionMode = false, selected = false, onToggle,
@@ -187,6 +190,12 @@ function SessionItemInner({
           {pendingCount > 0 && (
             <span className="session-item__pending-badge" title={t('history.pendingBadge', { count: pendingCount })}>
               {pendingCount > 9 ? '9+' : pendingCount}
+            </span>
+          )}
+          {browserDebug && (
+            <span className="session-item__browser-badge" title={t('history.browserDebugBound')}>
+              <span className="codicon codicon-browser" aria-hidden="true" />
+              {t('history.browserDebugBound')}
             </span>
           )}
           {openTabName && <span className="session-item__open-tab">{openTabName}</span>}

@@ -40,8 +40,9 @@ import { MessageQueue } from './MessageQueue'
 import { ScheduledMessages, AllScheduledPanel } from './ScheduledMessages'
 import type { ScheduledMessageItem } from '@/store/useStore'
 import { AgentSelect, AgentColorDot } from './AgentSelect'
+import { SmartActionPopover } from './SmartActionPopover'
 import { PromptEnhancerDialog } from './PromptEnhancerDialog'
-import { sendToJava, onMessage } from '@/ipc/bridge'
+import { sendToJava, onMessage, isInJcef } from '@/ipc/bridge'
 import type { JavaResponse, SlashCommand, AgentDef, ImageAttachmentInput, SendAttachmentInput, CurrentFileAttachmentInput } from '@/types/messages'
 import { insertChipAtCursor, insertCommandChipAtCursor, insertSessionChipAtCursor, insertSkillChipAtCursor, insertPasteChipAtCursor, convertCompletedPaths, convertCompletedSessionRefs, convertCompletedSkillRefs, matchSessionRefTrigger, serializeEditor, hasAnyInlineChip, pinCaretAfterChip, type CmdChipKind } from '@/utils/inlineFileTags'
 import { matchSkillRefTrigger } from '@/utils/skillRefPattern'
@@ -52,6 +53,16 @@ import { KV_HYDRATED_EVENT, KV_DISABLED_EVENT } from '@/utils/persist'
 import { draftScope, isDraftStoreReady, readComposerDraft, persistComposerDraft, clearComposerDraft, sanitizeDraftHtml } from '@/utils/composerDraft'
 import { readEnhanceConfig, ENHANCE_CONFIG_CHANGED_EVENT } from '@/utils/enhanceConfig'
 import { CUA_SKILL_NAME, sessionReferencesCua } from '@/utils/cuaTools'
+import {
+  BROWSER_CLAIM_GUIDE_SKILL,
+  claimGuideI18nKey,
+  insertBrowserClaimGuideAtFront,
+  isBrowserClaimGuideUsable,
+  removeBrowserClaimGuide,
+  updateBrowserClaimGuideText,
+  type BrowserClaimGuideDomRef,
+  type BrowserClaimGuideSignal,
+} from '@/utils/browserClaimGuide'
 import { PastedTextPreview, type PastedTextItem } from './PastedTextRef'
 import { readImageFile, decodeBase64Size, type ImageAttachmentResult } from '@/utils/imageAttachment'
 import { matchCopiedMessageImages } from '@/utils/copiedMessageClipboard'
@@ -68,6 +79,26 @@ import '../styles/conversation-selection.less'
 
 /** 内联 chip hover tooltip 的 DOM 节点 id（挂 document.body）*/
 const INLINE_CHIP_TIP_ID = 'zcode-inline-chip-tip'
+
+/**
+ * 编辑器是否处于可见状态（用于判断 textToInput 能否安全 focus/execCommand）：
+ * 优先用 checkVisibility；旧环境/测试环境回退逐级查 computed display。
+ */
+function isEditorVisible(el: HTMLElement): boolean {
+  const check = (el as HTMLElement & { checkVisibility?: () => boolean }).checkVisibility
+  if (typeof check === 'function') return check.call(el)
+  let node: HTMLElement | null = el
+  while (node) {
+    if (node.style?.display === 'none' || window.getComputedStyle(node).display === 'none') return false
+    node = node.parentElement
+  }
+  return true
+}
+
+/** 草稿存储可用于恢复/追加判定：JCEF 内等 kv 水合完成；dev/测试本地存储即权威源 */
+function isDraftReadyForInsert(): boolean {
+  return isDraftStoreReady() || !isInJcef()
+}
 
 /** 输入框内的图片附件（压缩载荷 + 本地 id）*/
 interface ImageAttachment extends ImageAttachmentResult {
@@ -137,11 +168,13 @@ interface Props {
   onOpenAgentSettings?: () => void
   /** 团队计费提醒条「去配置」：跳设置页模型管理（跳转意图经 store 传递） */
   onOpenModelSettings?: () => void
+  /** 智能操作弹层「浏览器设置」：跳设置页「智能操作」分区 */
+  onOpenAutomationSettings?: () => void
   /** 当前打开文件 ref（`@path` / `@path#L10` / `@path#L10-20`）；null = 无文件 */
   currentFileRef?: string | null
 }
 
-export function InputBox({ onSend, isStreaming = false, onStop, disabled = false, placeholder, currentModel, onModelSelect, onOpenAgentSettings, onOpenModelSettings, currentFileRef = null }: Props) {
+export function InputBox({ onSend, isStreaming = false, onStop, disabled = false, placeholder, currentModel, onModelSelect, onOpenAgentSettings, onOpenModelSettings, onOpenAutomationSettings, currentFileRef = null }: Props) {
   const { t } = useTranslation()
   const editorRef = useRef<HTMLDivElement>(null)
   const wrapperRef = useRef<HTMLDivElement>(null)
@@ -210,12 +243,31 @@ export function InputBox({ onSend, isStreaming = false, onStop, disabled = false
   /** 首次加载缓存（会话切换不重复请求磁盘）*/
   const slashCacheRef = useRef<SlashCommand[] | null>(null)
 
-  // 电脑操作入口 chip（当前文件 chip 左侧，设置页双开关都开才显示）：点击把
-  // zcgui-computer-use 技能提及内联插进输入框，省一次 $ 触发+候选选择
+  // 智能操作入口（当前文件 chip 左侧，设置页双开关都开才显示）：点击开快捷弹层
+  // （第一项=插入 zcgui-computer-use 技能，后面=可认领的浏览器标签页）
   const cuaEnabled = useStore((s) => s.cuaEnabled)
   const cuaInputButton = useStore((s) => s.cuaInputButton)
+  // 认领指引信号序号（仅取原始值，避免返回新对象触发无限重渲染）
+  const claimGuideSeq = useStore((s) => s.browserClaimGuide?.seq ?? 0)
+  const [smartOpen, setSmartOpen] = useState(false)
+  const smartEntryRef = useRef<HTMLDivElement>(null)
   /** listCommands 在途补插标记：点击时技能清单可能还没拉过（懒加载），响应到达后补插*/
   const pendingCuaInsertRef = useRef(false)
+  /** 认领指引技能清单懒加载挂起：只保留最新一次同步，commands 回包后按清单补插/裸名兜底 */
+  const pendingClaimGuideSkillRef = useRef<{ guide: BrowserClaimGuideSignal; focus: boolean } | null>(null)
+  /** 认领指引隐藏视图/草稿水合前暂存（独立 ref，不复用 textToInput 的 pendingTextInputRef） */
+  const pendingClaimGuideHiddenRef = useRef<BrowserClaimGuideSignal | null>(null)
+  /** 已插入认领指引的 DOM 引用（原地更新数量/浏览器名、全部交还移除用） */
+  const claimGuideDomRef = useRef<BrowserClaimGuideDomRef | null>(null)
+  /** 最新 applyClaimGuide 闭包（commands 监听 effect 声明早于函数定义，经 ref 取当次渲染闭包） */
+  const applyClaimGuideLatestRef = useRef<
+    (guide: BrowserClaimGuideSignal, focus: boolean, skillOverride?: SlashCommand | null) => void
+  >(() => {})
+  /** 前端未就绪/输入框不可见期间暂存的 textToInput 正文（就绪后按序追加，草稿不丢）*/
+  const pendingTextInputRef = useRef<string[]>([])
+  /** 水合兜底定时器：持久层极端失败无事件时，超时后仍允许追加（避免正文永挂队列）*/
+  const pendingTextInputTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
+  const forceFlushTextInputRef = useRef(false)
   // 入口常亮（会话已进电脑控制上下文的状态反馈）：输入框装了 CUA 技能 chip，
   // 或本会话引用过（用户发过技能 chip / AI 调过 Skill 或 CUA 工具）。selector
   // 返回原语布尔——流式期间 messages 引用虽每批变化，布尔不变不触发重渲染；
@@ -235,6 +287,28 @@ export function InputBox({ onSend, isStreaming = false, onStop, disabled = false
     mo.observe(el, { childList: true, subtree: true })
     return () => mo.disconnect()
   }, [])
+
+  // 弹层显隐约束：开关关闭时收起；打开期间点外部/Escape 关闭（点弹层与入口内部不关）
+  useEffect(() => {
+    if (cuaEnabled !== true || !cuaInputButton) setSmartOpen(false)
+  }, [cuaEnabled, cuaInputButton])
+
+  useEffect(() => {
+    if (!smartOpen) return
+    const onMouseDown = (e: MouseEvent) => {
+      if (smartEntryRef.current?.contains(e.target as Node)) return
+      setSmartOpen(false)
+    }
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setSmartOpen(false)
+    }
+    document.addEventListener('mousedown', onMouseDown)
+    document.addEventListener('keydown', onKeyDown)
+    return () => {
+      document.removeEventListener('mousedown', onMouseDown)
+      document.removeEventListener('keydown', onKeyDown)
+    }
+  }, [smartOpen])
 
   /** 历史前缀幽灵补全后缀（cc-gui data-completion-suffix 同款，Tab 采纳）*/
   const [ghostSuffix, setGhostSuffix] = useState('')
@@ -952,6 +1026,28 @@ export function InputBox({ onSend, isStreaming = false, onStop, disabled = false
     }, 0)
   }, [t])
 
+  /**
+   * 冲刷暂存的 textToInput 正文：必须等草稿水合恢复完成且输入框可见才落地，
+   * 否则会抢在草稿恢复前占住编辑器导致旧草稿被跳过（水合后被非空判断拦掉）。
+   */
+  const flushPendingTextInputs = useCallback(() => {
+    if (!isDraftReadyForInsert() && !forceFlushTextInputRef.current) return
+    const el = editorRef.current
+    if (!el || !isEditorVisible(el)) return
+    forceFlushTextInputRef.current = false
+    if (pendingTextInputTimerRef.current !== null) {
+      clearTimeout(pendingTextInputTimerRef.current)
+      pendingTextInputTimerRef.current = null
+    }
+    const queued = pendingTextInputRef.current.splice(0)
+    if (queued.length === 0) return
+    for (const text of queued) {
+      el.focus()
+      placeCursorEnd(el)
+      insertPlainText(text)
+    }
+  }, [insertPlainText])
+
   const handlePaste = useCallback(
     (e: React.ClipboardEvent) => {
       // 图片优先（对齐 cc-gui：截图/网页复制图片的主路径）；带纯文本时两者都收
@@ -1243,6 +1339,21 @@ export function InputBox({ onSend, isStreaming = false, onStop, disabled = false
             setHasText(true)
           }
         }
+        // 认领指引的懒加载补插路径：按回包清单查找技能（无该技能仍插裸名 chip 兜底）；
+        // 回包时视图又隐藏/草稿未就绪则退回暂存最新信号，等可见事件再落地
+        if (pendingClaimGuideSkillRef.current) {
+          const { guide, focus } = pendingClaimGuideSkillRef.current
+          pendingClaimGuideSkillRef.current = null
+          const skill = msg.commands.find(
+            (c) => c.kind === 'skill' && c.name === BROWSER_CLAIM_GUIDE_SKILL,
+          )
+          const el = editorRef.current
+          if (el && isDraftReadyForInsert() && isEditorVisible(el)) {
+            applyClaimGuideLatestRef.current(guide, focus, skill ?? null)
+          } else {
+            pendingClaimGuideHiddenRef.current = guide
+          }
+        }
       }
     })
     return unsub
@@ -1280,15 +1391,29 @@ export function InputBox({ onSend, isStreaming = false, onStop, disabled = false
       // 依赖焦点，无焦点时静默失败）
       if (msg.op === 'textToInput' && msg.text.trim()) {
         const el = editorRef.current
-        if (el) {
-          el.focus()
-          placeCursorEnd(el)
-          insertPlainText(msg.text)
+        // 冷启动草稿水合前或输入框处于隐藏视图（设置/历史页）：先暂存；隐藏时请
+        // App 切回聊天视图，等草稿恢复且输入框可见后由 flushPendingTextInputs 追加
+        if (!el || !isDraftReadyForInsert() || !isEditorVisible(el)) {
+          pendingTextInputRef.current.push(msg.text)
+          if (el && !isEditorVisible(el)) window.dispatchEvent(new Event('zcode:open-chat-view'))
+          // 草稿水合兜底：持久层极端失败（注入与拉取均无响应、无水合事件）时
+          // 4s 后仍允许追加，避免推迟现有 textToInput 语义到永不到达
+          if (!isDraftReadyForInsert() && pendingTextInputTimerRef.current === null) {
+            pendingTextInputTimerRef.current = setTimeout(() => {
+              pendingTextInputTimerRef.current = null
+              forceFlushTextInputRef.current = true
+              flushPendingTextInputs()
+            }, 4000)
+          }
+          return
         }
+        el.focus()
+        placeCursorEnd(el)
+        insertPlainText(msg.text)
       }
     })
     return unsub
-  }, [])
+  }, [flushPendingTextInputs])
 
   /** / 下拉混合条目：命令 / 技能 / 子智能体（用户拍板：子智能体跟命令技能同下拉）*/
   const filteredSlashItems = useMemo<SlashItem[]>(() => {
@@ -1630,6 +1755,96 @@ export function InputBox({ onSend, isStreaming = false, onStop, disabled = false
     draftTimerRef.current = setTimeout(persistDraftNow, 600)
   }, [persistDraftNow])
 
+  // ============ 浏览器标签页认领指引（认领/交还成功回执同步输入框）============
+
+  /** 技能清单是否已加载过（本地 commands 响应缓存 / store 同名清单任一存在）*/
+  function isClaimGuideSkillListLoaded(): boolean {
+    return (
+      slashCacheRef.current !== null ||
+      slashItems.length > 0 ||
+      useStore.getState().slashCommands !== null
+    )
+  }
+
+  function findClaimGuideSkill(): SlashCommand | undefined {
+    const match = (list: SlashCommand[] | null | undefined) =>
+      list?.find((c) => c.kind === 'skill' && c.name === BROWSER_CLAIM_GUIDE_SKILL)
+    return match(slashItems) ?? match(slashCacheRef.current) ?? match(useStore.getState().slashCommands)
+  }
+
+  function claimGuideTemplate(guide: BrowserClaimGuideSignal): string {
+    return t(claimGuideI18nKey(guide.count), {
+      browser: guide.browserLabel,
+      count: guide.count,
+    })
+  }
+
+  /**
+   * 应用一次认领/交还成功信号：
+   * - 已有有效指引：原地更新模板前缀（保留冒号后用户补写）或 count=0 时移除；
+   * - 指引被删/改动：认领时在编辑器最前重新插入，交还不做处理；
+   * - 技能清单未加载：挂起最新一次同步并直发 listCommands，回包后补插（无该技能裸名兜底）。
+   * focus 仅由立即可见态认领传入（隐藏态暂存冲刷不抢焦点）。
+   */
+  function applyClaimGuide(
+    guide: BrowserClaimGuideSignal,
+    focus: boolean,
+    skillOverride?: SlashCommand | null,
+  ) {
+    const el = editorRef.current
+    if (!el) return
+    const template = guide.count > 0 ? claimGuideTemplate(guide) : ''
+    const domRef = claimGuideDomRef.current
+    if (isBrowserClaimGuideUsable(el, domRef)) {
+      if (guide.count <= 0) {
+        removeBrowserClaimGuide(el, domRef)
+        claimGuideDomRef.current = null
+        pendingClaimGuideSkillRef.current = null
+        hideTipIfChipGone()
+        setHasText(!!el.textContent?.trim() || hasAnyInlineChip(el))
+        scheduleDraftPersist()
+        return
+      }
+      if (updateBrowserClaimGuideText(domRef, template) !== null) {
+        pendingClaimGuideSkillRef.current = null
+        setHasText(!!el.textContent?.trim() || hasAnyInlineChip(el))
+        scheduleDraftPersist()
+      }
+      return
+    }
+    // 原指引已被用户删除/改动：不覆盖用户改动；交还不再处理
+    if (domRef) claimGuideDomRef.current = null
+    if (guide.count <= 0 || guide.action !== 'claim') {
+      pendingClaimGuideSkillRef.current = null
+      return
+    }
+    if (skillOverride === undefined && !isClaimGuideSkillListLoaded()) {
+      const alreadyPending = pendingClaimGuideSkillRef.current !== null
+      pendingClaimGuideSkillRef.current = { guide, focus }
+      if (!alreadyPending) sendToJava({ op: 'listCommands' })
+      return
+    }
+    const skill = skillOverride === null ? undefined : skillOverride ?? findClaimGuideSkill()
+    const inserted = insertBrowserClaimGuideAtFront(el, template, skill, { focus })
+    if (!inserted) return
+    pendingClaimGuideSkillRef.current = null
+    claimGuideDomRef.current = inserted
+    setHasText(!!el.textContent?.trim() || hasAnyInlineChip(el))
+    scheduleDraftPersist()
+  }
+  // 每次渲染刷新最新闭包（t / slashItems 随渲染更新）；commands 回调经 ref 取用
+  applyClaimGuideLatestRef.current = applyClaimGuide
+
+  /** 隐藏视图/草稿未就绪期间暂存的认领指引信号冲刷（不强制 focus）*/
+  const flushPendingClaimGuide = useCallback(() => {
+    const guide = pendingClaimGuideHiddenRef.current
+    if (!guide || !isDraftReadyForInsert()) return
+    const el = editorRef.current
+    if (!el || !isEditorVisible(el)) return
+    pendingClaimGuideHiddenRef.current = null
+    applyClaimGuideLatestRef.current(guide, false)
+  }, [])
+
   /** 恢复指定 scope 草稿；无草稿清空编辑器（修正既有「切换会话输入残留」行为）*/
   const restoreDraftFor = useCallback((scope: string) => {
     const el = editorRef.current
@@ -1689,6 +1904,66 @@ export function InputBox({ onSend, isStreaming = false, onStop, disabled = false
       window.removeEventListener(KV_DISABLED_EVENT, reread)
     }
   }, [restoreDraftFor])
+
+  // textToInput 可靠追加：草稿水合信号到达（本 effect 声明在草稿 reread 之后，
+  // 事件监听顺序保证先恢复旧草稿再追加推送文本）或聊天视图重新可见时冲刷暂存队列
+  useEffect(() => {
+    flushPendingTextInputs()
+    window.addEventListener(KV_HYDRATED_EVENT, flushPendingTextInputs)
+    window.addEventListener(KV_DISABLED_EVENT, flushPendingTextInputs)
+    window.addEventListener('zcode:chat-view-shown', flushPendingTextInputs)
+    return () => {
+      window.removeEventListener(KV_HYDRATED_EVENT, flushPendingTextInputs)
+      window.removeEventListener(KV_DISABLED_EVENT, flushPendingTextInputs)
+      window.removeEventListener('zcode:chat-view-shown', flushPendingTextInputs)
+    }
+  }, [flushPendingTextInputs])
+
+  // 认领指引同步：仅认领/交还成功回执（store 单调 seq）触发；3s 轮询 sessionStatus 不触发。
+  // 设置/历史隐藏视图或草稿水合前只暂存最新信号（不主动切回聊天视图），等可见事件冲刷。
+  useEffect(() => {
+    if (!claimGuideSeq) {
+      // 会话复位（切会话/待命）：清掉暂存与旧 DOM 引用，防跨会话漂移
+      pendingClaimGuideHiddenRef.current = null
+      pendingClaimGuideSkillRef.current = null
+      claimGuideDomRef.current = null
+      return
+    }
+    const guide = useStore.getState().browserClaimGuide
+    if (!guide || guide.seq !== claimGuideSeq) return
+    const el = editorRef.current
+    if (!el || !isDraftReadyForInsert() || !isEditorVisible(el)) {
+      pendingClaimGuideSkillRef.current = null
+      pendingClaimGuideHiddenRef.current = guide
+      return
+    }
+    // 不清 pendingClaimGuideSkillRef：连续认领时由 applyClaimGuide 复用同一在途
+    // listCommands 请求（只保留最新同步），避免重复直发
+    pendingClaimGuideHiddenRef.current = null
+    applyClaimGuideLatestRef.current(guide, true)
+  }, [claimGuideSeq])
+
+  // 隐藏态暂存指引的冲刷信号：与 flushPendingTextInputs 同款（草稿水合/聊天视图重新可见）
+  useEffect(() => {
+    window.addEventListener(KV_HYDRATED_EVENT, flushPendingClaimGuide)
+    window.addEventListener(KV_DISABLED_EVENT, flushPendingClaimGuide)
+    window.addEventListener('zcode:chat-view-shown', flushPendingClaimGuide)
+    return () => {
+      window.removeEventListener(KV_HYDRATED_EVENT, flushPendingClaimGuide)
+      window.removeEventListener(KV_DISABLED_EVENT, flushPendingClaimGuide)
+      window.removeEventListener('zcode:chat-view-shown', flushPendingClaimGuide)
+    }
+  }, [flushPendingClaimGuide])
+
+  // 卸载时清理 textToInput 水合兜底定时器
+  useEffect(() => {
+    return () => {
+      if (pendingTextInputTimerRef.current !== null) {
+        clearTimeout(pendingTextInputTimerRef.current)
+        pendingTextInputTimerRef.current = null
+      }
+    }
+  }, [])
 
   // 卸载前保存残余内容（关标签/dev 热更）；空编辑器 no-op（StrictMode 安全）
   useEffect(() => {
@@ -2224,27 +2499,42 @@ export function InputBox({ onSend, isStreaming = false, onStop, disabled = false
                 }`}
               />
             </button>
-            {/* 电脑操作入口（设置页「在输入框显示电脑操作按钮」开且电脑控制已启用）：
-                点击把 zcgui-computer-use 技能提及插进输入框。2026-10-13 用户定稿：
-                从右侧 chip（图标+文字）改为 icon-only 工具键、移到远程按钮右侧，
-                与工具组同规格（context-tool-btn），tooltip 贴左对齐。常亮=会话已进
-                电脑控制上下文（输入框装了技能 chip 或本会话引用过） */}
+            {/* 智能操作入口（设置页「在输入框显示智能操作入口」开且电脑控制已启用）：
+                点击开快捷弹层：第一项插入 zcgui-computer-use 技能（原行为），随后列出
+                可认领的浏览器标签页。常亮=会话已进电脑控制上下文，或弹层打开中 */}
             {cuaEnabled === true && cuaInputButton && (
-              <button
-                type="button"
-                className={`context-tool-btn cua-entry tip-align-left${cuaActive ? ' cua-entry--active' : ''}`}
-                data-tip={t('input.cuaEntry.tip')}
-                onClick={insertCuaSkillRef}
-              >
-                <span className="codicon codicon-device-desktop" />
-              </button>
+              <div className="smart-action-entry" ref={smartEntryRef}>
+                <button
+                  type="button"
+                  className={`context-tool-btn cua-entry tip-align-left${cuaActive || smartOpen ? ' cua-entry--active' : ''}`}
+                  data-tip={t('browser.smartAction.entryTip')}
+                  onClick={() => {
+                    if (!smartOpen) closeSchedulePicker()
+                    setSmartOpen((v) => !v)
+                  }}
+                >
+                  <span className="codicon codicon-cursor" />
+                </button>
+                {smartOpen && (
+                  <SmartActionPopover
+                    cuaInserted={cuaChipLoaded}
+                    onInsertCua={insertCuaSkillRef}
+                    onClose={() => setSmartOpen(false)}
+                    onOpenAutomationSettings={onOpenAutomationSettings}
+                  />
+                )}
+              </div>
             )}
             {/* 引用会话（#）：不设附件栏入口（非高频），输入框 # 直接触发补全 */}
             {/* 定时任务（日历）：上下文圆环左侧排列；角标=待执行任务总数 */}
             <div className="schedule-entry">
               <button
                 className="context-tool-btn"
-                onClick={() => (scheduleOpen ? closeSchedulePicker() : openSchedulePicker())}
+                onClick={() => {
+                  setSmartOpen(false)
+                  if (scheduleOpen) closeSchedulePicker()
+                  else openSchedulePicker()
+                }}
                 disabled={disabled}
                 data-tip={t('input.schedule.button')}
                 type="button"

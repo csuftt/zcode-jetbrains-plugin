@@ -115,7 +115,12 @@
       "increase": "しきい値を上げる",
       "effective": "≈ {{tokens}}",
       "hint": "ウィンドウ全体に対する比率で計算し、ターン終了時に作動します。圧縮後も高い場合は繰り返しません",
-      "overThreshold": "しきい値を超えています。ターン終了時に自動圧縮します"
+      "overThreshold": "しきい値を超えています。ターン終了時に自動圧縮します",
+      "hintImmediate": "ウィンドウ全体に対する比率で計算し、ターン実行中にしきい値へ達すると現在のターンを中断して圧縮し、自動で再開します",
+      "overThresholdImmediate": "しきい値を超えています。現在のターンを中断して圧縮します",
+      "modeLabel": "発動タイミング",
+      "modeTurnEnd": "ターン終了時",
+      "modeImmediate": "リアルタイム強制"
     },
     "categories": {
       "messages": "メッセージ",

@@ -19,6 +19,10 @@
  *     assistant 无此 part，不需要合并也不能合并（防形态混杂时相邻两轮误并）。
  *   - 中间出现可见 user 消息即断组——AskUserQuestion 等场景 user 回答会穿插，
  *     宁可漏合不可错合（synthetic 提醒行在 merge 之前已被 model-only 过滤掉）
+ *   - steer（引导）用户消息不另起回合：其后的 step 行 parent 有的指向 steer
+ *     消息、有的仍指向本轮原始 user；把 steer 消息 parent 归一到原始 user 的
+ *     parent 键，引导后相邻的续步即可归回同一执行过程（steer 消息本身仍在
+ *     视觉上隔开引导前后的两段，不跨引导合并）
  *
  * 合并规则：
  *   - 相邻且组键相同的 assistant 消息合并为一条
@@ -31,7 +35,22 @@
  *   - 无组键的消息（老数据/异常/单 step 轮）原样保留
  */
 
-import type { ZCodeMessage, TokenBreakdown } from '@/types/messages'
+import type { MessageInfo, ZCodeMessage, TokenBreakdown } from '@/types/messages'
+
+/** 引导（steer）用户消息：属于当前回合内部注入，不另起一轮 */
+function isSteeredUser(info: MessageInfo): boolean {
+  if (info.role !== 'user') return false
+  const meta = info.metadata as { inputPresentation?: unknown; turnSteerDelivery?: unknown } | undefined
+  return meta?.inputPresentation === 'user_steer'
+    || (typeof meta?.turnSteerDelivery === 'string' && meta.turnSteerDelivery.length > 0)
+}
+
+/** 真实用户回合起手消息（排除合成通知 / 压缩摘要）*/
+function isRealUserPrompt(info: MessageInfo): boolean {
+  if (info.role !== 'user' || info.synthetic === true) return false
+  if (info.summary?.body != null || info.semantics?.kind === 'compact_summary') return false
+  return true
+}
 
 /** 读取消息的合并组键（null=不参与合并；anchor 优先，parent 键仅限 step 行）。
  * 导出供合成 model_change 卡锚点回退用：同轮 step 行重拉合并后 id 取轮内第一段，
@@ -79,6 +98,7 @@ function mergeInto(a: ZCodeMessage, b: ZCodeMessage): ZCodeMessage {
         completed: b.info.time.completed ?? a.info.time.completed,
       },
       tokens: sumTokens(a.info.tokens, b.info.tokens),
+      ...(a.info.userInterrupted || b.info.userInterrupted ? { userInterrupted: true } : {}),
       ...(a.info.cost != null || b.info.cost != null
         ? { cost: (a.info.cost ?? 0) + (b.info.cost ?? 0) }
         : {}),
@@ -91,20 +111,37 @@ export function mergeTurnMessages(messages: ZCodeMessage[]): ZCodeMessage[] {
   const out: ZCodeMessage[] = []
   // 发生过并入的 out 槽位：出口统一剥壳（未合并的单 step 行保留原样）
   const mergedSlots = new Set<number>()
+  const outKeys: (string | null)[] = []
+  // steer 用户消息 id → 本轮原始 user id；用于把引导后续步的 parent 键归一
+  const steerRoots = new Map<string, string>()
+  let activeRealUserId: string | null = null
   for (const msg of messages) {
-    const key = mergeKeyOf(msg)
+    const info = msg.info
+    if (info.role === 'user') {
+      if (isSteeredUser(info)) {
+        if (activeRealUserId) steerRoots.set(info.id, activeRealUserId)
+      } else if (isRealUserPrompt(info)) {
+        activeRealUserId = info.id
+      }
+    }
+    let key = mergeKeyOf(msg)
+    if (key?.startsWith('p:')) {
+      const root = steerRoots.get(key.slice(2))
+      if (root) key = 'p:' + root
+    }
     const last = out[out.length - 1]
     if (
       key &&
       last &&
-      msg.info.role === 'assistant' &&
+      info.role === 'assistant' &&
       last.info.role === 'assistant' &&
-      mergeKeyOf(last) === key
+      outKeys[outKeys.length - 1] === key
     ) {
       out[out.length - 1] = mergeInto(last, msg)
       mergedSlots.add(out.length - 1)
     } else {
       out.push(msg)
+      outKeys.push(key)
     }
   }
   return out.map((m, i) => (mergedSlots.has(i) ? { ...m, parts: stripStepMarks(m.parts) } : m))

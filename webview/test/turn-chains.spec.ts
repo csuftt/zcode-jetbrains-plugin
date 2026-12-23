@@ -7,7 +7,7 @@
  * assistant（model_change 分隔卡等）维持分栏。
  */
 import { describe, it, expect } from 'vitest'
-import { buildTurnChains, isNotificationBridgedChain } from '@/utils/turnChains'
+import { buildTurnChains, isNotificationBridgedChain, isWakeNotificationBoundary } from '@/utils/turnChains'
 import type { ZCodeMessage } from '@/types/messages'
 
 let seq = 0
@@ -95,5 +95,66 @@ describe('缺陷EG：通知桥接的 assistant 消息链合并为一个视觉轮
     const u = realUser(2)
     const chains = buildTurnChains([n, u])
     expect(ids(chains)).toEqual([[n.info.id], [u.info.id]])
+  })
+})
+
+
+describe('缺陷JB：wake 结论边界判定（显式标记 + 可靠 turn/parent fallback）', () => {
+  const info = (extra: Record<string, unknown>) => ({
+    id: 'n_1', role: 'user' as const, sessionID: 's1', time: { created: 1 }, ...extra,
+  }) as ZCodeMessage['info']
+  const assistant = (extra: Record<string, unknown>) => ({
+    id: 'a_1', role: 'assistant' as const, sessionID: 's1', time: { created: 2 }, ...extra,
+  }) as ZCodeMessage['info']
+
+  it('显式 task_notification=wake；task_notification_steer=同轮（steer 优先于证据）', () => {
+    const wake = info({ metadata: { inputPresentation: 'task_notification' } })
+    const steer = info({ metadata: { inputPresentation: 'task_notification_steer' } })
+    expect(isWakeNotificationBoundary(wake)).toBe(true)
+    // steer 显式同轮语义：即便 parent turn 证据看似不同也不切分
+    expect(isWakeNotificationBoundary(steer, {
+      prevAssistant: assistant({ anchor: { turnId: 't1' } }),
+      nextAssistant: assistant({ id: 'a_2', anchor: { turnId: 't2' }, parentMessageId: 'n_1' }),
+    })).toBe(false)
+  })
+
+  it('缺标记：下一 assistant parent=通知 id 或独立 turnId 差异可兼容', () => {
+    const n = info({})
+    expect(isWakeNotificationBoundary(n, {
+      prevAssistant: assistant({ anchor: { turnId: 't1' } }),
+      nextAssistant: assistant({ id: 'a_2', parentMessageId: 'n_1' }),
+    })).toBe(true)
+    expect(isWakeNotificationBoundary(n, {
+      prevAssistant: assistant({ anchor: { turnId: 't1' } }),
+      nextAssistant: assistant({ id: 'a_2', anchor: { turnId: 't2' } }),
+    })).toBe(true)
+    // local_n_ 副本按真身 id 比 parent
+    expect(isWakeNotificationBoundary(info({ id: 'local_n_n_1' }), {
+      prevAssistant: assistant({ anchor: { turnId: 't1' } }),
+      nextAssistant: assistant({ id: 'a_2', parentID: 'n_1' }),
+    })).toBe(true)
+    // 缺陷CI 真机撞 id：wake 轮流式壳借用通知真身 id（通知以 local_n_ 副本插入）
+    expect(isWakeNotificationBoundary(info({ id: 'local_n_n_1' }), {
+      prevAssistant: assistant({ anchor: { turnId: 't1' } }),
+      nextAssistant: assistant({ id: 'n_1' }),
+    })).toBe(true)
+  })
+
+  it('缺标记：通知锚定旧 turn 且下一 assistant 换 turn 可兼容；证据不足保留同轮', () => {
+    const n = info({ anchor: { turnId: 't1' } })
+    expect(isWakeNotificationBoundary(n, {
+      nextAssistant: assistant({ id: 'a_2', anchor: { turnId: 't2' } }),
+    })).toBe(true)
+    // 无 marker、无 parent、无独立 turn 信息 → 不猜
+    const unknown = info({})
+    expect(isWakeNotificationBoundary(unknown, {
+      prevAssistant: assistant({}),
+      nextAssistant: assistant({ id: 'a_2' }),
+    })).toBe(false)
+    // 同一 turn 也不切
+    expect(isWakeNotificationBoundary(unknown, {
+      prevAssistant: assistant({ anchor: { turnId: 't1' } }),
+      nextAssistant: assistant({ id: 'a_2', anchor: { turnId: 't1' } }),
+    })).toBe(false)
   })
 })

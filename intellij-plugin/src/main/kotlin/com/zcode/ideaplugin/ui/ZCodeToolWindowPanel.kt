@@ -47,6 +47,7 @@ import com.zcode.ideaplugin.protocol.ImageArtifactMapper
 import com.zcode.ideaplugin.protocol.ModelIoTrajectoryReader
 import com.zcode.ideaplugin.protocol.ProxyConfig
 import com.zcode.ideaplugin.protocol.ProxyConfigStore
+import com.zcode.ideaplugin.protocol.ReplyLanguageStore
 import com.zcode.ideaplugin.protocol.ZCodeProtocolClient
 import com.zcode.ideaplugin.protocol.ZCodeProtocolException
 import com.zcode.ideaplugin.protocol.SessionStat
@@ -165,6 +166,12 @@ class ZCodeToolWindowPanel(
     // 与 ● 互斥、● 优先；回合结束时本标签未被选中才点亮，点进标签即清；易失态不持久化
     @Volatile
     private var tabTurnFinished: Boolean = false
+    // 本标签当前会话是否有运行中的子代理（webview 推送，sessionId 配对防切会话/清位后
+    // 迟到推送残留）。主回合结束但后台子代理仍在跑时保持 ●，否则标签看着像任务已结束
+    @Volatile
+    private var tabSubagentRunning: Boolean = false
+    @Volatile
+    private var tabSubagentRunningSession: String? = null
 
     // ============ 流式订阅状态 ============
     // 当前选中的 sessionId（标签持久化 + 生成中状态归属判断）
@@ -235,6 +242,16 @@ class ZCodeToolWindowPanel(
         e is com.zcode.ideaplugin.protocol.ZCodeProtocolException &&
             (e.code == -32603 || e.message?.contains("Unsupported model") == true)
 
+    /**
+     * -32603 中的参数级永久错误（与回合锁滞后同码但重试无意义）：服务端按当前会话模型
+     * 校验参数失败（档位缺失/不支持等），换时间点重跑结果不变。判据取文案关键词而非
+     * 全串匹配——服务端措辞可能微调。
+     */
+    private fun isPermanentParamError(e: Exception): Boolean =
+        e.message?.contains("Reasoning level") == true ||
+            e.message?.contains("Reasoning effort") == true ||
+            e.message?.contains("not supported") == true
+
     // ============ 回合中延迟切模型（缺陷AC + -32603 变体，2026-08-28）============
     // 回合流式期间 session/setModel 有两个服务端坑：①立即生效会 dispose 旧签名器，
     // 在途回合下一轮请求即死（缺陷AC）；②该窗口内不注册 runtimeModel，切到未注册
@@ -246,7 +263,7 @@ class ZCodeToolWindowPanel(
         java.util.Collections.synchronizedMap(HashMap<String, String?>())
 
     /** 每会话挂起的延迟切换目标（重复点击只保留最新；补发成功或失败后清除）*/
-    private data class PendingModelSwitch(val modelId: String, val providerId: String)
+    private data class PendingModelSwitch(val modelId: String, val providerId: String, val reasoningLevel: String? = null)
 
     private val pendingModelSwitches = java.util.concurrent.ConcurrentHashMap<String, PendingModelSwitch>()
 
@@ -364,6 +381,24 @@ class ZCodeToolWindowPanel(
          *  豆腐风险已排查：逻辑字体 Dialog/SansSerif 级联链全覆盖 U+2714（单字体缺口由
          *  Segoe UI Symbol 兜底渲染为单色粗勾，与 ● 同级风险），2026-10-09 */
         const val TAB_TURN_FINISHED_MARK = "✔"
+
+        /** 标签展示文案（纯函数供单测）：主回合生成中/子代理运行中 → ●（优先），
+         *  其次「回合结束待查看」✔，否则基础会话名 */
+        internal fun tabDisplayText(
+            base: String,
+            streaming: Boolean,
+            subagentRunning: Boolean,
+            turnFinished: Boolean,
+        ): String = when {
+            streaming || subagentRunning -> "$base ●"
+            turnFinished -> "$base $TAB_TURN_FINISHED_MARK"
+            else -> base
+        }
+
+        /** 回合结束/子代理收尾后是否亮「回合结束待查看」✔（纯函数供单测）：
+         *  子代理仍在跑不亮（保持 ●），标签已选中不亮 */
+        internal fun tabTurnFinishedAfterEnd(selected: Boolean, subagentRunning: Boolean): Boolean =
+            !subagentRunning && !selected
 
         /**
          * 本标签是否为「无会话空标签」（批量关闭 + 关闭免确认的判据）：
@@ -904,6 +939,9 @@ class ZCodeToolWindowPanel(
                         // store init（InputBox 的监听注册先于 App init effect），此刻推送必达
                         val pending = drainPendingInputRefs()
                         if (pending.isNotEmpty()) pushFilesToInput(pending)
+                        // 待投递纯文本同样在 React 挂载后冲刷（与 pendingInputRefs 同窗口期）
+                        val pendingTexts = drainPendingInputTexts()
+                        if (pendingTexts.isNotEmpty()) pendingTexts.forEach { pushTextToInput(it) }
                         // 待命绑定既有副本直推（新建会话懒创建）：标签无会话、无列表恢复，
                         // 就绪即推 meta 供 header ⎇ chip（标题天然走待命态「新会话」兜底，
                         // 不会出现 sess 前缀）；首条消息的 createSession 由面板拦截
@@ -1431,6 +1469,8 @@ if (!window.__ZCODE_LOG_HOOK__) {
                         "setMemoryEnabled" -> handleSetMemoryEnabled(msg)
                         "getCuaEnabled" -> handleGetCuaEnabled()
                         "setCuaEnabled" -> handleSetCuaEnabled(msg)
+                        "getHtmlPreviewEnabled" -> handleGetHtmlPreviewEnabled()
+                        "setHtmlPreviewEnabled" -> handleSetHtmlPreviewEnabled(msg)
                         "getKbSettings" -> handleGetKbSettings()
                         "setKbEnabled" -> handleSetKbEnabled(msg)
                         "changeKbLocation" -> handleChangeKbLocation(msg)
@@ -1440,10 +1480,21 @@ if (!window.__ZCODE_LOG_HOOK__) {
                         "getCuaIcon" -> handleGetCuaIcon(msg)
                         "getProxyConfig" -> handleGetProxyConfig()
                         "setProxyConfig" -> handleSetProxyConfig(msg)
+                        "getReplyLanguage" -> handleGetReplyLanguage()
+                        "setReplyLanguage" -> handleSetReplyLanguage(msg)
                         "restartAppServer" -> handleRestartAppServer()
                         "getNodeProcesses" -> handleGetNodeProcesses()
                         "killNodeProcess" -> handleKillNodeProcess(msg)
                         "browserConfig" -> handleBrowserConfig()
+                        "browserExtensionStatus" -> handleBrowserExtensionStatus()
+                        "browserExtensionUnpack" -> handleBrowserExtensionUnpack()
+                        "browserExtensionOpenDirectory" -> handleBrowserExtensionOpenDirectory()
+                        "browserExtensionOpenPage" -> handleBrowserExtensionOpenPage(msg)
+                        "browserExtensionClaimTab" -> handleBrowserExtensionClaimTab(msg)
+                        "browserExtensionReleaseTab" -> handleBrowserExtensionReleaseTab(msg)
+                        "browserExtensionRefreshTabs" -> handleBrowserExtensionRefreshTabs(msg)
+                        "browserExtensionSessionStatus" -> handleBrowserExtensionSessionStatus(msg)
+                        "browserExtensionClaimedSessions" -> handleBrowserExtensionClaimedSessions()
                         "clearBrowserData" -> handleClearBrowserData(msg)
                         "browserDataOverview" -> handleBrowserDataOverview()
                         "listSkills" -> handleListSkills(msg)
@@ -1550,6 +1601,7 @@ if (!window.__ZCODE_LOG_HOOK__) {
                         "toggleDetachPin" -> handleToggleDetachPin()
                         "forceRepaint" -> handleForceRepaint()
                         "setTabTitle" -> handleSetTabTitle(msg)
+                        "setTabSubagentRunning" -> handleSetTabSubagentRunning(msg)
                         "clearTabSession" -> handleClearTabSession()
                         "appearanceSave" -> handleAppearanceSave(msg)
                         "zoomQuery" -> handleZoomQuery()
@@ -1772,6 +1824,8 @@ if (!window.__ZCODE_LOG_HOOK__) {
      */
     private fun handleClearTabSession(): JsonObject {
         currentSessionId = null
+        tabSubagentRunning = false
+        tabSubagentRunningSession = null
         lastPushedTitle = null
         lastPushedWsPath = null
         applyTabDisplayName() // 进入待命态：空心色块 + 「无会话」提示 tooltip（下面两个复位可能 early-return 不刷新）
@@ -2223,11 +2277,12 @@ if (!window.__ZCODE_LOG_HOOK__) {
         val standby = isStandbyUnbound()
         val wasStandby = lastAppliedStandby
         lastAppliedStandby = standby
-        val display = when {
-            tabStreaming -> "$baseTabTitle ●"
-            tabTurnFinished -> "$baseTabTitle $TAB_TURN_FINISHED_MARK"
-            else -> baseTabTitle
-        }
+        val display = tabDisplayText(
+            baseTabTitle,
+            streaming = tabStreaming,
+            subagentRunning = subagentRunningForCurrent(),
+            turnFinished = tabTurnFinished,
+        )
         SwingUtilities.invokeLater {
             if (disposed) return@invokeLater
             content.displayName = display
@@ -2261,6 +2316,12 @@ if (!window.__ZCODE_LOG_HOOK__) {
         detachedToWindow = detached
     }
     fun isDetachedToWindow(): Boolean = detachedToWindow
+
+    /** 本标签当前会话是否有运行中的子代理（webview 推送值按 sessionId 配对，防跨会话残留）*/
+    private fun subagentRunningForCurrent(): Boolean =
+        tabSubagentRunning &&
+            !tabSubagentRunningSession.isNullOrBlank() &&
+            tabSubagentRunningSession == currentSessionId
 
     /** 本标签生成中状态变化（turn.started/completed/failed 驱动）*/
     private fun setTabStreaming(active: Boolean) {
@@ -2299,7 +2360,11 @@ if (!window.__ZCODE_LOG_HOOK__) {
             if (disposed) return@invokeLater
             tabStreaming = false
             val manager = attachedContent?.manager
-            tabTurnFinished = manager != null && manager.selectedContent !== attachedContent
+            // 后台子代理仍在跑：保持 ●，不亮完成标记（主回合结束≠任务结束）
+            tabTurnFinished = tabTurnFinishedAfterEnd(
+                selected = manager == null || manager.selectedContent === attachedContent,
+                subagentRunning = subagentRunningForCurrent(),
+            )
             applyTabDisplayName()
         }
     }
@@ -2311,8 +2376,48 @@ if (!window.__ZCODE_LOG_HOOK__) {
         applyTabDisplayName()
     }
 
-    /** 本标签当前会话是否生成中（关闭二次确认的提示增强用）*/
-    fun isTabStreaming(): Boolean = tabStreaming
+    /** 本标签当前会话是否生成中或子代理在跑（关闭二次确认/状态栏运行计数共用）*/
+    fun isTabStreaming(): Boolean = tabStreaming || subagentRunningForCurrent()
+
+    /**
+     * 前端推送当前会话是否有运行中的子代理（折叠栏「N 个子代理运行中」同源：agents 合并
+     * 列表 / 子代理活动 / backgroundWorks 投影任一在跑）→ 保持标签 ● 直到子代理收尾。
+     * 主回合结束（turn.completed）时若子代理仍在后台跑，此前会熄 ● 致标签看着像任务结束。
+     * sessionId 配对防切会话/清位后迟到推送误点亮；子代理收尾且主回合已结束时补结束标记。
+     */
+    private fun handleSetTabSubagentRunning(msg: JsonObject): JsonObject {
+        val running = msg["running"]?.jsonPrimitive?.booleanOrNull == true
+        val sid = msg["sessionId"]?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() }
+        val nextRunning = running && sid != null
+        val nextSession = if (nextRunning) sid else null
+        val wasActive = subagentRunningForCurrent()
+        if (nextRunning == tabSubagentRunning && nextSession == tabSubagentRunningSession) {
+            return buildJsonObject { put("op", "tabSubagentRunningSet") }
+        }
+        tabSubagentRunning = nextRunning
+        tabSubagentRunningSession = nextSession
+        val activeNow = subagentRunningForCurrent()
+        val endedForCurrent = wasActive && !activeNow
+        SwingUtilities.invokeLater {
+            if (disposed) return@invokeLater
+            when {
+                activeNow -> {
+                    tabTurnFinished = false
+                    applyTabDisplayName()
+                }
+                endedForCurrent && !tabStreaming -> {
+                    val manager = attachedContent?.manager
+                    tabTurnFinished = tabTurnFinishedAfterEnd(
+                        selected = manager == null || manager.selectedContent === attachedContent,
+                        subagentRunning = false,
+                    )
+                    applyTabDisplayName()
+                }
+                else -> applyTabDisplayName()
+            }
+        }
+        return buildJsonObject { put("op", "tabSubagentRunningSet") }
+    }
 
     /** 本面板状态变化后同步 TabState（订阅会话/标题变化）*/
     private fun persistSelfTabState() {
@@ -2731,6 +2836,11 @@ if (!window.__ZCODE_LOG_HOOK__) {
     @Volatile
     private var pendingInputRefs: List<String> = emptyList()
 
+    // 纯文本待投递队列（控制台日志 / HTML 预览「加入对话」等）：与文件引用同一待投递
+    // 模式，覆盖「面板已创建但 JCEF/React 尚未就绪」的窗口期；就绪后按入队顺序冲刷。
+    @Volatile
+    private var pendingInputTexts: List<String> = emptyList()
+
     /** 右键「发送到工作区标签」的引用投递入口（见上方块注释） */
     fun offerPendingInputRefs(refs: List<String>) {
         if (refs.isEmpty()) return
@@ -2743,10 +2853,42 @@ if (!window.__ZCODE_LOG_HOOK__) {
         }
     }
 
+    /**
+     * 纯文本投递入口：前端已就绪立即推 textToInput（走粘贴折叠与光标处追加逻辑），
+     * 未就绪先入队，等 [frontendReady] 后补投，避免冷启动首条消息丢失。
+     */
+    fun offerPendingTextToInput(text: String) {
+        if (text.isEmpty()) return
+        val ready = synchronized(pendingInputLock) {
+            if (frontendReady) {
+                true
+            } else {
+                pendingInputTexts = pendingInputTexts + text
+                false
+            }
+        }
+        if (ready) pushTextToInput(text)
+    }
+
     private fun drainPendingInputRefs(): List<String> = synchronized(pendingInputLock) {
         val out = pendingInputRefs
         pendingInputRefs = emptyList()
         out
+    }
+
+    private fun drainPendingInputTexts(): List<String> = synchronized(pendingInputLock) {
+        val out = pendingInputTexts
+        pendingInputTexts = emptyList()
+        out
+    }
+
+    private fun pushTextToInput(text: String) {
+        pushToWebview(
+            buildJsonObject {
+                put("op", "textToInput")
+                put("text", text)
+            }
+        )
     }
 
     private fun pushFilesToInput(refs: List<String>) {
@@ -3339,10 +3481,16 @@ if (!window.__ZCODE_LOG_HOOK__) {
     }
 
     /**
-     * 会话注入面汇总（CUA + 知识库）：各自开关/环境门控，任一非空才带 mcpServers。
+     * 会话注入面汇总：磁盘配置的用户/项目级 MCP + CUA + 知识库。
+     * CLI 把显式 mcpServers 当完整覆盖配置（不合并磁盘配置），所以必须把磁盘配置的
+     * user/project 级 enabled 服务器一并带上；插件自带 CUA/KB 放最后（CLI 数组转 map
+     * 时同名后者胜出，保持插件注入权威）。磁盘配置解析失败不得阻断建会话。
      * 知识库空库不注入（issue#54）；kb entryCount 走服务懒连接（sweep 启动后通常已开）。
      */
-    private fun sessionMcpSpecs(): List<com.zcode.ideaplugin.protocol.model.McpServerSpec>? = buildList {
+    private fun sessionMcpSpecs(workspacePath: String?): List<com.zcode.ideaplugin.protocol.model.McpServerSpec>? = buildList {
+        runCatching {
+            workspacePath?.takeIf { it.isNotBlank() }?.let { addAll(McpConfigReader.sessionSpecs(it)) }
+        }
         com.zcode.ideaplugin.cua.CuaFeature.specIfEnabled()?.let { add(it) }
         runCatching {
             com.zcode.ideaplugin.kb.KbFeature.specIfEnabled(
@@ -3366,7 +3514,6 @@ if (!window.__ZCODE_LOG_HOOK__) {
         }
         val startRef = worktreeReq["startRef"]?.jsonPrimitive?.content?.takeIf { it.isNotBlank() } ?: "HEAD"
         val thoughtLevel = msg["thoughtLevel"]?.jsonPrimitive?.content
-        val mcpSpecs = sessionMcpSpecs()
         val source = java.nio.file.Path.of(workspacePath)
         pushToWebview(buildJsonObject {
             put("op", "worktreeProgress")
@@ -3383,12 +3530,15 @@ if (!window.__ZCODE_LOG_HOOK__) {
         )
         val result = try {
             creator.create(source, startRef, createSession = { cwd ->
-                client.createSession(
+                // 注入面按副本 cwd 重算（createSession 的 workspace 就是这个目录）
+                val sid = client.createSession(
                     com.zcode.ideaplugin.protocol.model.Workspace(cwd.toString()),
                     com.zcode.ideaplugin.protocol.model.PermissionMode.YOLO,
                     thoughtLevel = thoughtLevel,
-                    mcpServers = mcpSpecs,
+                    mcpServers = sessionMcpSpecs(cwd.toString()),
                 )
+                bindExtensionClaimsForSession(sid, cwd.toString(), workspacePath)
+                sid
             })
         } catch (e: GitWorktreeCli.GitWorktreeException) {
             log.warn("worktree create failed: ${e.code} ${e.detail}")
@@ -3501,7 +3651,7 @@ if (!window.__ZCODE_LOG_HOOK__) {
         val thoughtLevel = msg["thoughtLevel"]?.jsonPrimitive?.content
         // 电脑控制/知识库注入：各开关开且环境满足时挂 MCP server
         // （定时任务/远程会话不注入——后台无人监督的桌面控制不做）
-        val mcpSpecs = sessionMcpSpecs()
+        val mcpSpecs = sessionMcpSpecs(createWs)
         if (mcpSpecs != null) {
             log.info("createSession injecting mcpServers: ${mcpSpecs.map { it.name }}")
         }
@@ -3513,6 +3663,7 @@ if (!window.__ZCODE_LOG_HOOK__) {
             thoughtLevel = thoughtLevel,
             mcpServers = mcpSpecs
         )
+        bindExtensionClaimsForSession(sid, createWs)
         lastSessionWorkspace = createWs
         refreshTabColorIcon() // 会话归属目录确定 → 色块跟随（createSession 落位目录）
         return buildJsonObject {
@@ -3541,13 +3692,14 @@ if (!window.__ZCODE_LOG_HOOK__) {
         }
         val client = project.zCodeService().getClient()
         val thoughtLevel = msg["thoughtLevel"]?.jsonPrimitive?.content
-        val mcpSpecs = sessionMcpSpecs()
+        val mcpSpecs = sessionMcpSpecs(spec.worktreeRoot)
         val sid = client.createSession(
             com.zcode.ideaplugin.protocol.model.Workspace(spec.worktreeRoot),
             com.zcode.ideaplugin.protocol.model.PermissionMode.YOLO,
             thoughtLevel = thoughtLevel,
             mcpServers = mcpSpecs,
         )
+        bindExtensionClaimsForSession(sid, spec.worktreeRoot, spec.sourceWorkspace)
         val info = spec.copy(sessionId = sid, createdAt = System.currentTimeMillis())
         worktreeRegistry.upsert(info)
         pendingWorktree = null // 绑定消费掉：后续本标签的建会话（重置待命态等）走普通路径
@@ -3582,6 +3734,36 @@ if (!window.__ZCODE_LOG_HOOK__) {
         return buildJsonObject {
             put("op", "cuaEnabledChanged")
             put("enabled", enabled)
+        }
+    }
+
+    // ───────────────── HTML 渲染预览（全局开关 + 原插件检测）─────────────────
+
+    /**
+     * op=getHtmlPreviewEnabled — 设置页快照：当前开关 + 原 HTML Render 是否活跃
+     * （活跃时前端在开关开启后提示重复预览入口）。
+     */
+    private fun handleGetHtmlPreviewEnabled(): JsonObject = buildJsonObject {
+        put("op", "htmlPreviewEnabled")
+        put("enabled", com.zcode.ideaplugin.htmlpreview.HtmlPreviewFeature.isEnabled())
+        put(
+            "originalHtmlRenderActive",
+            com.zcode.ideaplugin.htmlpreview.HtmlPreviewFeature.isOriginalHtmlRenderEnabled(),
+        )
+    }
+
+    /** op=setHtmlPreviewEnabled — 写应用级 PropertiesComponent，打开/重开 HTML 文件后生效 */
+    private fun handleSetHtmlPreviewEnabled(msg: JsonObject): JsonObject {
+        val enabled = msg["enabled"]?.jsonPrimitive?.boolean
+            ?: return errorResponse("缺少 enabled")
+        com.zcode.ideaplugin.htmlpreview.HtmlPreviewFeature.setEnabled(enabled)
+        return buildJsonObject {
+            put("op", "htmlPreviewEnabledChanged")
+            put("enabled", enabled)
+            put(
+                "originalHtmlRenderActive",
+                com.zcode.ideaplugin.htmlpreview.HtmlPreviewFeature.isOriginalHtmlRenderEnabled(),
+            )
         }
     }
 
@@ -4293,6 +4475,12 @@ if (!window.__ZCODE_LOG_HOOK__) {
         }
     }
 
+    /** 会话删除/归档/软删后解除其外部浏览器标签占用，避免 worker 占用一直残留。 */
+    private fun releaseBrowserClaimsForSession(sessionId: String) {
+        runCatching { extensionExecutor()?.releaseExtensionSessionClaims(sessionId) }
+            .onFailure { log.warn("release browser claims failed for $sessionId: ${it.message}") }
+    }
+
     /** session/close — 删除会话 */
     private fun handleDeleteSession(msg: JsonObject): JsonObject {
         val sessionId = msg["sessionId"]?.jsonPrimitive?.content
@@ -4307,6 +4495,7 @@ if (!window.__ZCODE_LOG_HOOK__) {
         }
         // 从已 subscribe 集合中移除
         subscribedSessions.remove(sessionId)
+        releaseBrowserClaimsForSession(sessionId)
         // worktree 会话删除联动注册表清条目（0.4.6；worktree 目录本体不动，走 ZCGUIWorktrees 管理删除）
         worktreeRegistry.remove(sessionId)
         // 会话删除：连带丢弃其全部待发定时消息（对齐 webview 侧清理）
@@ -4341,6 +4530,7 @@ if (!window.__ZCODE_LOG_HOOK__) {
         }
         // 归档=用户把会话收起：待发定时消息一并丢弃（到点给归档会话发消息属惊吓行为）
         ZCodeScheduledMessageService.getInstance(project).dropForSession(sessionId)
+        releaseBrowserClaimsForSession(sessionId)
         // 标签联动收尾（参照 worktree 移除/删除会话同款，0.4.6）：宿着该会话的标签不再
         // 保留——其他标签一并关闭，选中标签由 closeSessionTabs 推 sessionDeleted 回待命态。
         // 不卸内存（区别于 worktree 移除的 unloadSession）：归档可恢复，app-server 上下文
@@ -4930,6 +5120,7 @@ if (!window.__ZCODE_LOG_HOOK__) {
         // 订阅簿记移除（会话不可再达，残留条目无意义）
         ZCodeScheduledMessageService.getInstance(project).dropForSession(sessionId)
         subscribedSessions.remove(sessionId)
+        releaseBrowserClaimsForSession(sessionId)
         // 标签联动收尾（对齐删除会话/归档同款）：软删后彻底不可达，宿着的标签
         // 一并关闭、选中标签回待命态——死会话界面残留徒增困惑
         com.intellij.openapi.application.ApplicationManager.getApplication().invokeLater {
@@ -5458,11 +5649,9 @@ if (!window.__ZCODE_LOG_HOOK__) {
     /** (pid, mid) 是否为 v2 启用渠道的已登记模型（generateText/标题生成透传前的校验） */
     private fun newCliValidModel(pid: String?, mid: String?): Boolean = LightTaskModels.validModel(pid, mid)
 
-    /** providerId 是否为可激活账号渠道（发送守卫用；判定与模型列表/推送同源） */
+    /** providerId 是否为可激活且未停用的账号渠道（发送守卫用；判定与模型列表/推送同源） */
     private fun accountChannelKnown(providerId: String): Boolean =
-        com.zcode.ideaplugin.protocol.AccountProviderBridge
-            .activatableAccountChannels(com.zcode.ideaplugin.env.ZCodeEnvChecker.resolveCliPathForOps())
-            .any { it.providerId == providerId }
+        LightTaskModels.accountChannelModels().any { it.first == providerId }
 
     /** 账号渠道 plan 徽章映射（前端 PlanBadge，i18n：个人/体验/团队/内置渠道）。
      *  individual=个人套餐、trial=体验套餐（原生徽标不变）；team-coding-plan 是
@@ -5499,6 +5688,10 @@ if (!window.__ZCODE_LOG_HOOK__) {
         }.toMap()
         val perModelRules = newCliModelRules()
         return channels.flatMap { e ->
+            val personalCfg = overlay[e.providerId]
+            // 停用的账号渠道（visibility=hidden）：下拉不可见；管理页渠道卡保留（enabled=false）
+            val hidden = com.zcode.ideaplugin.protocol.AccountProviderBridge.isHiddenOverlay(personalCfg)
+            if (!asProviderCards && hidden) return@flatMap emptyList()
             val plan = accountPlanOf(e.providerId, e.mode)
             // 展示名=品牌短名（官方 picker 形态「BigModel 个人」；全名在 zcode-builtin
             // providerName，徽标走 plan 字段——输入框下拉与设置页渠道卡同源）
@@ -5581,8 +5774,12 @@ if (!window.__ZCODE_LOG_HOOK__) {
     private fun listModelsNewCli(): JsonObject {
         val rules = newCliModelRules()
         val selfRules = readNewCliProviderRules().flatMap { rule ->
-            // disabled 渠道 registry 整体排除（实验 B），下拉同步过滤防选中即 -32031
-            if (rule["enabled"]?.jsonPrimitive?.contentOrNull == "false") return@flatMap emptyList()
+            // disabled 渠道 registry 整体排除（实验 B），下拉同步过滤防选中即 -32031；
+            // visibility=hidden 的内置/账号渠道同样不可选
+            val ruleCfg = rule["config"] as? JsonObject
+            if (rule["enabled"]?.jsonPrimitive?.contentOrNull == "false" ||
+                com.zcode.ideaplugin.protocol.AccountProviderBridge.isHiddenOverlay(ruleCfg)
+            ) return@flatMap emptyList()
             val pid = rule["providerId"]?.jsonPrimitive?.contentOrNull ?: return@flatMap emptyList()
             // account:* 规则 = 客户端写入的账号渠道 personal 覆盖（modelOrder/personalModelIds），
             // 已由 accountModelRows 并入账号渠道行；再展平会拼出同 id 重复模型（2026-09-24 修复）
@@ -5654,12 +5851,15 @@ if (!window.__ZCODE_LOG_HOOK__) {
         val accountProviders = com.zcode.ideaplugin.protocol.AccountProviderBridge
             .activatableAccountChannels(zcodePath)
             .map { e ->
+                val hidden = com.zcode.ideaplugin.protocol.AccountProviderBridge
+                    .isHiddenOverlay(overlay[e.providerId])
                 val mids = com.zcode.ideaplugin.protocol.AccountProviderBridge
                     .overlayModelIds(overlay[e.providerId], e.builtinModelIds)
                 buildJsonObject {
                     put("providerId", e.providerId)
                     put("providerName", com.zcode.ideaplugin.protocol.AccountProviderBridge.brandOf(e.providerId, e.providerName))
-                    put("enabled", true)
+                    // 管理页保留停用渠道卡（enabled=false）供原地重新启用
+                    put("enabled", !hidden)
                     // 管理页渠道卡套餐徽标（2026-10-24 用户要求恢复：PAT 定稿时曾随管理页
                     // 一起撤掉；前端 ModelListView 卡头本就渲染 PlanBadge）
                     accountPlanOf(e.providerId, e.mode)?.let { put("plan", it) }
@@ -5708,7 +5908,10 @@ if (!window.__ZCODE_LOG_HOOK__) {
             buildJsonObject {
                 put("providerId", pid)
                 put("providerName", rule["providerName"]?.jsonPrimitive?.contentOrNull ?: pid)
-                put("enabled", rule["enabled"]?.jsonPrimitive?.contentOrNull?.toBoolean() ?: true)
+                // 自定义渠道看 rule.enabled；内置渠道还看 personal overlay 的 visibility
+                put("enabled",
+                    (rule["enabled"]?.jsonPrimitive?.contentOrNull?.toBoolean() ?: true) &&
+                        !com.zcode.ideaplugin.protocol.AccountProviderBridge.isHiddenOverlay(cfg))
                 kind?.let { put("kind", it) }
                 baseURL?.let { put("baseURL", it) }
                 apiKey?.let {
@@ -5806,16 +6009,22 @@ if (!window.__ZCODE_LOG_HOOK__) {
         }
     }
 
-    /** op=modelToggleProvider — 设置页切换 provider 启用/禁用，写回 config.json。
+    /**
+     * op=modelToggleProvider — 设置页切换 provider 启用/禁用。
      *
-     * 仅对第三方/自定义 provider 开放：内置渠道（builtin: 前缀）的启停以 ZCode
-     * 客户端配置为准（客户端同一时间仅一个生效），插件代写 config 与客户端内存态
-     * 互相覆盖极易出状态错乱（0.2.6 实测反馈），改为只读展示，切换请求直接拒绝。
+     * NEW 代（provider_config.json）：
+     * - 自定义渠道：写 rule.enabled（false 时 registry 整体排除，实验 B）；
+     * - 内置/账号渠道（builtin:/account:）：写 personal 覆盖的 config.visibility
+     *   （hidden=停用，移除=恢复）。账号渠道官方已撤销 enabled 总开关（resolver 强制
+     *   enabled=true、写入边界拒绝 enabled:false），visibility 是官方唯一受支持机制。
+     * 两者都经 app-server watch 热加载；写回走 [ProviderConfigWriterV2]（锁+备份+
+     * 原子替换+保序）。
      *
-     * 写回走 [ProviderConfigWriter.update] 公用通道（锁+备份+原子替换+保序），
-     * 仅改 provider.<id>.enabled 字段，其余节点原样保留。
+     * OLD 代（config.json）：仅对第三方/自定义 provider 开放，内置渠道（builtin:
+     * 前缀）保持只读拒绝（客户端同一时间仅一个生效，插件代写易与客户端内存态互相
+     * 覆盖，0.2.6 实测反馈）。
+     *
      * 回包 changes 携带全部实际变更项，前端按数组刷新。
-     * 禁用后 CLI 下次发现生效；进行中的会话不受影响。
      */
     private fun handleModelToggleProvider(msg: JsonObject): JsonObject {
         val providerId = msg["providerId"]?.jsonPrimitive?.contentOrNull
@@ -5823,15 +6032,23 @@ if (!window.__ZCODE_LOG_HOOK__) {
         val enabled = msg["enabled"]?.jsonPrimitive?.contentOrNull?.toBooleanStrictOrNull()
             ?: return errorResponse("缺少 enabled")
 
-        // v2：provider_config.json 的 rule.enabled（运行中 app-server watch 热加载生效）
+        // v2：provider_config.json（内置/账号走 visibility，自定义走 rule.enabled）
         if (cliGeneration == com.zcode.ideaplugin.protocol.ProtocolGeneration.NEW) {
-            val err = com.zcode.ideaplugin.protocol.ProviderConfigWriterV2
-                .toggleProvider(Credentials.personalProviderConfigPath(), providerId, enabled)
+            val isBuiltinLike = providerId.startsWith(
+                com.zcode.ideaplugin.protocol.AccountProviderBridge.ACCOUNT_RULE_PREFIX
+            ) || providerId.startsWith("builtin:")
+            val err = if (isBuiltinLike) {
+                com.zcode.ideaplugin.protocol.ProviderConfigWriterV2
+                    .setProviderHidden(Credentials.personalProviderConfigPath(), providerId, hidden = !enabled)
+            } else {
+                com.zcode.ideaplugin.protocol.ProviderConfigWriterV2
+                    .toggleProvider(Credentials.personalProviderConfigPath(), providerId, enabled)
+            }
             if (err != null) {
                 log.warn("modelToggleProvider(v2) failed: $err")
                 return errorResponse(err)
             }
-            log.info("modelToggleProvider(v2): $providerId=$enabled written back")
+            log.info("modelToggleProvider(v2): $providerId=$enabled written back (${if (isBuiltinLike) "visibility" else "enabled"})")
             com.zcode.ideaplugin.env.ZCodeEnvChecker.invalidate()
             val changesJson = JsonArray(listOf(buildJsonObject {
                 put("providerId", providerId)
@@ -7204,6 +7421,10 @@ if (!window.__ZCODE_LOG_HOOK__) {
         // 同值短路必须放行——短路是纯代答不下发服务端，而注册表运行时选择只有真 setModel
         // 才能恢复（send 只绑执行面），放行失败会让思考深度级别集永久为空
         val rebind = msg["rebind"]?.jsonPrimitive?.booleanOrNull == true
+        // webview 随请求带的会话当前档（thoughtLevel.current，服务端权威值）：NEW 代 setModel
+        // 档位必填（required 强校验），透传给协议端与挂起/重试链，缺省时协议端按会话档缓存
+        // /目录专属默认档裁决（见 ZCodeProtocolClient.modelRefJson）
+        val thoughtLevel = msg["thoughtLevel"]?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() }
         // 体验套餐(zcode-plan 网关)渠道需滑块人机验证，插件宿主无法提供 verify param，
         // 切过去回合必失败（2026-08-28 定性，docs/internal/bugs-regressions）。入口直接
         // 拒绝并带 reason=captchaGated（前端映射本地化文案），不进延迟切换/忙重试队列
@@ -7245,7 +7466,7 @@ if (!window.__ZCODE_LOG_HOOK__) {
         }
         // 回合进行中：挂起切换，回合结束后异步补发（见 streamingTurns 注释）。
         // 前端收到 modelSetPending 后回滚选中态并提示"本轮结束后生效"，补发成功再落定
-        if (sessionId in streamingTurns) return deferModelSwitch(sessionId, modelId, providerId)
+        if (sessionId in streamingTurns) return deferModelSwitch(sessionId, modelId, providerId, thoughtLevel)
         val client = project.zCodeService().getClient()
         // OLD：带 runtimeModel——服务端先把 provider 注册进 workspace（绕过"可选模型"校验；
         // 普通 setModel 只能切 main/lite/available 里的模型）。提到 try 外：冷会话自愈重试复用。
@@ -7260,7 +7481,7 @@ if (!window.__ZCODE_LOG_HOOK__) {
             log.warn("Provider $providerId not found in config.json, falling back to plain setModel (may fail)")
         }
         try {
-            client.setModel(sessionId, modelId, providerId, runtimeModel)
+            client.setModel(sessionId, modelId, providerId, runtimeModel, reasoningLevel = thoughtLevel)
             log.info("Model switched: $sessionId → $providerId/$modelId")
         } catch (e: Exception) {
             // 竞态兜底：-32603 一律转延迟切换（2026-09-14 扩展）。原先仅在回合已注册时转挂起，
@@ -7271,7 +7492,7 @@ if (!window.__ZCODE_LOG_HOOK__) {
             // 提示"本轮结束后生效"，deferModelSwitch 里的空闲自愈踢保证无回合时也及时补发
             // 或如实报错，不会永久悬挂
             if (isUnsupportedModelEx(e)) {
-                return deferModelSwitch(sessionId, modelId, providerId)
+                return deferModelSwitch(sessionId, modelId, providerId, thoughtLevel)
             }
             // 冷会话（-32004 Session is not active）：启动恢复上次会话时 applyModelIfReady
             // 的 setModel 与 subscribe 的 resume 并发赛跑（各 op 线程池并发执行），抢跑即撞。
@@ -7280,7 +7501,7 @@ if (!window.__ZCODE_LOG_HOOK__) {
             if (isSessionNotActiveError(e)) {
                 try {
                     resumeSessionDeduped(client, sessionId, effectiveWorkspacePath(msg))
-                    client.setModel(sessionId, modelId, providerId, runtimeModel)
+                    client.setModel(sessionId, modelId, providerId, runtimeModel, reasoningLevel = thoughtLevel)
                     log.info("Model switched after cold-session resume: $sessionId → $providerId/$modelId")
                     return modelSetResponse(sessionId, modelId, providerId)
                 } catch (e2: Exception) {
@@ -7289,7 +7510,7 @@ if (!window.__ZCODE_LOG_HOOK__) {
             }
             log.warn("Model switch failed: ${e.message}")
             // 忙窗口超时（缺陷AB）：后台延迟重试，成功后补推 modelSet（前端据此落定切换/清在途标记）
-            if (isTimeoutEx(e)) scheduleSetModelBusyRetry(sessionId, modelId, providerId)
+            if (isTimeoutEx(e)) scheduleSetModelBusyRetry(sessionId, modelId, providerId, thoughtLevel)
             // 补绑定失败不弹通用错误条（后台自愈动作，无用户操作）；前端按 reason 静默收场，
             // 尝试计数保留，下次空级别集 settings 重拉自然重试
             if (rebind) {
@@ -7309,8 +7530,8 @@ if (!window.__ZCODE_LOG_HOOK__) {
     }
 
     /** 挂起回合中的切换并应答 modelSetPending（前端回滚选中态、显示延迟提示）*/
-    private fun deferModelSwitch(sessionId: String, modelId: String, providerId: String): JsonObject {
-        pendingModelSwitches[sessionId] = PendingModelSwitch(modelId, providerId)
+    private fun deferModelSwitch(sessionId: String, modelId: String, providerId: String, reasoningLevel: String? = null): JsonObject {
+        pendingModelSwitches[sessionId] = PendingModelSwitch(modelId, providerId, reasoningLevel)
         // 空闲自愈踢（-32603 一律转挂起的配套，2026-09-14）：挂起语义是"回合结束补发"，
         // 但挂起可能发生在回合注册滞后窗口里（send 在途、回合未起）——若该回合最终没起来
         //（或本就无回合），补发永远没有触发点。15s 后仍空闲且挂起未消费 → 直接补发
@@ -7365,7 +7586,7 @@ if (!window.__ZCODE_LOG_HOOK__) {
             while (true) {
                 try {
                     val client = project.zCodeService().getClient()
-                    client.setModel(sessionId, pending.modelId, pending.providerId, buildRuntimeModel(pending.providerId, pending.modelId))
+                    client.setModel(sessionId, pending.modelId, pending.providerId, buildRuntimeModel(pending.providerId, pending.modelId), reasoningLevel = pending.reasoningLevel)
                     recordEffectiveModel(sessionId, pending.modelId, pending.providerId)
                     sendToJs(modelSetResponse(sessionId, pending.modelId, pending.providerId))
                     log.info("deferred model switch applied: $sessionId → ${pending.providerId}/${pending.modelId}")
@@ -7375,7 +7596,7 @@ if (!window.__ZCODE_LOG_HOOK__) {
                         // 忙窗口超时（缺陷AB）：走既有忙重试，成功会补推 modelSet
                         isTimeoutEx(e) -> {
                             log.info("deferred model switch hit busy window: $sessionId (${e.message})")
-                            scheduleSetModelBusyRetry(sessionId, pending.modelId, pending.providerId)
+                            scheduleSetModelBusyRetry(sessionId, pending.modelId, pending.providerId, pending.reasoningLevel)
                             return@Thread
                         }
                         // 补发瞬间新回合已开跑：继续挂起等下一轮回合结束（putIfAbsent 保住期间
@@ -7383,6 +7604,20 @@ if (!window.__ZCODE_LOG_HOOK__) {
                         isUnsupportedModelEx(e) && sessionId in streamingTurns -> {
                             log.info("deferred model switch re-deferred (new turn): $sessionId")
                             pendingModelSwitches.putIfAbsent(sessionId, pending)
+                            return@Thread
+                        }
+                        // 参数级永久错误（Reasoning level is required 等）：重试无意义，立即
+                        // 如实报错。与锁滞后同码 -32603 但文案可判（2026-12-15 实测：不带档位
+                        // 的补发被 required 拒绝后误走下方锁滞后分支，45 秒 6 连败拖住黄条）
+                        isUnsupportedModelEx(e) && isPermanentParamError(e) -> {
+                            log.warn("deferred model switch failed (permanent param error, no retry): $sessionId (${e.message})")
+                            sendToJs(buildJsonObject {
+                                put("op", "modelSetFailed")
+                                put("sessionId", sessionId)
+                                put("modelId", pending.modelId)
+                                put("providerId", pending.providerId)
+                                put("message", "Model switch failed: ${e.message}")
+                            })
                             return@Thread
                         }
                         // 回合锁清算滞后：稍候重试（v2 下 prompt_failed 后服务端会话模型
@@ -7420,11 +7655,11 @@ if (!window.__ZCODE_LOG_HOOK__) {
         }
 
     /** setModel 超时后的忙窗口重试：成功即补推 modelSet */
-    private fun scheduleSetModelBusyRetry(sessionId: String, modelId: String, providerId: String) {
+    private fun scheduleSetModelBusyRetry(sessionId: String, modelId: String, providerId: String, reasoningLevel: String? = null) {
         busyRetry.schedule("setModel:$sessionId") {
             try {
                 val client = project.zCodeService().getClient()
-                client.setModel(sessionId, modelId, providerId, buildRuntimeModel(providerId, modelId))
+                client.setModel(sessionId, modelId, providerId, buildRuntimeModel(providerId, modelId), reasoningLevel = reasoningLevel)
                 recordEffectiveModel(sessionId, modelId, providerId)
                 sendToJs(modelSetResponse(sessionId, modelId, providerId))
                 sendToJs(buildJsonObject { put("op", "busyRetryRecovered") })
@@ -7434,7 +7669,7 @@ if (!window.__ZCODE_LOG_HOOK__) {
                 // 重试期间回合开跑（或目标模型未注册）：撞 -32603 时转延迟切换，
                 // 由回合结束的 applyPendingModelSwitch 补发，本重试链终止（不重复下发）
                 if (isUnsupportedModelEx(e) && sessionId in streamingTurns) {
-                    pendingModelSwitches.putIfAbsent(sessionId, PendingModelSwitch(modelId, providerId))
+                    pendingModelSwitches.putIfAbsent(sessionId, PendingModelSwitch(modelId, providerId, reasoningLevel))
                     log.info("busy-retry: setModel for $sessionId re-deferred (turn in flight)")
                     true
                 } else {
@@ -10077,6 +10312,45 @@ if (!window.__ZCODE_LOG_HOOK__) {
         }
     }
 
+    // ============ 回复语言（与 ZCode 客户端 3.19+ 设置页同源共享 setting.json）============
+
+    /**
+     * op=getReplyLanguage — 回显共享 setting.json 顶层 replyLanguage（空串=未配置/跟随对话语言）。
+     * 读走 ReplyLanguageStore（2s 应答同款缓存读，客户端/其他 IDE 改完按 mtime 自动刷新）。
+     */
+    private fun handleGetReplyLanguage(): JsonObject {
+        return buildJsonObject {
+            put("op", "replyLanguage")
+            put("replyLanguage", ReplyLanguageStore.read() ?: "")
+        }
+    }
+
+    /**
+     * op=setReplyLanguage — 保存回复语言（空串=清除，跟随对话语言）。写共享 setting.json：
+     * 桌面端同样生效；app-server 每个 main_turn 反向请求 session/readReplyLanguage，
+     * 下一轮即读到新值（无需发 reply-language-changed 通知）。
+     */
+    private fun handleSetReplyLanguage(msg: JsonObject): JsonObject {
+        val raw = msg["replyLanguage"]?.jsonPrimitive?.takeIf { it.isString }?.content
+            ?: return errorResponse("缺少 replyLanguage")
+        val trimmed = raw.trim()
+        if (trimmed.length > 256) return errorResponse("回复语言不能超过 256 个字符")
+        val language = trimmed.takeIf { it.isNotEmpty() }
+        if (!ZCodeClientSettingStore.writeReplyLanguage(language)) {
+            return errorResponse("写入 setting.json 失败")
+        }
+        val effective = ReplyLanguageStore.read() ?: ""
+        log.info(
+            "Reply language saved (shared with ZCode client): " +
+                if (effective.isEmpty()) "<follow conversation>"
+                else LogRedactor.redact(effective).take(40)
+        )
+        return buildJsonObject {
+            put("op", "replyLanguageSaved")
+            put("replyLanguage", effective)
+        }
+    }
+
     /**
      * op=restartAppServer — 重启 app-server 吃新配置（代理保存后生效动作）。
      * shutdown 走 ZCodeService：handler 重挂/账本清零等换代簿记都在里面；下次任何
@@ -10126,6 +10400,144 @@ if (!window.__ZCODE_LOG_HOOK__) {
             put("op", "browserConfig")
             put("browserControlEnabled", ZCodeBrowserSettingStore.isBrowserControlEnabled())
             put("pluginInstalled", ZCodeBrowserSettingStore.isPluginInstalled())
+        }
+    }
+
+    private fun extensionExecutor() = project.zCodeService().getBrowserExecutor()
+    private fun handleBrowserExtensionStatus(): JsonObject {
+        val executor = extensionExecutor()
+        val status = executor?.ensureExtensionBridgeStarted()
+        val directory = executor?.extensionDirectory()?.absolutePath ?: ""
+        return buildJsonObject {
+            put("op", "browserExtensionStatus")
+            put("running", status?.running ?: false)
+            status?.port?.let { put("port", it) }
+            status?.error?.let { put("error", it) }
+            put("directory", directory)
+            put("connections", kotlinx.serialization.json.JsonArray((status?.connections ?: emptyList()).map { client ->
+                buildJsonObject {
+                    put("browserId", client.browserId)
+                    put("instanceId", client.instanceId)
+                    put("extensionVersion", client.extensionVersion)
+                    put("generation", client.generation)
+                    client.browserName?.let { put("browserName", it) }
+                    client.browserVersion?.let { put("browserVersion", it) }
+                }
+            }))
+        }
+    }
+
+    private fun handleBrowserExtensionUnpack(): JsonObject = runCatching {
+        val dir = extensionExecutor()?.unpackExtension() ?: throw IllegalStateException("浏览器 backend 尚未初始化")
+        buildJsonObject { put("op", "browserExtensionAction"); put("action", "unpack"); put("ok", true); put("directory", dir.absolutePath) }
+    }.getOrElse { buildJsonObject { put("op", "browserExtensionAction"); put("action", "unpack"); put("ok", false); put("error", it.message ?: "解包扩展失败") } }
+
+    private fun handleBrowserExtensionOpenDirectory(): JsonObject {
+        val ok = extensionExecutor()?.openExtensionDirectory() == true
+        return buildJsonObject { put("op", "browserExtensionAction"); put("action", "openDirectory"); put("ok", ok) }
+    }
+
+    private fun handleBrowserExtensionOpenPage(msg: JsonObject): JsonObject {
+        val name = msg["browserName"]?.jsonPrimitive?.contentOrNull ?: "Google Chrome"
+        val executor = extensionExecutor()
+        // open*ExtensionsPage returns null on success; do not fold that into the missing-executor error.
+        val error = if (executor == null) "浏览器扩展未初始化"
+        else if (name == "Microsoft Edge") executor.openEdgeExtensionsPage()
+        else executor.openChromeExtensionsPage()
+        return buildJsonObject {
+            put("op", "browserExtensionAction"); put("action", "openPage"); put("ok", error == null)
+            error?.let { put("error", it) }
+        }
+    }
+
+    private fun handleBrowserExtensionRefreshTabs(msg: JsonObject): JsonObject {
+        val id = msg["browserId"]?.jsonPrimitive?.contentOrNull ?: return errorResponse("缺少 browserId")
+        return try {
+            val tabs = extensionExecutor()?.extensionUserTabs(
+                id,
+                msg["sessionId"]?.jsonPrimitive?.contentOrNull ?: "",
+                msg["workspaceKey"]?.jsonPrimitive?.contentOrNull ?: project.basePath.orEmpty(),
+                (msg["managedWorkspaces"] as? kotlinx.serialization.json.JsonArray)
+                    ?.mapNotNull { it.jsonPrimitive.contentOrNull },
+            ) ?: kotlinx.serialization.json.JsonArray(emptyList())
+            buildJsonObject { put("op", "browserExtensionRefreshTabs"); put("browserId", id); put("userTabs", tabs) }
+        } catch (e: Exception) {
+            buildJsonObject { put("op", "browserExtensionRefreshTabs"); put("browserId", id); put("userTabs", kotlinx.serialization.json.JsonArray(emptyList())); put("error", e.message ?: "读取标签失败") }
+        }
+    }
+
+    private fun handleBrowserExtensionSessionStatus(msg: JsonObject): JsonObject {
+        val sessionId = msg["sessionId"]?.jsonPrimitive?.contentOrNull ?: ""
+        val workspace = msg["workspaceKey"]?.jsonPrimitive?.contentOrNull ?: project.basePath.orEmpty()
+        return extensionExecutor()?.extensionSessionStatus(sessionId, workspace)
+            ?: buildJsonObject {
+                put("op", "browserExtensionSessionStatus")
+                put("connected", false)
+                put("debugging", false)
+                put("userCancelled", false)
+            }
+    }
+
+    private fun handleBrowserExtensionClaimedSessions(): JsonObject {
+        val ids = runCatching { extensionExecutor()?.extensionClaimedSessions().orEmpty() }
+            .getOrElse { emptyList() }
+        return buildJsonObject {
+            put("op", "browserExtensionClaimedSessions")
+            put("sessionIds", kotlinx.serialization.json.JsonArray(ids.map { kotlinx.serialization.json.JsonPrimitive(it) }))
+        }
+    }
+
+    private fun handleBrowserExtensionClaimTab(msg: JsonObject): JsonObject {
+        val browserId = msg["browserId"]?.jsonPrimitive?.contentOrNull
+            ?: return browserExtensionFailureResponse("browserExtensionClaimTab", "缺少 browserId", msg)
+        val tabId = msg["tabId"]?.jsonPrimitive?.contentOrNull
+            ?: return browserExtensionFailureResponse("browserExtensionClaimTab", "缺少 tabId", msg)
+        val sessionId = msg["sessionId"]?.jsonPrimitive?.contentOrNull ?: ""
+        val workspace = msg["workspaceKey"]?.jsonPrimitive?.contentOrNull ?: project.basePath.orEmpty()
+        val response = extensionExecutor()?.claimExtensionTab(browserId, tabId, sessionId, workspace)
+            ?: browserExtensionFailureResponse("browserExtensionClaimTab", "浏览器扩展未连接", msg)
+        return withBrowserExtensionRequestId(response, msg)
+    }
+
+    private fun handleBrowserExtensionReleaseTab(msg: JsonObject): JsonObject {
+        val browserId = msg["browserId"]?.jsonPrimitive?.contentOrNull
+            ?: return browserExtensionFailureResponse("browserExtensionReleaseTab", "缺少 browserId", msg)
+        val tabId = msg["tabId"]?.jsonPrimitive?.contentOrNull
+            ?: return browserExtensionFailureResponse("browserExtensionReleaseTab", "缺少 tabId", msg)
+        val sessionId = msg["sessionId"]?.jsonPrimitive?.contentOrNull ?: ""
+        val workspace = msg["workspaceKey"]?.jsonPrimitive?.contentOrNull ?: project.basePath.orEmpty()
+        val force = msg["force"]?.jsonPrimitive?.booleanOrNull == true
+        val response = extensionExecutor()?.releaseExtensionTab(browserId, tabId, sessionId, workspace, force)
+            ?: browserExtensionFailureResponse("browserExtensionReleaseTab", "浏览器扩展未连接", msg)
+        return withBrowserExtensionRequestId(response, msg)
+    }
+
+    /** claim/release 本地预期失败：按同 op typed ok:false 返回（可选 requestId 透传），避免落入无归属全局 error。 */
+    private fun browserExtensionFailureResponse(op: String, message: String, msg: JsonObject): JsonObject =
+        buildJsonObject {
+            put("op", op)
+            put("ok", false)
+            put("error", message)
+            msg["requestId"]?.jsonPrimitive?.contentOrNull?.let { put("requestId", it) }
+        }
+
+    /** 本地 IPC 关联：原样回显可选 requestId（不改 Chrome 扩展协议），供前端区分在途认领/交还来源。 */
+    private fun withBrowserExtensionRequestId(response: JsonObject, msg: JsonObject): JsonObject {
+        val requestId = msg["requestId"]?.jsonPrimitive?.contentOrNull ?: return response
+        return buildJsonObject {
+            for ((key, value) in response) put(key, value)
+            put("requestId", requestId)
+        }
+    }
+
+    /** Newly created sessions adopt any settings-claimed (unbound) extension tabs before responding. */
+    private fun bindExtensionClaimsForSession(sessionId: String, vararg workspaceKeys: String?) {
+        val seen = LinkedHashSet<String>()
+        for (key in workspaceKeys) {
+            val ws = key?.trim().orEmpty()
+            if (ws.isEmpty() || !seen.add(ws)) continue
+            runCatching { extensionExecutor()?.bindUnboundClaims(sessionId, ws) }
+                .onFailure { log.warn("bindExtensionClaims failed: ${it.message}") }
         }
     }
 
@@ -10466,7 +10878,7 @@ if (!window.__ZCODE_LOG_HOOK__) {
             systemPrompt = enhanceSystemPrompt,
             querySource = "workspace_prompt_enhance",
             timeoutMs = timeoutMs,
-            reasoningLevel = client.lightReasoningLevel(modelId),
+            reasoningLevel = client.lightReasoningLevel(modelId, providerId),
             operationId = operationId,
         )
         val enhanced = result["text"]?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() }
@@ -10666,7 +11078,7 @@ if (!window.__ZCODE_LOG_HOOK__) {
                     systemPrompt = sessionTitleSystemPrompt,
                     querySource = "session_title_regen",
                     timeoutMs = 30_000L,
-                    reasoningLevel = client.lightReasoningLevel(modelId),
+                    reasoningLevel = client.lightReasoningLevel(modelId, providerId),
                 )
             } catch (e: com.zcode.ideaplugin.protocol.ZCodeProtocolException) {
                 // v2 无 workspace 目录/补注册语义（upsertModelProvider 方法已删）：
@@ -10686,7 +11098,7 @@ if (!window.__ZCODE_LOG_HOOK__) {
                     systemPrompt = sessionTitleSystemPrompt,
                     querySource = "session_title_regen",
                     timeoutMs = 30_000L,
-                    reasoningLevel = client.lightReasoningLevel(modelId),
+                    reasoningLevel = client.lightReasoningLevel(modelId, providerId),
                 )
                 log.info("sessionTitleRegen: retry after upsert succeeded (${(retry["text"]?.jsonPrimitive?.contentOrNull?.length ?: 0)} chars)")
                 retry

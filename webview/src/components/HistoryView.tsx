@@ -27,6 +27,7 @@ import { AutoArchivePanel } from './AutoArchivePanel'
 import { sortSessionsByPin } from '@/utils/sessionPinSort'
 import { wsBasename } from '@/utils/format'
 import { resolveWsColorIndex } from '@/utils/wsColors'
+import { useStore } from '@/store/useStore'
 import '../styles/history-view.less'
 
 interface Props {
@@ -146,6 +147,13 @@ export function HistoryView({
   onNewSession = () => {},
 }: Props) {
   const { t } = useTranslation()
+  const browserClaimedSessionIds = useStore((s) => s.browserClaimedSessionIds)
+  const loadBrowserClaimedSessions = useStore((s) => s.loadBrowserClaimedSessions)
+  useEffect(() => {
+    loadBrowserClaimedSessions()
+    const timer = window.setInterval(loadBrowserClaimedSessions, 3000)
+    return () => window.clearInterval(timer)
+  }, [loadBrowserClaimedSessions])
   const [tab, setTab] = useState<'active' | 'archived' | 'auto'>('active')
   const [query, setQuery] = useState('')
   const [debouncedQuery, setDebouncedQuery] = useState('')
@@ -744,6 +752,7 @@ export function HistoryView({
                   pinned={pinned}
                   unread={tab === 'active' && unreadSessionIds.includes(s.sessionId)}
                   openTabName={tab === 'active' ? openTabMap.get(s.sessionId) : undefined}
+                  browserDebug={tab === 'active' && browserClaimedSessionIds.includes(s.sessionId)}
                   onTogglePin={tab === 'active' ? onTogglePin : undefined}
                   renderTitle={(title) => <Highlight text={title} query={debouncedQuery} />}
                   selectionMode={selectionMode}

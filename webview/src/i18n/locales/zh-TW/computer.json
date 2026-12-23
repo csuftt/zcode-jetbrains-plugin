@@ -6,6 +6,6 @@
   "offHint": "點擊啟用（新工作階段注入工具）",
   "notePermission": "每次工具呼叫都會彈出 IDE 權限審核，拒絕後 AI 會停止。",
   "noteNewSession": "開關只影響新建立的工作階段，已在執行的不受影響。",
-  "inputButtonTitle": "在輸入框顯示電腦操作按鈕",
-  "inputButtonDesc": "開啟後輸入框頂部顯示「電腦操作」入口，點擊可直接插入電腦控制技能。需先開啟電腦控制。"
+  "inputButtonTitle": "在輸入框顯示智慧操作入口",
+  "inputButtonDesc": "開啟後輸入框頂部顯示「智慧操作」入口，可插入電腦控制技能或認領瀏覽器分頁。需先開啟電腦控制。"
 }

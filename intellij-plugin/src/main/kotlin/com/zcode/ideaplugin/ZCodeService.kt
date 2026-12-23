@@ -88,6 +88,13 @@ interface ZCodeService {
      */
     fun pushToWebview(msg: JsonObject)
 
+    /**
+     * 从 IDE 外部推送纯文本到当前对话输入框（op=textToInput，草稿末尾追加）：
+     * 激活面板未就绪时面板内排队、冷启动尚无面板时服务级排队，激活面板注册/切换
+     * 并等前端就绪后补投——工具窗隐藏/冷启动/activePanel 未就绪时消息不丢。
+     */
+    fun offerTextToInput(text: String)
+
     /** 广播消息到全部标签的 webview（多标签全局状态同步，如定时消息列表） */
     fun broadcastToWebviews(msg: JsonObject)
 

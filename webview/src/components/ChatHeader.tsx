@@ -86,6 +86,13 @@ export function ChatHeader({
   const worktreeMetaBySession = useStore((s) => s.worktreeMetaBySession)
   const worktreePending = useStore((s) => s.worktreePending)
   const currentSessionId = useStore((s) => s.currentSessionId)
+  // 浏览器按钮 active：分栏展开 或 当前会话正在控制外部浏览器标签页
+  const browserPaneVisible = useStore((s) => s.browserPaneVisible)
+  const browserSessionStatus = useStore((s) => s.browserSessionStatus)
+  const browserSessionActive = !!browserSessionStatus && (
+    browserSessionStatus.claims.length > 0 || !!browserSessionStatus.tabId
+  )
+  const browserActive = browserPaneVisible || browserSessionActive
   // settings 视图不渲染（SettingsView 自带关闭入口）
   if (currentView === 'settings') return null
 
@@ -231,7 +238,12 @@ export function ChatHeader({
             <button className="icon-button" onClick={onNewTab} data-tooltip={t('chat.header.newTab')}>
               <span className="codicon codicon-split-horizontal" />
             </button>
-            <button className="icon-button" onClick={onOpenBrowser} data-tooltip={t('chat.header.browser')}>
+            <button
+              className={`icon-button${browserActive ? ' icon-button--active' : ''}`}
+              onClick={onOpenBrowser}
+              data-tooltip={browserActive ? t('chat.header.browserActive') : t('chat.header.browser')}
+              aria-label={browserActive ? t('chat.header.browserActive') : t('chat.header.browser')}
+            >
               <span className="codicon codicon-browser" />
             </button>
             <button className="icon-button" onClick={onSearch} data-tooltip={t('chat.header.searchSession')}>

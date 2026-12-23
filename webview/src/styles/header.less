@@ -273,6 +273,12 @@
     color: var(--accent-primary);
 }
 
+/* 浏览器按钮 active（会话正在控制外部标签页 / 内嵌分栏展开）：accent 高亮常驻 */
+.icon-button--active {
+    color: var(--accent-primary);
+    background: color-mix(in srgb, var(--accent-primary) 12%, transparent);
+}
+
 .icon-button svg {
     width: 14px;
     height: 14px;

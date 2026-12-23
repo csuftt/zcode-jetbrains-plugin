@@ -10,6 +10,7 @@
     "newSessionDisabled": "Current session is empty, no need to create a new one",
     "newTab": "New tab",
     "browser": "Browser (expand/collapse)",
+    "browserActive": "Browser (controlling an external tab in this session)",
     "searchSession": "Search conversation",
     "history": "History",
     "settings": "Settings",
@@ -39,6 +40,7 @@
     "imageZoomReset": "Reset zoom",
     "working": "Working",
     "worked": "Worked",
+    "userInterrupted": "Interrupted by user",
     "tokensInOut": "{{input}} in · {{output}} out",
     "tokensTitle": "Input {{input}} · Output {{output}} · Cache read {{cache}} · Reasoning {{reasoning}}",
     "processLabel": "Execution process",
@@ -154,7 +156,10 @@
     "autoLockRunning": "A context compaction is already running; this auto-compact was skipped",
     "autoLockStuck": "Auto-compact did not run: the compaction lock is held with no compaction running (a queued compaction may be stuck). Restart the session (or the IDE) to recover",
     "autoNotStarted": "Auto-compact did not start; the session is ready again",
-    "autoStillAbove": "Context is still {{percent}}% after compaction, at the auto-compact threshold; auto-compact is on hold for this session — raise the threshold"
+    "autoStillAbove": "Context is still {{percent}}% after compaction, at the auto-compact threshold; auto-compact is on hold for this session — raise the threshold",
+    "autoForcedStopping": "Context usage reached {{percent}}%, the auto-compact threshold — interrupting the current turn to compact…",
+    "autoResumeMessage": "Context has been compacted. Please continue the previous task from where it was interrupted.",
+    "autoResumeFailed": "Auto-compact did not finish; the current turn was interrupted — send a message to continue"
   },
   "timeline": {
     "modelChanged": "Model switched",

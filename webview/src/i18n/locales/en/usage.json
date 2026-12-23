@@ -116,7 +116,12 @@
       "increase": "Increase threshold",
       "effective": "≈ {{tokens}}",
       "hint": "Calculated against the full window and triggered at turn end; it won't loop while still above the threshold",
-      "overThreshold": "Above the threshold — will compact at turn end"
+      "overThreshold": "Above the threshold — will compact at turn end",
+      "hintImmediate": "Calculated against the full window; reaching the threshold mid-turn interrupts the current turn, compacts, then auto-resumes",
+      "overThresholdImmediate": "Above the threshold — the current turn will be interrupted to compact",
+      "modeLabel": "Trigger timing",
+      "modeTurnEnd": "At turn end",
+      "modeImmediate": "Real-time forced"
     },
     "categories": {
       "messages": "Messages",

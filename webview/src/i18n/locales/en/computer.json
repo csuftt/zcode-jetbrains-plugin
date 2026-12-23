@@ -6,6 +6,6 @@
   "offHint": "Click to enable (new sessions will get the tools)",
   "notePermission": "The permission mode follows your selection in the session toolbar; switch to \"Ask before changes\" if you want to confirm each action.",
   "noteNewSession": "Computer control injection applies to newly created sessions only; running sessions are unchanged.",
-  "inputButtonTitle": "Show computer control button in input box",
-  "inputButtonDesc": "Shows a \"Computer Control\" entry at the top of the input box; clicking it inserts the computer control skill. Requires computer control to be enabled first."
+  "inputButtonTitle": "Show smart actions button in input box",
+  "inputButtonDesc": "Shows a \"Smart actions\" entry at the top of the input box; insert the computer control skill or claim browser tabs. Requires computer control to be enabled first."
 }

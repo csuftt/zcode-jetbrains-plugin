@@ -274,6 +274,12 @@
     }
   },
   "behavior": {
+    "replyLanguage": {
+      "label": "응답 언어",
+      "placeholder": "비워 두면 대화 언어를 따릅니다(예: 중국어 간체)",
+      "save": "저장",
+      "hint": "Agent가 이 언어로 응답합니다. ZCode 데스크톱과 같은 설정을 공유하며, 비워 두면 대화 언어를 따릅니다. 저장 후 다음 턴부터 적용됩니다"
+    },
     "turnCollapseTitle": "대화 접기",
     "turnCollapseEnabled": {
       "title": "실행 과정 자동 접기",
@@ -293,12 +299,24 @@
     "autoCompactTitle": "컨텍스트 압축",
     "autoCompact": {
       "title": "임계값 도달 시 자동 압축",
-      "desc": "턴 종료 시 컨텍스트 사용률이 임계값에 도달하면 먼저 압축 후 계속 진행",
+      "desc": "컨텍스트 사용률이 임계값에 도달하면 자동 압축(기본은 턴 종료 시, 실시간 강제 선택 가능)",
       "hint": "기본 자동 압축은 컨텍스트 윈도우 상한 근처에서만 동작합니다. 여기서는 설정한 임계값에서 미리 압축합니다",
       "enabledHint": "압축 중에는 세션을 사용할 수 없습니다. 턴 종료 시에만 동작하며, 압축 후에도 임계값을 넘으면 반복하지 않습니다",
       "onHint": "클릭하여 자동 압축 끄기",
       "offHint": "클릭하여 자동 압축 켜기",
-      "thresholdLabel": "임계값 (윈도우 대비 %)"
+      "thresholdLabel": "임계값 (윈도우 대비 %)",
+      "enabledHintImmediate": "턴 진행 중 임계값에 도달하면 현재 턴을 중단→압축→자동 재개합니다. 압축 중에는 세션을 사용할 수 없으며, 압축 후에도 높으면 반복하지 않습니다",
+      "modeLabel": "발동 시점",
+      "modeTurnEnd": "턴 종료 시",
+      "modeImmediate": "실시간 강제(중단 후 재개)"
+    },
+    "glmQuotaTitle": "GLM 사용량",
+    "glmQuotaDisplay": {
+      "title": "항상 GLM 사용량 표시",
+      "desc": "컨텍스트 팝업에서 프로바이더와 관계없이 할당량 데이터를 가져온 경우 GLM 플랜 사용량 표시",
+      "hint": "라우팅 게이트웨이 등 실제로 GLM을 사용하는 서드파티 프로바이더에서 켜세요. 할당량 데이터를 가져올 수 없으면 이 영역을 표시하지 않습니다",
+      "onHint": "클릭하면 프로바이더 판별 방식으로 되돌립니다",
+      "offHint": "클릭하면 모든 프로바이더에서 할당량 데이터가 있을 때 GLM 사용량을 표시합니다"
     },
     "sendTimeoutTitle": "전송 확인",
     "sendTimeout": {
@@ -334,6 +352,15 @@
       "hint": "기존 세션은 기록에 남아 언제든 돌아갈 수 있습니다",
       "onHint": "클릭하여 직접 덮어쓰기 끄기",
       "offHint": "클릭하여 직접 덮어쓰기 켜기"
+    },
+    "htmlPreviewTitle": "HTML 렌더링 미리보기",
+    "htmlPreview": {
+      "title": "ZC-GUI HTML 렌더링 미리보기 사용",
+      "desc": "IDE 내에서 로컬 HTML 파일을 미리보기하며 DOM 검색과 선택 텍스트 참조 전송을 지원합니다",
+      "hint": "HTML 파일을 열거나 다시 열면 적용됩니다. IDE를 다시 시작해도 설정이 유지됩니다",
+      "duplicateHint": "원래 HTML Render 플러그인이 활성화되어 있어 미리보기 진입점이 중복될 수 있습니다. 하나만 활성화하는 것이 좋습니다",
+      "onHint": "클릭하여 HTML 렌더링 미리보기 끄기",
+      "offHint": "클릭하여 HTML 렌더링 미리보기 켜기"
     },
     "notifyTitle": "작업 시스템 알림",
     "notifyEnabled": {

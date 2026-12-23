@@ -1,0 +1,178 @@
+/* 会话级外部浏览器状态横幅：聊天区顶部紧凑条（多标签时按 chip 换行展示全部） */
+.browser-session-banner {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  row-gap: 3px;
+  margin: 0 12px 6px;
+  padding: 4px 10px;
+  min-height: 28px;
+  font-size: var(--fs-hint);
+  color: var(--text-primary);
+  background: color-mix(in srgb, var(--accent-primary) 8%, var(--bg-primary));
+  border: 1px solid color-mix(in srgb, var(--accent-primary) 32%, transparent);
+  border-radius: 7px;
+  flex-shrink: 0;
+  min-width: 0;
+
+  &--error {
+    background: color-mix(in srgb, var(--status-error) 8%, var(--bg-primary));
+    border-color: color-mix(in srgb, var(--status-error) 35%, transparent);
+  }
+
+  &__icon {
+    font-size: 13px;
+    color: var(--accent-primary);
+    flex-shrink: 0;
+  }
+
+  &--error &__icon {
+    color: var(--status-error);
+  }
+
+  &__chip {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    min-width: 0;
+    max-width: 220px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    color: var(--text-secondary);
+
+    &--tab {
+      max-width: 320px;
+      color: var(--text-primary);
+    }
+  }
+
+  &__count {
+    flex-shrink: 0;
+    padding: 0 5px;
+    border-radius: 4px;
+    background: color-mix(in srgb, var(--accent-primary) 14%, transparent);
+    color: var(--accent-primary);
+    font-size: 10px;
+    line-height: 16px;
+  }
+
+  /* 全部已认领标签：逐条 chip，多标签自动换行，鼠标悬停看完整 URL */
+  &__tab-list {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 4px;
+    min-width: 0;
+  }
+
+  &__tab-chip {
+    display: inline-flex;
+    align-items: center;
+    min-width: 0;
+    max-width: 240px;
+    padding: 1px 7px;
+    border: 1px solid color-mix(in srgb, var(--accent-primary) 24%, transparent);
+    border-radius: 4px;
+    background: color-mix(in srgb, var(--accent-primary) 9%, transparent);
+    color: var(--text-primary);
+    overflow: hidden;
+  }
+
+  &__tab-chip-title {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  &__sep {
+    color: var(--text-tertiary);
+    flex-shrink: 0;
+  }
+
+  &__debug {
+    display: inline-flex;
+    align-items: center;
+    gap: 3px;
+    flex-shrink: 0;
+    white-space: nowrap;
+    color: var(--text-tertiary);
+
+    &.is-on {
+      color: var(--status-success, #5fb865);
+    }
+
+    .codicon {
+      font-size: 12px;
+    }
+  }
+
+  &__standby-hint {
+    display: inline-flex;
+    align-items: center;
+    gap: 3px;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    color: var(--accent-primary);
+    flex-shrink: 1;
+
+    .codicon {
+      font-size: 12px;
+      flex-shrink: 0;
+    }
+  }
+
+  &__spacer {
+    flex: 1;
+    min-width: 4px;
+  }
+
+  &__text {
+    flex: 1;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  &__error {
+    flex-shrink: 1;
+    min-width: 0;
+    max-width: 45%;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    color: var(--status-error);
+  }
+
+  &__btn {
+    flex-shrink: 0;
+    padding: 2px 8px;
+    font-size: var(--fs-hint);
+    border: 1px solid var(--border-primary);
+    border-radius: 5px;
+    background: var(--bg-tertiary, transparent);
+    color: var(--text-primary);
+    cursor: pointer;
+    white-space: nowrap;
+
+    &:hover:not(:disabled) {
+      background: var(--button-hover);
+      border-color: var(--border-hover);
+    }
+
+    &:disabled {
+      opacity: 0.55;
+      cursor: default;
+    }
+
+    &--ghost {
+      background: transparent;
+      color: var(--text-secondary);
+    }
+  }
+}

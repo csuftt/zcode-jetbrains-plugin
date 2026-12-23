@@ -181,7 +181,7 @@ class ZCodeCommitMessageAction : AnAction(ZCodeBundle.message("action.commitMess
                     systemPrompt = null,
                     querySource = "commit_message",
                     timeoutMs = timeoutMs,
-                    reasoningLevel = client.lightReasoningLevel(model.second),
+                    reasoningLevel = client.lightReasoningLevel(model.second, model.first),
                     operationId = opId,
                 )
                 val text = extractMessage(result["text"]?.jsonPrimitive?.contentOrNull ?: "")

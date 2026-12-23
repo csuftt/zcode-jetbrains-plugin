@@ -274,6 +274,12 @@
     }
   },
   "behavior": {
+    "replyLanguage": {
+      "label": "回复语言",
+      "placeholder": "留空时跟随对话语言，如：简体中文",
+      "save": "保存",
+      "hint": "Agent 用这个语言回复。与 ZCode 客户端共用同一份设置；留空时跟随对话语言，保存后下一轮对话生效"
+    },
     "turnCollapseTitle": "对话折叠",
     "turnCollapseEnabled": {
       "title": "自动折叠执行过程",
@@ -293,12 +299,24 @@
     "autoCompactTitle": "上下文压缩",
     "autoCompact": {
       "title": "达到阈值自动压缩",
-      "desc": "回合结束时上下文占比达到阈值，先压缩再继续",
+      "desc": "上下文占比达到阈值后自动压缩：默认在回合结束时触发，也可设为实时强制",
       "hint": "官方自动压缩要接近窗口上限才触发，这里按你设的阈值提前压",
       "enabledHint": "压缩期间会话暂不可用；只在回合结束触发，压后仍高于阈值不会反复压缩",
       "onHint": "点击关闭自动压缩",
       "offHint": "点击开启自动压缩",
-      "thresholdLabel": "阈值（窗口占比 %）"
+      "thresholdLabel": "阈值（窗口占比 %）",
+      "enabledHintImmediate": "回合进行中达到阈值会立即中断当前回合→压缩→自动续跑；压缩期间会话暂不可用；压后仍高于阈值不会反复压缩",
+      "modeLabel": "触发时机",
+      "modeTurnEnd": "回合结束时",
+      "modeImmediate": "实时强制（中断并续跑）"
+    },
+    "glmQuotaTitle": "GLM 用量",
+    "glmQuotaDisplay": {
+      "title": "始终显示 GLM 用量",
+      "desc": "悬浮窗不按渠道判定，只要查到 GLM 套餐用量就显示",
+      "hint": "路由网关等第三方渠道实际使用 GLM 时开启；获取不到额度数据时不显示该区块",
+      "onHint": "点击恢复按渠道判定显示 GLM 用量",
+      "offHint": "点击开启后，任何渠道查到 GLM 用量都会显示"
     },
     "sendTimeoutTitle": "发送确认",
     "sendTimeout": {
@@ -334,6 +352,15 @@
       "hint": "原会话保留在历史记录，可随时切回",
       "onHint": "点击关闭直接覆盖",
       "offHint": "点击开启直接覆盖"
+    },
+    "htmlPreviewTitle": "HTML 渲染预览",
+    "htmlPreview": {
+      "title": "启用 ZC-GUI HTML 渲染预览",
+      "desc": "在 IDE 内预览本地 HTML 文件，支持 DOM 搜索与划选文字发送引用",
+      "hint": "打开或重新打开 HTML 文件后生效；重启 IDE 后保留设置",
+      "duplicateHint": "检测到原 HTML Render 插件已启用，可能出现重复预览入口，建议只保留一个",
+      "onHint": "点击关闭 HTML 渲染预览",
+      "offHint": "点击开启 HTML 渲染预览"
     },
     "notifyTitle": "任务系统通知",
     "notifyEnabled": {

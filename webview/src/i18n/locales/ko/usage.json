@@ -115,7 +115,12 @@
       "increase": "임계값 높이기",
       "effective": "≈ {{tokens}}",
       "hint": "전체 윈도 기준으로 계산하며 턴 종료 시 작동합니다. 압축 후에도 임계값을 넘으면 반복하지 않습니다",
-      "overThreshold": "현재 임계값을 초과했습니다. 턴 종료 시 자동 압축합니다"
+      "overThreshold": "현재 임계값을 초과했습니다. 턴 종료 시 자동 압축합니다",
+      "hintImmediate": "전체 윈도 기준으로 계산하며, 턴 진행 중 임계값에 도달하면 현재 턴을 중단하고 압축한 뒤 자동 재개합니다",
+      "overThresholdImmediate": "현재 임계값을 초과했습니다. 현재 턴을 중단하고 압축합니다",
+      "modeLabel": "발동 시점",
+      "modeTurnEnd": "턴 종료 시",
+      "modeImmediate": "실시간 강제"
     },
     "categories": {
       "messages": "메시지",

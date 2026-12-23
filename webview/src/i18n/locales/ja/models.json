@@ -1,5 +1,5 @@
 {
-  "toolbarHint": "内蔵チャネルは Zcode クライアント準拠。カスタムチャネルはここで管理できます",
+  "toolbarHint": "内蔵チャネルはここで有効/無効を切り替えできます。カスタムチャネルはここで管理できます",
   "add": "チャネル追加",
   "refreshTitle": "設定ファイルを再読み込み",
   "searchPlaceholder": "モデル / プロバイダーを検索",
@@ -18,13 +18,15 @@
   },
   "section": {
     "builtin": "内蔵チャネル",
-    "builtinHint": "ZCode クライアントの設定に従います。同時に有効なのは 1 つだけです。切り替えはクライアントで行ってください。トライアルプランは人間認証（CAPTCHA）が必要なためプラグインでは利用できず、一覧から除外されています",
+    "builtinHint": "内蔵チャネルはここで有効/無効を切り替えできます（無効にするとモデルドロップダウンとクライアントから非表示になります）。トライアルプランは人間認証（CAPTCHA）が必要なためプラグインでは利用できず、一覧から除外されています",
     "custom": "カスタムプロバイダー",
     "reorderHint": "矢印で順序を変更します（クライアントと同期）"
   },
   "moveUp": "上へ移動",
   "moveDown": "下へ移動",
   "builtinReadonlyHint": "内蔵チャネルが有効です（有効/無効の切り替えは ZCode クライアントで）",
+  "builtinDisableHint": "この内蔵チャネルを無効化（無効にするとモデルドロップダウンから非表示）",
+  "builtinEnableHint": "この内蔵チャネルを有効化（provider_config.json に書き込み、即時復元）",
   "providerDisabled": "無効",
   "providerNoModels": "このプロバイダーにモデルはありません",
   "modelsCount": "{{count}} 件のモデル",

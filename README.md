@@ -84,8 +84,9 @@ Header 地球按钮在聊天区右侧展开浏览器分栏（上图为完整 IDE
 - **tab 生命周期**：markDeliverable / markHandoff / finalize 标记与回读，tab.close 真关闭
 - **自由尺寸**：DevTools 设备工具栏形态——虚拟屏居中信箱、缩放档、尺寸持久化
 - playwright 能力不可用时，AI 可用 title / get_visible_dom / screenshot 组合**优雅降级**，链路始终可用
+- **可选 Chrome/Edge 扩展桥**：默认仍使用零配置 JCEF；用户安装本插件随附的 MV3 扩展后，可明确认领自己的浏览器标签，复用现有登录态。认领后 AI 可操作该页面；可随时交还，用户取消 Chrome 调试时插件不会自动重连
 
-> 上图中浏览器分栏打开的是本插件仓库页；截图、DOM 读取、GUI 验收等操作全程可由 AI 通过 browser-use 自驱完成。
+> 上图中浏览器分栏打开的是本插件仓库页；截图、DOM 读取、GUI 验收等操作全程可由 AI 通过 browser-use 自驱完成。Chrome/Edge 扩展桥需用户从「智能操作 → 浏览器」设置页解包并手动加载。
 
 **对话与过程可视**（以下截图取自真实 IDE 与真实会话，演示数据）
 

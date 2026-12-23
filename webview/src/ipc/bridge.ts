@@ -1308,11 +1308,8 @@ function mockResponse(req: JavaRequest): JavaResponse | null {
         ],
       }
     case 'modelToggleProvider': {
-      // mock：与生产同口径——内置渠道只读（启停以 ZCode 客户端为准），拒绝写回；
-      // 第三方/自定义就地翻转（模拟 config.json 写回后的读取结果）
-      if (req.providerId.startsWith('builtin:')) {
-        return { op: 'error', message: '内置渠道以 ZCode 客户端配置为准，请在客户端切换后回来刷新' }
-      }
+      // mock：NEW 代内置/账号与自定义渠道都可就地翻转（生产：内置/账号写 personal
+      // overlay visibility，自定义写 rule.enabled；读侧重新读取反映变更）
       const changes: { providerId: string; enabled: boolean }[] = [
         { providerId: req.providerId, enabled: req.enabled },
       ]
@@ -1395,7 +1392,7 @@ function mockResponse(req: JavaRequest): JavaResponse | null {
         configPath: 'C:\\Users\\dev\\.zcode\\v2\\config.json',
         remigrate: true,
         providers: JSON.parse(
-          JSON.stringify(mockModelProviders().filter((p) => !p.providerId.startsWith('builtin:') || p.enabled)),
+          JSON.stringify(mockModelProviders()),
         ),
       }
     case 'modelRemigrateBuiltins':
@@ -2491,6 +2488,8 @@ flowchart LR
       return { op: 'browserPaneToggled', visible: false }
     case 'setTabTitle':
       return { op: 'tabTitleSet' }
+    case 'setTabSubagentRunning':
+      return { op: 'tabSubagentRunningSet' }
     case 'appearanceSave':
       // mock 模式 localStorage 即权威源，保存仅回执
       return { op: 'appearanceSave' }
@@ -2652,6 +2651,10 @@ flowchart LR
       return { op: 'cuaEnabled', enabled: false }
     case 'setCuaEnabled':
       return { op: 'cuaEnabledChanged', enabled: req.enabled }
+    case 'getHtmlPreviewEnabled':
+      return { op: 'htmlPreviewEnabled', enabled: true, originalHtmlRenderActive: false }
+    case 'setHtmlPreviewEnabled':
+      return { op: 'htmlPreviewEnabledChanged', enabled: req.enabled, originalHtmlRenderActive: false }
     case 'getCuaIcon':
       // mock：无图标文件，回缺省形态（store 保 '' 哨兵不再重发；卡片渲染 codicon 兜底）
       return { op: 'cuaIcon', key: req.key }
@@ -2967,6 +2970,12 @@ flowchart LR
         op: 'getPathEnvResult',
         vars: { TEMP: 'C:/Users/demo/AppData/Local/Temp', TMP: 'C:/Users/demo/AppData/Local/Temp', HOME: 'C:/Users/demo' },
       }
+    case 'getReplyLanguage':
+      // mock：dev 回显用固定值（真实源=共享 ~/.zcode/v2/setting.json）
+      return { op: 'replyLanguage', replyLanguage: '简体中文' }
+    case 'setReplyLanguage':
+      // mock：回显 trim 后的值（空串=清除/跟随对话语言）
+      return { op: 'replyLanguageSaved', replyLanguage: req.replyLanguage.trim() }
     case 'openFileSystem':
       // mock：生产走 Java Desktop.open 调系统默认程序，dev 无真实产物文件仅记日志
       console.info('[mock] openFileSystem', req.filePath)

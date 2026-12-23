@@ -744,4 +744,17 @@ class AccountProviderBridgeTest {
             ),
         )
     }
+
+    @Test
+    fun `isHiddenOverlay 仅显式 visibility hidden 为真`() {
+        assertTrue(AccountProviderBridge.isHiddenOverlay(ruleConfig("""{"visibility":"hidden"}""")))
+        assertTrue(
+            AccountProviderBridge.isHiddenOverlay(
+                ruleConfig("""{"modelOrder":["GLM-5.3"],"visibility":"hidden"}"""),
+            ),
+        )
+        assertFalse(AccountProviderBridge.isHiddenOverlay(ruleConfig("""{"visibility":"visible"}""")))
+        assertFalse(AccountProviderBridge.isHiddenOverlay(ruleConfig("""{"modelOrder":["GLM-5.3"]}""")))
+        assertFalse(AccountProviderBridge.isHiddenOverlay(null))
+    }
 }

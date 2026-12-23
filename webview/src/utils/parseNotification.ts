@@ -68,6 +68,15 @@ export function isAgentNotification(info: MessageInfo): boolean {
   return false
 }
 
+/** 官方停止回合后追加的隐藏提醒（semantics.kind=system_reminder, source=interrupt_marker）。
+ * 实时事件不携带，历史快照若透传可用于标记用户中断；展示前会由 isHiddenSyntheticMessage 隐藏。*/
+export function isInterruptMarkerMessage(info: MessageInfo): boolean {
+  const sem = info.semantics as { kind?: unknown; source?: unknown } | undefined
+  if (sem?.kind === 'system_reminder' && sem.source === 'interrupt_marker') return true
+  const meta = info.metadata as { source?: unknown; runtimeMessage?: { source?: unknown } } | undefined
+  return meta?.source === 'interrupt_marker' || meta?.runtimeMessage?.source === 'interrupt_marker'
+}
+
 /**
  * 是否为应向用户隐藏的合成消息（todo_reminder 等面向模型的 housekeeping
  * 提醒，visibility: model-only / uiVisibility: hidden）。不属于通知白名单的

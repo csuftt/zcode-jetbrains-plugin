@@ -20,7 +20,7 @@ vi.mock('@/ipc/bridge', () => ({
 
 import '@/i18n/config'
 import { BrowserSettingsView } from '@/components/BrowserSettingsView'
-import { useStore } from '@/store/useStore'
+import { useStore, handleResponse } from '@/store/useStore'
 
 function setConfig(cfg: Record<string, unknown> | null) {
   useStore.setState({ browserConfig: cfg as never, browserBusy: null, browserError: null, browserCleared: null })
@@ -29,7 +29,20 @@ function setConfig(cfg: Record<string, unknown> | null) {
 describe('浏览器设置页', () => {
   beforeEach(() => {
     sent.length = 0
-    useStore.setState({ currentWorkspacePath: 'G:/mock' })
+    useStore.setState({
+      currentWorkspacePath: 'G:/mock',
+      currentSessionId: 'sess_test',
+      activeWorkspacePath: '',
+      projectPath: '',
+      worktreeStandby: null,
+      browserExtensionState: { running: false, directory: 'C:/mock/browser-extension', connections: [] },
+      extensionTabsByBrowser: {},
+      extensionClaims: {},
+      extensionPendingTab: null,
+      extensionPendingContext: null,
+      browserSessionStatus: null,
+      browserError: null,
+    })
     setConfig(null)
   })
   afterEach(cleanup)
@@ -37,6 +50,71 @@ describe('浏览器设置页', () => {
   it('进入页面拉取 browserConfig 快照', () => {
     render(<BrowserSettingsView />)
     expect(sent.some((m) => m.op === 'browserConfig')).toBe(true)
+  })
+
+  it('扩展桥状态入口不再显示准备扩展目录按钮，保留打开目录与对应浏览器扩展页动作', () => {
+    render(<BrowserSettingsView />)
+    expect(sent.some((m) => m.op === 'browserExtensionStatus')).toBe(true)
+    expect(screen.queryByRole('button', { name: /准备扩展目录|Unpack extension folder/i })).toBeNull()
+    fireEvent.click(screen.getByRole('button', { name: /打开扩展目录|Open extension folder/i }))
+    expect(sent.some((m) => m.op === 'browserExtensionOpenDirectory')).toBe(true)
+    fireEvent.click(screen.getByRole('button', { name: /打开 Chrome 扩展页|Open Chrome extensions/i }))
+    expect(sent.some((m) => m.op === 'browserExtensionOpenPage' && m.browserName === 'Google Chrome')).toBe(true)
+    fireEvent.click(screen.getByRole('button', { name: /打开 Edge 扩展页|Open Edge extensions/i }))
+    expect(sent.some((m) => m.op === 'browserExtensionOpenPage' && m.browserName === 'Microsoft Edge')).toBe(true)
+  })
+
+  it('扩展状态回包后自动拉取已连接浏览器的标签页', () => {
+    useStore.setState({
+      browserExtensionState: { running: true, port: 47821, directory: 'C:/mock/browser-extension', connections: [] },
+    })
+    render(<BrowserSettingsView />)
+    sent.length = 0
+    handleResponse({
+      op: 'browserExtensionStatus',
+      running: true,
+      port: 47821,
+      directory: 'C:/mock/browser-extension',
+      connections: [{ browserId: 'extension:instance-12345678', instanceId: 'instance-12345678', browserName: 'Google Chrome', extensionVersion: '0.1.4', generation: 1 }],
+    } as never, useStore.setState as never, useStore.getState)
+    expect(sent.some((m) => m.op === 'browserExtensionRefreshTabs' && m.browserId === 'extension:instance-12345678')).toBe(true)
+  })
+
+  it('扩展已连接后列出用户标签并支持显式认领和交还', async () => {
+    useStore.setState({
+      browserExtensionState: {
+        running: true, port: 47821, directory: 'C:/mock/browser-extension',
+        connections: [{ browserId: 'extension:instance-12345678', instanceId: 'instance-12345678', browserName: 'Google Chrome', browserVersion: '126', extensionVersion: '0.1.3', generation: 1 }],
+      },
+      extensionTabsByBrowser: { 'extension:instance-12345678': [{ id: 'chrome-tab:42', title: 'Example', url: 'https://example.com' }] },
+    })
+    render(<BrowserSettingsView />)
+    fireEvent.click(screen.getByRole('button', { name: /交给 AI 控制|Let AI control/i }))
+    expect(sent.some((m) => m.op === 'browserExtensionClaimTab' && m.tabId === 'chrome-tab:42')).toBe(true)
+    fireEvent.click(screen.getByRole('button', { name: /刷新标签页|Refresh tabs/i }))
+    expect(sent.some((m) => m.op === 'browserExtensionRefreshTabs')).toBe(true)
+    fireEvent.click(screen.getByRole('button', { name: /打开 Chrome 扩展页|Open Chrome extensions/i }))
+    expect(sent.some((m) => m.op === 'browserExtensionOpenPage')).toBe(true)
+  })
+
+  it('待命态认领的标签在懒创建会话后带新 sessionId 重发认领以自愈绑定', () => {
+    useStore.setState({
+      currentSessionId: null,
+      extensionClaims: { 'extension:instance-12345678': 'chrome-tab:42' },
+      browserSessionStatus: null,
+      projectPath: 'G:/mock',
+      activeWorkspacePath: 'G:/mock',
+    })
+    handleResponse(
+      { op: 'createSession', sessionId: 'sess_lazy', workspacePath: 'G:/mock' } as never,
+      useStore.setState as never,
+      useStore.getState,
+    )
+    expect(useStore.getState().currentSessionId).toBe('sess_lazy')
+    const reClaim = sent.filter((m) => m.op === 'browserExtensionClaimTab').pop()
+    expect(reClaim?.sessionId).toBe('sess_lazy')
+    expect(reClaim?.tabId).toBe('chrome-tab:42')
+    expect(reClaim?.workspaceKey).toBe('G:/mock')
   })
 
   it('浏览器控制可启停：开关发官方 plugins/setEnabled', () => {
@@ -166,6 +244,189 @@ describe('浏览器设置页', () => {
     expect(note!.textContent).toContain('远程开发模式下不可用')
   })
 
+  it('扩展连接块紧凑化：显示标签计数与横向单行列表，按钮保留可访问名称', () => {
+    useStore.setState({
+      browserExtensionState: {
+        running: true, port: 47821, directory: 'C:/mock/browser-extension',
+        connections: [{ browserId: 'extension:instance-12345678', instanceId: 'instance-12345678', browserName: 'Google Chrome', browserVersion: '126', extensionVersion: '0.1.3', generation: 1 }],
+      },
+      extensionTabsByBrowser: {
+        'extension:instance-12345678': [
+          { id: 'chrome-tab:42', title: 'Example', url: 'https://example.com' },
+          { id: 'chrome-tab:43', title: 'Docs', url: 'https://docs.example.com' },
+        ],
+      },
+    })
+    render(<BrowserSettingsView />)
+    const list = document.querySelector('.browser-settings__external-tab-list')
+    expect(list).toBeTruthy()
+    expect(list!.getAttribute('role')).toBe('list')
+    expect(document.body.textContent).toContain('2 个标签页')
+    expect(document.querySelectorAll('.browser-settings__external-tab')).toHaveLength(2)
+    expect(screen.getByRole('button', { name: /交给 AI 控制 Example/i })).toBeTruthy()
+    expect(screen.getByRole('button', { name: /刷新标签页/i })).toBeTruthy()
+  })
+
+  it('刷新标签携带会话与工作区；已占用标签显示占用者并禁用认领，当前会话认领可交还', () => {
+    useStore.setState({
+      currentSessionId: 'sess_current',
+      currentWorkspacePath: 'G:/mock',
+      browserExtensionState: {
+        running: true, port: 47821, directory: 'C:/mock/browser-extension',
+        connections: [{ browserId: 'extension:instance-12345678', instanceId: 'instance-12345678', browserName: 'Google Chrome', browserVersion: '126', extensionVersion: '0.1.3', generation: 1 }],
+      },
+      extensionClaims: {},
+      extensionTabsByBrowser: {
+        'extension:instance-12345678': [
+          { id: 'chrome-tab:42', title: 'Example', url: 'https://example.com' },
+          {
+            id: 'chrome-tab:43', title: 'Busy', url: 'https://busy.example.com',
+            occupiedBy: { sessionId: '…90abcdef', workspace: 'project-alpha' },
+          },
+          { id: 'chrome-tab:44', title: 'Mine', url: 'https://mine.example.com', claimed: true },
+        ],
+      },
+    })
+    render(<BrowserSettingsView />)
+
+    fireEvent.click(screen.getByRole('button', { name: /刷新标签页|Refresh tabs/i }))
+    const refresh = sent.find((m) => m.op === 'browserExtensionRefreshTabs')
+    expect(refresh?.sessionId).toBe('sess_current')
+    expect(refresh?.workspaceKey).toBe('G:/mock')
+
+    // Occupied tab: owner hint uses short session/workspace names and offers forced release.
+    expect(document.body.textContent).toContain('占用中：会话 …90abcdef · 工作区 project-alpha')
+    const occupiedBtn = screen.getByRole('button', { name: /释放占用 Busy|Release control Busy/i }) as HTMLButtonElement
+    expect(occupiedBtn.disabled).toBe(false)
+    expect(screen.queryByRole('button', { name: /交给 AI 控制 Busy|Let AI control Busy/i })).toBeFalsy()
+
+    // Tab claimed by the current session shows "Return to user" and sends the session id (not forced).
+    fireEvent.click(screen.getByRole('button', { name: /交还用户 Mine|Return to user Mine/i }))
+    const releaseReq = sent.find((m) => m.op === 'browserExtensionReleaseTab' && m.tabId === 'chrome-tab:44')
+    expect(releaseReq?.sessionId).toBe('sess_current')
+    expect(releaseReq?.force).toBeUndefined()
+
+    // Chrome's native debugging prompt stays documented as a browser-level limitation.
+    expect(document.body.textContent).toContain('整个浏览器而非单个标签页')
+  })
+
+  it('无会话时允许先认领标签，提示将在首个会话中接管', () => {
+    useStore.setState({ currentSessionId: null })
+    useStore.setState({
+      browserExtensionState: {
+        running: true, port: 47821, directory: 'C:/mock/browser-extension',
+        connections: [{ browserId: 'extension:instance-12345678', instanceId: 'instance-12345678', browserName: 'Google Chrome', browserVersion: '126', extensionVersion: '0.1.3', generation: 1 }],
+      },
+      extensionTabsByBrowser: { 'extension:instance-12345678': [{ id: 'chrome-tab:42', title: 'Example', url: 'https://example.com' }] },
+    })
+    render(<BrowserSettingsView />)
+    expect(document.querySelector('.browser-settings__no-session')?.textContent).toContain('首个会话中接管')
+    fireEvent.click(screen.getByRole('button', { name: /交给 AI 控制 Example/i }))
+    expect(sent.some((m) => m.op === 'browserExtensionClaimTab' && m.sessionId === undefined)).toBe(true)
+    expect(useStore.getState().browserError).toBeNull()
+    expect(useStore.getState().extensionPendingTab).toBe('extension:instance-12345678:chrome-tab:42')
+  })
+
+  it('占用标签点击释放占用需二次确认，取消不发请求，确认后强制释放并刷新占用状态', () => {
+    useStore.setState({
+      currentSessionId: 'sess_current',
+      currentWorkspacePath: 'G:/mock',
+      browserExtensionState: {
+        running: true, port: 47821, directory: 'C:/mock/browser-extension',
+        connections: [{ browserId: 'extension:instance-12345678', instanceId: 'instance-12345678', browserName: 'Google Chrome', browserVersion: '126', extensionVersion: '0.1.3', generation: 1 }],
+      },
+      extensionClaims: {},
+      extensionTabsByBrowser: {
+        'extension:instance-12345678': [
+          {
+            id: 'chrome-tab:43', title: 'Busy', url: 'https://busy.example.com',
+            occupiedBy: { sessionId: '…90abcdef', workspace: 'project-alpha' },
+          },
+        ],
+      },
+    })
+    render(<BrowserSettingsView />)
+    sent.length = 0
+
+    const releaseBtn = screen.getByRole('button', { name: /释放占用 Busy|Release control Busy/i }) as HTMLButtonElement
+    fireEvent.click(releaseBtn)
+    const dialog = document.querySelector('.modal-content')
+    expect(dialog).toBeTruthy()
+    expect(dialog!.textContent).toContain('中断')
+    expect(dialog!.textContent).toContain('不会关闭')
+    expect(releaseBtn.disabled).toBe(true)
+
+    // 取消不调用 release
+    fireEvent.click(dialog!.querySelector('.modal-btn-cancel')!)
+    expect(document.querySelector('.modal-content')).toBeFalsy()
+    expect(sent.some((m) => m.op === 'browserExtensionReleaseTab')).toBe(false)
+
+    // 确认后发送 force:true 并进入 pending
+    fireEvent.click(releaseBtn)
+    const confirmDialog = document.querySelector('.modal-content')!
+    fireEvent.click(confirmDialog.querySelector('.modal-btn-danger')!)
+    const releaseReq = sent.find((m) => m.op === 'browserExtensionReleaseTab')
+    expect(releaseReq).toBeTruthy()
+    expect(releaseReq!.force).toBe(true)
+    expect(releaseReq!.browserId).toBe('extension:instance-12345678')
+    expect(releaseReq!.tabId).toBe('chrome-tab:43')
+    expect(releaseReq!.workspaceKey).toBe('G:/mock')
+    expect(useStore.getState().extensionPendingTab).toBe('extension:instance-12345678:chrome-tab:43')
+    expect(screen.getByRole('button', { name: /释放占用 Busy|Release control Busy/i })).toHaveProperty('disabled', true)
+
+    // 成功回包：清 occupiedBy/claimed，清 pending，并触发标签刷新与会话状态重查
+    sent.length = 0
+    handleResponse(
+      { op: 'browserExtensionReleased', ok: true, forced: true, browserId: 'extension:instance-12345678', tabId: 'chrome-tab:43' },
+      useStore.setState,
+      useStore.getState,
+    )
+    const st = useStore.getState()
+    expect(st.extensionPendingTab).toBeNull()
+    expect(st.extensionPendingContext).toBeNull()
+    const tab = st.extensionTabsByBrowser['extension:instance-12345678'][0]
+    expect(tab.occupiedBy).toBeUndefined()
+    expect(tab.claimed).toBe(false)
+    expect(sent.some((m) => m.op === 'browserExtensionRefreshTabs' && m.browserId === 'extension:instance-12345678')).toBe(true)
+    expect(sent.some((m) => m.op === 'browserExtensionSessionStatus' && m.sessionId === 'sess_current')).toBe(true)
+  })
+
+  it('无会话时认领按待命落位链携带源工作区（worktree 副本归一到源工作区，否则取激活/项目目录）', () => {
+    useStore.setState({
+      currentSessionId: null,
+      activeWorkspacePath: 'G:/worktrees/wt1',
+      projectPath: 'G:/project',
+      worktreeStandby: {
+        supported: true,
+        gitOk: true,
+        sourceWorkspace: 'G:/source',
+        resolvedFor: 'G:/worktrees/wt1',
+      },
+      browserExtensionState: {
+        running: true, port: 47821, directory: 'C:/mock/browser-extension',
+        connections: [{ browserId: 'extension:instance-12345678', instanceId: 'instance-12345678', browserName: 'Google Chrome', browserVersion: '126', extensionVersion: '0.1.3', generation: 1 }],
+      },
+      extensionTabsByBrowser: {
+        'extension:instance-12345678': [
+          { id: 'chrome-tab:42', title: 'Example', url: 'https://example.com' },
+          { id: 'chrome-tab:43', title: 'Docs', url: 'https://docs.example.com' },
+        ],
+      },
+    })
+    render(<BrowserSettingsView />)
+    fireEvent.click(screen.getByRole('button', { name: /交给 AI 控制 Example/i }))
+    const first = sent.filter((m) => m.op === 'browserExtensionClaimTab').pop()
+    expect(first?.sessionId).toBeUndefined()
+    expect(first?.workspaceKey).toBe('G:/source')
+
+    // 无 worktree 待命来源时回退激活目录（缺失再回退项目目录）
+    useStore.setState({ worktreeStandby: null })
+    sent.length = 0
+    useStore.getState().claimBrowserExtensionTab('extension:instance-12345678', 'chrome-tab:43')
+    const second = sent.find((m) => m.op === 'browserExtensionClaimTab')
+    expect(second?.workspaceKey).toBe('G:/worktrees/wt1')
+  })
+
   it('调试通道降级在控制卡常驻提示（替代横幅）并可重新检测，健康时不显示', () => {
     setConfig({ browserControlEnabled: true, pluginInstalled: true })
     useStore.setState({ envStatus: null })
@@ -184,5 +445,42 @@ describe('浏览器设置页', () => {
     expect(note!.textContent).toContain('CDP 端口不可达')
     fireEvent.click(document.querySelector('.browser-settings__recheck')!)
     expect(sent.some((m) => m.op === 'checkEnv')).toBe(true)
+  })
+
+  it('占用者属于当前项目或关联工作区时提供打开会话按钮并走 gotoSession，外部占用不显示', () => {
+    useStore.setState({
+      projectPath: 'G:/project',
+      linkedWorkspaces: ['G:/linked'],
+      currentSessionId: 'sess_current',
+      currentWorkspacePath: 'G:/project',
+      browserExtensionState: {
+        running: true, port: 47821, directory: 'C:/mock/browser-extension',
+        connections: [{ browserId: 'extension:instance-12345678', instanceId: 'instance-12345678', browserName: 'Google Chrome', browserVersion: '126', extensionVersion: '0.2.0', generation: 1 }],
+      },
+      extensionTabsByBrowser: {
+        'extension:instance-12345678': [
+          {
+            id: 'chrome-tab:43', title: 'ManagedBusy', url: 'https://managed.example.com',
+            occupiedBy: {
+              sessionId: '…12345678', workspace: 'linked',
+              sessionIdFull: 'sess_owner_full_12345678', workspacePath: 'G:/linked/',
+            },
+          },
+          {
+            id: 'chrome-tab:44', title: 'RemoteBusy', url: 'https://remote.example.com',
+            occupiedBy: { sessionId: '…90abcdef', workspace: 'other-ide' },
+          },
+        ],
+      },
+    })
+    render(<BrowserSettingsView />)
+    const openBtn = screen.getByRole('button', { name: /打开会话 ManagedBusy/i })
+    expect(openBtn).toBeTruthy()
+    expect(screen.queryByRole('button', { name: /打开会话 RemoteBusy/i })).toBeNull()
+    fireEvent.click(openBtn)
+    const req = sent.find((m) => m.op === 'gotoSession')
+    expect(req).toBeTruthy()
+    expect(req!.sessionId).toBe('sess_owner_full_12345678')
+    expect(req!.workspacePath).toBe('G:/linked/')
   })
 })

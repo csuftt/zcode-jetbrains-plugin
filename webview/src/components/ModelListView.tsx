@@ -3,11 +3,14 @@
  *
  * 数据：modelManageList（Kotlin 端读 config.json——路径走 Credentials.defaultConfigPath()
  *       跟随 dataBaseDir 迁移；apiKey 缺失的无效 provider 过滤；内置渠道只返回生效的）
- * 交互：内置渠道只读展示（启停以 ZCode 客户端配置为准，插件不代写 config——客户端
- *       与插件两个写者互相覆盖易出状态错乱）；自定义渠道 CRUD 全在插件内完成——
- *       ProviderEditorDialog 添加/编辑（写 config.json provider 注册表，与客户端共用）、
- *       行内启用/禁用切换、渠道删除、模型行删除（均经 modelProviderSaved/modelToggled
- *       回包刷新，成功后输入框下拉经 loadModels 同步刷新）。
+ * 交互：NEW 代内置/账号渠道可在插件内启停（写 provider_config.json personal 覆盖的
+ *       config.visibility——账号渠道官方已撤销 enabled 总开关，visibility 是唯一受
+ *       支持机制；停用后插件下拉与 ZCode 客户端均不显示）；OLD 代内置渠道仍只读展示
+ *       （启停以 ZCode 客户端配置为准，插件不代写 config——客户端与插件两个写者互相
+ *       覆盖易出状态错乱）；自定义渠道 CRUD 全在插件内完成——ProviderEditorDialog
+ *       添加/编辑（写 config.json provider 注册表，与客户端共用）、行内启用/禁用切换、
+ *       渠道删除、模型行删除（均经 modelProviderSaved/modelToggled 回包刷新，成功后
+ *       输入框下拉经 loadModels 同步刷新）。
  */
 
 import { useEffect, useMemo, useRef, useState } from 'react'
@@ -28,7 +31,7 @@ const cx = (...c: (string | false | null | undefined)[]) => c.filter(Boolean).jo
 /**
  * 内置形态渠道：builtin:*（客户端 config.json 注册表）+ account:*（账号渠道，订阅
  * 套餐，凭证由客户端 OAuth 托管、插件经 requestProviderRuntimeHeaders 按请求供给）。
- * 两者在设置页同为只读展示（不进自定义供应商的编辑/删除/启停链）。
+ * 两者都不进自定义供应商编辑/删除链；NEW 代支持渠道级启停（写 visibility）。
  */
 function isBuiltinProvider(p: { providerId: string }): boolean {
   return p.providerId.startsWith('builtin:') || p.providerId.startsWith('account:')
@@ -189,9 +192,11 @@ function ModelRow({
 
 /**
  * provider 分组卡片：头部（选择控件/名称/套餐徽章/ID/状态徽章/baseURL/计数）+ 模型行列表。
- * builtin=true（内置渠道）：只读展示当前生效的渠道（状态徽章），启停以 ZCode 客户端
- * 配置为准，插件不代写；否则（自定义供应商）：行内 toggle 开关独立启停 + 编辑/删除
- * 渠道入口（插件内完成 CRUD，写 config.json 与客户端共用注册表）。
+ * builtin=true（内置渠道）：NEW 代可启停（渠道级 toggle 写 personal overlay 的
+ * visibility，停用后不在下拉与客户端显示）；OLD 代只读展示当前生效渠道（状态徽章，
+ * 启停以 ZCode 客户端配置为准）。任何形态均无编辑/删除/模型级开关入口。否则（自定义
+ * 供应商）：行内 toggle 开关独立启停 + 编辑/删除渠道入口（插件内完成 CRUD，写
+ * provider_config.json 与客户端共用注册表）。
  */
 function ProviderCard({
   provider,
@@ -241,6 +246,9 @@ function ProviderCard({
   const modelTogglingKey = useStore((s) => s.modelTogglingKey)
   const toggleModel = useStore((s) => s.toggleModel)
   const newCli = useStore((s) => s.modelManageNewCli)
+  // 内置渠道启停：NEW 代（provider_config.json）内置/账号渠道可在此启停（写 personal
+  // overlay 的 config.visibility，官方账号渠道唯一受支持的停用机制）；OLD 代仍只读
+  const builtinTogglable = builtin && newCli
   const toggling = modelTogglingId === provider.providerId
   // 激活 key 眼睛切换（常态脱敏，点开看全）
   const [keyVisible, setKeyVisible] = useState(false)
@@ -253,7 +261,7 @@ function ProviderCard({
     <div className={cx('model-list-view__provider', !provider.enabled && 'disabled')}>
       <div className="model-list-view__provider-header">
         <div className="model-list-view__provider-main">
-          {builtin ? (
+          {builtin && !builtinTogglable ? (
             <span
               className="model-list-view__provider-active"
               title={t('models.builtinReadonlyHint')}
@@ -264,7 +272,9 @@ function ProviderCard({
               className={cx('model-list-view__toggle', provider.enabled && 'on')}
               onClick={handleToggle}
               disabled={toggling}
-              title={provider.enabled ? t('models.disableHint') : t('models.enableHint')}
+              title={provider.enabled
+                ? (builtin ? t('models.builtinDisableHint') : t('models.disableHint'))
+                : (builtin ? t('models.builtinEnableHint') : t('models.enableHint'))}
             >
               <span
                 className={cx(
@@ -274,7 +284,7 @@ function ProviderCard({
               />
             </button>
           )}
-          {builtin && provider.via && (() => {
+          {builtin && provider.enabled && provider.via && (() => {
             // 兜底原因细分：captchaGated（体验套餐被门控排除）换专属文案，区分于凭证失效
             const captchaFallback = provider.via === 'fallback' && provider.viaReason === 'captchaGated'
             const viaText = captchaFallback
@@ -787,9 +797,9 @@ export function ModelListView() {
         </div>
       ) : (
         <div className="model-list-view__list">
-          {/* 内置渠道区：只读展示生效渠道（启停以 ZCode 客户端配置为准，禁用不展示）。
-              account:* = 账号渠道（订阅套餐，凭证由客户端 OAuth 托管、插件经
-              requestProviderRuntimeHeaders 按请求供给），同为只读内置形态 */}
+          {/* 内置渠道区：NEW 代可在此启停（停用写入 personal overlay visibility，管理页
+              保留停用卡片供重开；下拉过滤停用渠道）。account:* = 账号渠道（订阅套餐，
+              凭证由客户端 OAuth 托管、插件经 requestProviderRuntimeHeaders 按请求供给） */}
           {visible.some(isBuiltinProvider) && (
             <div className="model-list-view__section">
               <span className="model-list-view__section-title">{t('models.section.builtin')}</span>

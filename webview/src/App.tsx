@@ -15,6 +15,7 @@ import { useStore, peekSessionTitle } from '@/store/useStore'
 import { useTheme } from '@/hooks/useTheme'
 import { ChatHeader } from '@/components/ChatHeader'
 import { ChatView } from '@/components/ChatView'
+import { BrowserSessionBanner } from '@/components/BrowserSessionBanner'
 import { StatusPanel } from '@/components/StatusPanel'
 import { QuotaBanner } from '@/components/QuotaBanner'
 import { HistoryView } from '@/components/HistoryView'
@@ -41,6 +42,7 @@ import { firstCharUpper } from '@/utils/format'
 import { resolveWsColorIndex } from '@/utils/wsColors'
 import { readNewSessionConfig } from '@/utils/newSessionConfig'
 import { extractTitleExcerpt } from '@/utils/titleExcerpt'
+import { hasRunningSubagentsForSession } from '@/utils/subagentStatus'
 import { resolveWorktreeSource } from '@/utils/worktreeSource'
 import { cancelForceRepaint, scheduleForceRepaint, watchFullscreenOverlays } from '@/utils/forceRepaint'
 import { APP_VERSION } from '@/version/version'
@@ -63,6 +65,9 @@ export default function App() {
   const loadingMessages = useStore((s) => s.loadingMessages)
   const streaming = useStore((s) => s.streaming)
   const streamingMessageId = useStore((s) => s.streamingMessageId)
+  // 当前会话是否有运行中的子代理（含 backgroundWorks 投影的 subagent 条目）：
+  // 推给 Java 侧保持标签 ●——主回合结束但后台子代理仍在跑时，标签不能提前熄 ●
+  const tabSubagentRunning = useStore((s) => hasRunningSubagentsForSession(s))
   const waitingSince = useStore((s) => s.waitingSince)
   const lastError = useStore((s) => s.lastError)
   const lastNotice = useStore((s) => s.lastNotice)
@@ -168,6 +173,18 @@ export default function App() {
     window.addEventListener('zcode:open-settings', onOpen)
     return () => window.removeEventListener('zcode:open-settings', onOpen)
   }, [setPendingSettingsSection])
+
+  // 外部推送 textToInput 时若停留在设置/历史页：切回聊天视图，由 InputBox 暂存后消费
+  useEffect(() => {
+    const onOpenChat = () => setCurrentView('chat')
+    window.addEventListener('zcode:open-chat-view', onOpenChat)
+    return () => window.removeEventListener('zcode:open-chat-view', onOpenChat)
+  }, [])
+
+  // 聊天视图重新可见时通知 InputBox 冲刷暂存的 textToInput（草稿保留在既有输入前）
+  useEffect(() => {
+    if (currentView === 'chat') window.dispatchEvent(new Event('zcode:chat-view-shown'))
+  }, [currentView])
 
   // 手机远程状态初始拉取：入口图标颜色随 relay 状态联动，面板打开时要先取到
   // 当前态（重启自动恢复连接发生在面板打开之前，Kotlin 广播无人接收，须主动拉）；
@@ -407,6 +424,16 @@ export default function App() {
     return () => clearTimeout(timer)
   }, [sessionTitle, currentSessionId, pushWsPath])
 
+  // 子代理运行态推给 Java：标签 ● 在主回合结束后仍随运行中的子代理保持点亮，
+  // 子代理收尾才熄（否则标签看着像任务已结束）。sessionId 供 Java 配对防跨会话残留
+  useEffect(() => {
+    sendToJava({
+      op: 'setTabSubagentRunning',
+      running: tabSubagentRunning,
+      sessionId: currentSessionId ?? undefined,
+    })
+  }, [tabSubagentRunning, currentSessionId])
+
   return (
     <div className="app">
       <ChatHeader
@@ -448,6 +475,12 @@ export default function App() {
               : { display: 'none' }
           }
         >
+          <BrowserSessionBanner
+            onOpenSettings={() => {
+              setPendingSettingsSection('automation')
+              setCurrentView('settings')
+            }}
+          />
           <ChatView
             messages={messages}
             // 待命态（无会话）不渲染加载圈（缺陷FH 兜底）：loadingMessages 只应由
@@ -480,6 +513,10 @@ export default function App() {
             }}
             onOpenModelSettings={() => {
               setPendingSettingsSection('models')
+              setCurrentView('settings')
+            }}
+            onOpenAutomationSettings={() => {
+              setPendingSettingsSection('automation')
               setCurrentView('settings')
             }}
             currentFileRef={currentFileRef}

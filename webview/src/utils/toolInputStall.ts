@@ -48,23 +48,27 @@ export function findStreamingToolInput(
   if (!streamingMessageId) return null
   const msg = messages.find((m) => m.info.id === streamingMessageId)
   if (!msg) return null
-  for (let i = msg.parts.length - 1; i >= 0; i--) {
-    const part = msg.parts[i]
-    if (part.type !== 'tool') continue
-    // 参数已解析成对象（tool_call/scheduled/started/result 带来）或工具已在执行/已结束，
-    // 都说明参数流早已结束——此时 inputRaw 可能仍留着给工具卡渲染，不能当「在途」信号。
-    // （v4 流 mapToolCall 没有 tool_call 收尾：inputStreaming 之后直接发 started，
-    //  inputRaw 会残留到工具完成之后，曾导致写完后横幅一直挂着、秒数涨到 1401 秒）
-    if (part.state.input !== undefined || part.state.status !== 'pending') continue
-    if (part.state.inputRaw === undefined) continue
-    const startedAt = part.state.time?.start
-    if (typeof startedAt !== 'number') return null
-    return {
-      callID: part.callID,
-      tool: part.state.title || part.tool,
-      startedAt,
-      lastInputAt: part.state.lastInputAt ?? startedAt,
-    }
+  // 真正在流式生成参数的工具 part 必然是消息末尾的产出段（其后只会跟着插进来的通知卡）。
+  // 一旦后面又出现了新的正文/思考/工具段，前面残留的 inputRaw 只能是已经结束或已被丢弃
+  // 的旧尝试留下的：例如断网后 CLI 重试（streamRecovery tail discarded，见 streamReducer
+  // handleStreamRecovery）丢了失败尝试的参数流占位 part 却没有任何收尾事件；v4 流
+  // mapToolCall 没有 tool_call 收尾，inputRaw 也会残留到工具完成之后。这些残留都不能当
+  // 「参数流在途」——否则写完/重试之后横幅一直挂在屏幕上，秒数一路涨（缺陷IR、12-18 真机）。
+  let last = msg.parts.length - 1
+  while (last >= 0 && msg.parts[last].type === 'notification') last--
+  if (last < 0) return null
+  const part = msg.parts[last]
+  if (part.type !== 'tool') return null
+  // 参数已解析成对象（tool_call/scheduled/started/result 带来）或工具已在执行/已结束，
+  // 都说明参数流早已结束。
+  if (part.state.input !== undefined || part.state.status !== 'pending') return null
+  if (part.state.inputRaw === undefined) return null
+  const startedAt = part.state.time?.start
+  if (typeof startedAt !== 'number') return null
+  return {
+    callID: part.callID,
+    tool: part.state.title || part.tool,
+    startedAt,
+    lastInputAt: part.state.lastInputAt ?? startedAt,
   }
-  return null
 }

@@ -6,8 +6,8 @@ description: "Use only for the ZC-GUI plugin's knowledge base (ZC GUI 知识库,
 # Knowledge Base (ZC-GUI)
 
 The user's personal knowledge base **of the ZC-GUI plugin**: documents
-collected from their projects via the IDE plugin (markdown/word/pdf/html/log/
-code notes), stored as pointer entries under `~/.zcgui/knowledge`. Tools are
+collected from their projects via the IDE plugin (markdown/word/excel/slides/
+pdf/html/log/code notes), stored as pointer entries under `~/.zcgui/knowledge`. Tools are
 the `mcp__zcgui-knowledge__*` family.
 
 Scope guard: this collection only. If the user means another knowledge store

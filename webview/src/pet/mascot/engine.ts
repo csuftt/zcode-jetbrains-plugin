@@ -3080,6 +3080,7 @@ export function drawMascotPreview(canvas: HTMLCanvasElement, kind: string, pose?
     ".input-box__mention", // @文件 / #会话 / 技能引用列表
     ".input-box__slash", // / 斜杠命令列表
     ".schedule-popover", // 定时任务面板
+    ".smart-action-popover", // 智能操作快捷弹层
     ".ctx-popover", // 上下文用量气泡
   ].join(",");
   // 交错两向都不到这个像素数只算擦边，不隐藏（贴着弹窗边缘来回走时不闪）

@@ -25,6 +25,9 @@ import javax.xml.stream.XMLStreamConstants
  *   v1 只需正文文本（提取文本视图+检索），不引 POI 全家桶（issue#54 已确认偏离）；
  * - xlsx：同款手法抽 xl/sharedStrings.xml 的 si/t 文本（si 断行）——全簿字符串池覆盖
  *   绝大多数单元格内容；
+ * - pptx：同款手法逐页抽 ppt/slides/slideN.xml 的 a:t 文本（a:p 断行）——页序按数字
+ *   排序归位（zip 条目/字典序会把 slide10 排到 slide2 前）；图片页无文本时该页为空，
+ *   全空返回 null（fail-soft，仅元数据参与检索）；
  * - xls：[KbBiffText] 手写 CFB+BIFF8 SST 轻提取（Excel 97-2003，全簿字符串池覆盖绝大多
  *   数单元格内容；加密/BIFF5 老格式 fail-soft 返回 null）；
  * - doc：Word 二进制（piece table/CLX）无轻提取路径，不提取（仅元数据参与检索，UI 有
@@ -43,7 +46,7 @@ object KbExtractor {
     val SUPPORTED_EXTS = setOf(
         "md", "markdown", "txt", "log",
         "html", "htm", "mhtml", "mht",
-        "docx", "doc", "xls", "xlsx", "pdf",
+        "docx", "doc", "xls", "xlsx", "pptx", "pdf",
     )
 
     /**
@@ -63,8 +66,9 @@ object KbExtractor {
         "mp3", "wav", "flac", "ogg", "m4a", "mp4", "avi", "mkv", "mov", "wmv", "flv", "webm",
         // 字体
         "ttf", "otf", "woff", "woff2", "eot",
-        // 数据库/Office 二进制/模型
-        "sqlite", "db", "mdb", "accdb", "ppt", "pptx", "key", "onnx", "pth", "parquet",
+        // 数据库/Office 二进制/模型。ppt（Office 97-2003 二进制）同 doc 无轻提取路径，
+        // 黑名单拒收；pptx 已转白名单专属提取
+        "sqlite", "db", "mdb", "accdb", "ppt", "key", "onnx", "pth", "parquet",
     )
 
     private const val MAX_BYTES = 50L * 1024 * 1024
@@ -158,6 +162,7 @@ object KbExtractor {
                 "mhtml", "mht" -> mhtmlText(bytes)
                 "docx" -> docxText(bytes)
                 "xlsx" -> xlsxText(bytes)
+                "pptx" -> pptxText(bytes)
                 "xls" -> KbBiffText.extract(bytes)
                 // "doc"：Word 二进制（piece table/CLX）无轻提取路径（仅元数据参与检索）
                 "pdf" -> pdfText(bytes)
@@ -307,6 +312,49 @@ object KbExtractor {
             }
         }
         return null
+    }
+
+    // ── pptx：逐页抽 ppt/slides/slideN.xml 的 a:t 文本（a:p 断行；DTD/外部实体全关防 XXE）──
+    //    页序按数字排序归位：zip 条目遍历序不保证 1..N，字典序还会把 slide10 排到 slide2 前
+
+    private val SLIDE_ENTRY = Regex("ppt/slides/slide(\\d+)\\.xml")
+
+    private fun pptxText(bytes: ByteArray): String? {
+        val factory = XMLInputFactory.newFactory().apply {
+            setProperty(XMLInputFactory.SUPPORT_DTD, false)
+            setProperty(XMLInputFactory.IS_SUPPORTING_EXTERNAL_ENTITIES, false)
+        }
+        val slides = mutableListOf<Pair<Int, String>>()
+        ZipInputStream(ByteArrayInputStream(bytes)).use { zip ->
+            var entry = zip.nextEntry
+            while (entry != null) {
+                val m = SLIDE_ENTRY.matchEntire(entry.name)
+                if (m != null) {
+                    // 先把条目读全、从字节数组解析：StAX 会在条目外预读，直接压在 zip 流上
+                    // 解析完再 nextEntry 会流位破坏（docx/xlsx 单条目解析即 return 从未踩到）
+                    val xml = zip.readBytes()
+                    val parser = factory.createXMLStreamReader(ByteArrayInputStream(xml))
+                    val sb = StringBuilder()
+                    var inText = false
+                    while (parser.hasNext()) {
+                        when (parser.eventType) {
+                            XMLStreamConstants.START_ELEMENT -> if (parser.localName == "t") inText = true
+                            XMLStreamConstants.CHARACTERS -> if (inText) sb.append(parser.text)
+                            XMLStreamConstants.END_ELEMENT -> when (parser.localName) {
+                                "t" -> inText = false
+                                "p" -> sb.append('\n')
+                            }
+                        }
+                        parser.next()
+                    }
+                    parser.close()
+                    m.groupValues[1].toIntOrNull()?.let { slides.add(it to sb.toString()) }
+                }
+                entry = zip.nextEntry
+            }
+        }
+        if (slides.isEmpty()) return null
+        return slides.sortedBy { it.first }.joinToString("\n") { it.second }.ifBlank { null }
     }
 
     // ── pdf：PDFBox 文本层 ──

@@ -116,7 +116,12 @@
       "increase": "提高阈值",
       "effective": "≈ {{tokens}}",
       "hint": "按窗口总量计算，回合结束时触发；压后仍高于阈值不会反复压缩",
-      "overThreshold": "当前已超过阈值，回合结束将自动压缩"
+      "overThreshold": "当前已超过阈值，回合结束将自动压缩",
+      "hintImmediate": "按窗口总量计算，回合进行中达到阈值会立即中断当前回合并压缩，压缩后自动续跑",
+      "overThresholdImmediate": "当前已超过阈值，将中断当前回合并压缩",
+      "modeLabel": "触发时机",
+      "modeTurnEnd": "回合结束",
+      "modeImmediate": "实时强制"
     },
     "categories": {
       "messages": "消息",

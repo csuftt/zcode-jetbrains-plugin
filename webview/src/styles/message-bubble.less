@@ -471,6 +471,22 @@
       width: 100%;
       padding: 4px 0;
     }
+
+    /* 用户主动停止：暗红小字标明是用户中断，不作错误横幅 */
+    .msg__user-interrupted {
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+      align-self: flex-start;
+      margin-top: 6px;
+      font-size: 11px;
+      line-height: 1.4;
+      color: color-mix(in srgb, var(--status-error) 65%, var(--text-muted));
+
+      .codicon {
+        font-size: 12px;
+      }
+    }
   }
 
   // ============ 底部信息 ============
@@ -593,6 +609,35 @@
         animation: msg-subagent-spin 1s linear infinite;
       }
     }
+  }
+
+  /* wake 通知触发结论前的来源分隔线（缺陷JB）：折叠态下通知卡已收进过程栏，
+     灰细线 + 小字交代是哪个子代理/后台任务触发的后续结论 */
+  &__wake-trigger {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    margin: 12px 0 6px;
+    font-size: 11px;
+    line-height: 1.4;
+    color: var(--text-tertiary);
+    user-select: none;
+  }
+
+  &__wake-trigger-line {
+    flex: 1;
+    min-width: 12px;
+    height: 1px;
+    background: var(--border-secondary);
+  }
+
+  &__wake-trigger-text {
+    flex: 0 1 auto;
+    min-width: 0;
+    max-width: 82%;
+    overflow: hidden;
+    white-space: nowrap;
+    text-overflow: ellipsis;
   }
 
   &__footer-cost {

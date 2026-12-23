@@ -34,6 +34,7 @@
   "running": "실행 중",
   "forkedSession": "포크된 세션",
   "goalSession": "골 세션",
+  "browserDebugBound": "브라우저 디버깅",
   "pendingBadge": "응답 대기 {{count}}건",
   "wsChips": {
     "workspace": "워크스페이스",

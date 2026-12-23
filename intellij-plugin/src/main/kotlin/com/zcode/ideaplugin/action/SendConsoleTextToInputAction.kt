@@ -9,8 +9,6 @@ import com.intellij.openapi.wm.ToolWindowManager
 import com.zcode.ideaplugin.ZCodeBundle.message
 import com.zcode.ideaplugin.ZCodeIcons
 import com.zcode.ideaplugin.zCodeService
-import kotlinx.serialization.json.buildJsonObject
-import kotlinx.serialization.json.put
 
 /**
  * 右键菜单：把控制台选中的日志文本发送到 ZC GUI 输入框（issue #14：
@@ -47,13 +45,11 @@ class SendConsoleTextToInputAction : AnAction(
     }
 }
 
-/** 公共推送入口：确保 ZCode 工具窗口打开后推送 textToInput 到前端输入框（走粘贴折叠逻辑）*/
+/**
+ * 公共推送入口：确保 ZCode 工具窗口打开后推送 textToInput 到前端输入框（走粘贴折叠逻辑）。
+ * 隐藏/冷启动/面板未就绪场景交由 ZCodeService.offerTextToInput 排队补投，不再直接丢弃。
+ */
 internal fun pushTextToInput(project: Project, text: String) {
     ToolWindowManager.getInstance(project).getToolWindow("ZCode")?.show()
-    project.zCodeService().pushToWebview(
-        buildJsonObject {
-            put("op", "textToInput")
-            put("text", text)
-        }
-    )
+    project.zCodeService().offerTextToInput(text)
 }

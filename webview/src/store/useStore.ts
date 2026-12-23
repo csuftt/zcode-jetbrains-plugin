@@ -16,13 +16,14 @@ import { create } from 'zustand'
 import { onMessage, onStreamEvent, onStreamBatch, sendToJava, initBridge, isInJcef, getWorkspacePath, getInitialSessionId, getTabWorkspacePath } from '@/ipc/bridge'
 import { parseGoalCommand } from '@/utils/goalCommand'
 import { extractTitleExcerpt } from '@/utils/titleExcerpt'
-import type { JavaResponse, SessionInfo, OpenTabInfo, ZCodeMessage, StreamEvent, ModelOption, ModelManageProvider, ProviderSaveDraft, ProviderModelMeta, TodoItem, AgentItem, FileChangeItem, QuotaData, QuotaHistorySample, ModelUsageData, ToolUsageData, UsageRange, AppUsageData, AppUsageRange, UsageByWorkspaceData, ContextBreakdownItem, ContextSource, SessionDebugSummary, SessionUsageData, TurnUsageData, ContextCompositionData, ContextCompositionV4Data, ThoughtLevelInfo, SubagentActivity, SubagentInfo, ToolUpdatedPayload, MemoryFileInfo, MemoryDirInfo, MemorySearchHitInfo, SkillInfo, McpServerInfo, McpToolsState, PluginMetaInfo, McpLogEntry, TrajectoryRecord, EnvStatus, BrowserClearedSite, BrowserDataOverview, AgentDef, AgentDefInput, BuiltinAgentInfo, AgentModelSelection, ImageAttachmentInput, CurrentFileAttachmentInput, SendAttachmentInput, GoalState, AutoArchiveRecord, ToolPart, SlashCommand, MessagePart, TurnFileChangesMap, TurnFileChangeSummary, WorktreeMeta } from '@/types/messages'
+import type { JavaResponse, SessionInfo, OpenTabInfo, ZCodeMessage, StreamEvent, ModelOption, ModelManageProvider, ProviderSaveDraft, ProviderModelMeta, TodoItem, AgentItem, FileChangeItem, QuotaData, QuotaHistorySample, ModelUsageData, ToolUsageData, UsageRange, AppUsageData, AppUsageRange, UsageByWorkspaceData, ContextBreakdownItem, ContextSource, SessionDebugSummary, SessionUsageData, TurnUsageData, ContextCompositionData, ContextCompositionV4Data, ThoughtLevelInfo, SubagentActivity, SubagentInfo, ToolUpdatedPayload, MemoryFileInfo, MemoryDirInfo, MemorySearchHitInfo, SkillInfo, McpServerInfo, McpToolsState, PluginMetaInfo, McpLogEntry, TrajectoryRecord, EnvStatus, BrowserClearedSite, BrowserDataOverview, ExternalBrowserTab, BrowserSessionClaim, BrowserSessionStatus, AgentDef, AgentDefInput, BuiltinAgentInfo, AgentModelSelection, ImageAttachmentInput, CurrentFileAttachmentInput, SendAttachmentInput, GoalState, AutoArchiveRecord, ToolPart, SlashCommand, MessagePart, TurnFileChangesMap, TurnFileChangeSummary, WorktreeMeta } from '@/types/messages'
 import { applyStreamEvent, isSubagentToolEvent, applySubagentToolEvent, markActivityOutcome, finalizeActivitiesFromNotifications, asSubagentLifecycle, asGoalTargetPayload, looksLikeQuotaError, asSteerDrainedInputs, appendSteerUserMessages, appendMidTurnNotification } from '@/utils/streamReducer'
 import type { TurnErrorInfo, SubagentLifecyclePayload } from '@/utils/streamReducer'
 import { classifyQuotaError, bannerTriggerKey, providerLimitedMessage } from '@/utils/quotaWindows'
 import type { QuotaBannerTrigger } from '@/utils/quotaWindows'
 import { isDefaultSessionTitle } from '@/utils/format'
 import { resolveWorktreeSource } from '@/utils/worktreeSource'
+import type { StandbySourceContext } from '@/utils/worktreeSource'
 import { mergeSessionsIndex } from '@/utils/sessionIndexMerge'
 import type { SessionIndexEntry } from '@/types/messages'
 import { validateAddSelection } from '@/utils/conversationSelections'
@@ -71,10 +72,20 @@ import { getPersisted, setPersisted, removePersisted, entriesWithPrefix, isKvHyd
 import { QUOTA_BANNER_DISMISSALS_KEY, mergeLiveQuotaBannerDismissals, recordQuotaBannerDismissal } from '@/utils/quotaBannerDismissals'
 import { readStatusPanelConfig, writeStatusPanelConfig } from '@/utils/statusPanelConfig'
 import { addSteerMarkers, readSteerMarkers } from '@/utils/steerMarkers'
+import {
+  markSnapshotUserInterruptions,
+  persistSnapshotInterruptions,
+  pickActiveAssistantForStop,
+  readUserInterruptMarkers,
+  type PendingManualStop,
+} from '@/utils/userInterruptMarkers'
 import { readEnhanceConfig } from '@/utils/enhanceConfig'
 import { readCurrentFileConfig } from '@/utils/currentFileConfig'
 import { readAutoCompactConfig } from '@/utils/autoCompactConfig'
+import { readGlmQuotaDisplayConfig } from '@/utils/glmQuotaDisplayConfig'
 import { readCuaInputButtonConfig, writeCuaInputButtonConfig } from '@/utils/cuaInputButtonConfig'
+import { deriveBrowserClaimGuide } from '@/utils/browserClaimGuide'
+import type { BrowserClaimGuideSignal } from '@/utils/browserClaimGuide'
 import { sameModel } from '@/utils/modelChoice'
 import { extractBackgroundTaskIdFromContent } from '@/utils/backgroundTask'
 import { fileContextPartFromAttachment } from '@/utils/fileContextParts'
@@ -878,6 +889,193 @@ function cancelBrowserBusyTimer(mode: string): void {
   }
 }
 
+/** 会话级外部浏览器状态请求归属会话：丢弃切换会话后迟到的无 sessionId 回包 */
+let browserSessionStatusRequestFor: string | null = null
+/** 认领指引信号序号：每次认领/交还成功回执单调递增（驱动 InputBox 同步，含 count=0） */
+let browserClaimGuideSeq = 0
+
+/** 认领/交还请求来源：自动补绑定（懒创建后自愈）不产生新的输入框指引 */
+type BrowserExtensionPendingSource = 'user' | 'autoBind'
+interface BrowserExtensionPendingRequest {
+  browserId: string
+  tabId: string
+  sessionId: string | null
+  source: BrowserExtensionPendingSource
+}
+/** 在途认领/交还请求登记（requestId 由本地 IPC 回显，多请求并发时避免互相覆盖误判来源） */
+let browserExtensionRequestSeq = 0
+const BROWSER_EXTENSION_PENDING_LIMIT = 32
+const browserExtensionPendingRequests = new Map<string, BrowserExtensionPendingRequest>()
+function nextBrowserExtensionRequestId(): string {
+  return `browser-ext-${++browserExtensionRequestSeq}`
+}
+function trackBrowserExtensionPendingRequest(requestId: string, req: BrowserExtensionPendingRequest): void {
+  browserExtensionPendingRequests.set(requestId, req)
+  // 无回执请求（超时/通道丢失）不能无限累积：按登记顺序淘汰最旧条目，仅影响迟到回执的精确关联
+  while (browserExtensionPendingRequests.size > BROWSER_EXTENSION_PENDING_LIMIT) {
+    const oldest = browserExtensionPendingRequests.keys().next().value
+    if (oldest === undefined) break
+    browserExtensionPendingRequests.delete(oldest)
+  }
+}
+
+/** 由最新认领状态生成输入框指引信号（claims 优先，extensionClaims 兜底） */
+function nextBrowserClaimGuideSignal(
+  action: 'claim' | 'release',
+  claims: BrowserSessionClaim[] | null | undefined,
+  fallbackClaims: Record<string, string | undefined>,
+  connections: { browserId: string; browserName?: string }[] | undefined,
+): BrowserClaimGuideSignal {
+  const { count, browserLabel } = deriveBrowserClaimGuide(claims, connections, fallbackClaims)
+  return { seq: ++browserClaimGuideSeq, count, browserLabel, action }
+}
+
+function browserExtensionErrorText(err: unknown): string | undefined {
+  if (err == null) return undefined
+  if (typeof err === 'string') return err || undefined
+  if (typeof err === 'object') {
+    const o = err as Record<string, unknown>
+    if (typeof o.message === 'string' && o.message) return o.message
+    if (typeof o.code === 'string' && o.code) return o.code
+  }
+  return String(err)
+}
+
+function recordStr(o: Record<string, unknown>, ...keys: string[]): string | undefined {
+  for (const k of keys) {
+    const v = o[k]
+    if (typeof v === 'string' && v) return v
+  }
+  return undefined
+}
+
+function recordBool(o: Record<string, unknown>, ...keys: string[]): boolean | undefined {
+  for (const k of keys) {
+    const v = o[k]
+    if (typeof v === 'boolean') return v
+  }
+  return undefined
+}
+
+/** 兼容 Java 侧多种字段命名，把 browserExtensionSessionStatus 回包归一为 Banner/Store 形态 */
+function normalizeBrowserSessionStatus(
+  msg: Extract<JavaResponse, { op: 'browserExtensionSessionStatus' }>,
+  sessionId: string,
+  connections: { browserId: string; browserName?: string }[],
+): BrowserSessionStatus {
+  const rec = msg as unknown as Record<string, unknown>
+  const claims: BrowserSessionClaim[] = []
+  const seen = new Set<string>()
+  const push = (raw: unknown, parent?: Record<string, unknown>) => {
+    if (!raw || typeof raw !== 'object') return
+    const o = raw as Record<string, unknown>
+    if (Array.isArray(o.tabs) && o.tabs.length > 0) {
+      const mergedParent = { ...(parent ?? {}), ...o }
+      o.tabs.forEach((item) => push(item, mergedParent))
+      return
+    }
+    const tab = o.tab && typeof o.tab === 'object' ? (o.tab as Record<string, unknown>) : {}
+    const browser = o.browser && typeof o.browser === 'object' ? (o.browser as Record<string, unknown>) : {}
+    const p = parent ?? {}
+    const browserId = recordStr(o, 'browserId', 'browserID') ?? recordStr(browser, 'browserId', 'browserID') ?? recordStr(p, 'browserId', 'browserID') ?? ''
+    const browserName = recordStr(o, 'browserName') ?? recordStr(browser, 'browserName') ?? recordStr(p, 'browserName') ?? ''
+    const tabId = recordStr(o, 'tabId', 'id', 'tabID') ?? recordStr(tab, 'tabId', 'id') ?? ''
+    if (!tabId) return
+    const title = recordStr(o, 'title', 'tabTitle', 'pageTitle') ?? recordStr(tab, 'title')
+    const url = recordStr(o, 'url', 'tabUrl') ?? recordStr(tab, 'url')
+    const debuggerObj = o.debugger && typeof o.debugger === 'object' ? (o.debugger as Record<string, unknown>) : null
+    const debuggerAttached =
+      recordBool(o, 'debuggerAttached', 'attached', 'debugging', 'debuggerActive')
+      ?? recordBool(tab, 'attached', 'debuggerAttached', 'debugging')
+      ?? (debuggerObj ? recordBool(debuggerObj, 'attached', 'active') : undefined)
+      ?? recordBool(p, 'debuggerAttached', 'attached', 'debugging')
+    const key = `${browserId}:${tabId}`
+    if (seen.has(key)) return
+    seen.add(key)
+    const resolvedBrowserId = browserId || (connections[0]?.browserId ?? '')
+    claims.push({
+      browserId: resolvedBrowserId,
+      browserName: browserName || connections.find((c) => c.browserId === resolvedBrowserId)?.browserName,
+      tabId,
+      ...(title ? { title } : {}),
+      ...(url ? { url } : {}),
+      ...(debuggerAttached !== undefined ? { debuggerAttached } : {}),
+      ...(recordStr(o, 'lifecycle', 'status') ? { lifecycle: recordStr(o, 'lifecycle', 'status') } : {}),
+    })
+  }
+  for (const key of ['claims', 'tabs', 'claimedTabs', 'browsers', 'sessionTabs', 'openTabs']) {
+    const list = rec[key]
+    if (Array.isArray(list)) list.forEach((item) => push(item))
+  }
+  if (claims.length === 0) {
+    const hasTop =
+      recordStr(rec, 'browserId', 'browserName', 'tabId', 'tabTitle', 'tabUrl', 'title', 'url') != null
+      || (rec.tab != null && typeof rec.tab === 'object')
+      || rec.debuggerAttached != null
+    if (hasTop) push(rec)
+  }
+  const topDebug =
+    recordBool(rec, 'debuggerAttached', 'attached', 'debugging')
+    ?? (rec.debugger && typeof rec.debugger === 'object'
+      ? recordBool(rec.debugger as Record<string, unknown>, 'attached', 'active')
+      : undefined)
+  const enriched = claims.map((c) => ({
+    ...c,
+    ...(c.debuggerAttached === undefined && topDebug !== undefined ? { debuggerAttached: topDebug } : {}),
+    ...(c.browserName ? {} : { browserName: connections.find((x) => x.browserId === c.browserId)?.browserName }),
+  }))
+  const first = enriched[0]
+  const err = browserExtensionErrorText(rec.error)
+  return {
+    sessionId,
+    ok: rec.ok !== false && !err,
+    browserId: recordStr(rec, 'browserId') ?? first?.browserId,
+    browserName: recordStr(rec, 'browserName') ?? first?.browserName,
+    tabId: recordStr(rec, 'tabId') ?? first?.tabId,
+    title: recordStr(rec, 'title', 'tabTitle') ?? first?.title,
+    url: recordStr(rec, 'url', 'tabUrl') ?? first?.url,
+    debuggerAttached: topDebug ?? enriched.some((c) => c.debuggerAttached === true),
+    bridgeRunning: recordBool(rec, 'bridgeRunning', 'running', 'connected'),
+    port: typeof rec.port === 'number' ? rec.port : undefined,
+    ...(err ? { error: err } : {}),
+    claims: enriched,
+  }
+}
+
+/**
+ * 外部浏览器请求的工作区键：
+ * - 待命态（无会话）沿用 createSession 同一落位链（worktree 托管根副本归一到源工作区 → 激活目录 → 项目目录）；
+ * - 有会话时跟会话走（currentWorkspacePath → projectPath）。
+ */
+export function browserWorkspaceKey(
+  st: StandbySourceContext & {
+    currentSessionId: string | null
+    currentWorkspacePath?: string
+    activeWorkspacePath?: string
+    projectPath?: string
+  },
+): string | undefined {
+  if (!st.currentSessionId) {
+    return resolveWorktreeSource(st) || st.activeWorkspacePath || st.projectPath
+  }
+  return st.currentWorkspacePath || st.projectPath
+}
+
+/** 从 claim/release 回包中提取目标标识（无 sessionId 时回退 pending 上下文） */
+function browserExtensionResultTarget(
+  msg: Extract<JavaResponse, { op: 'browserExtensionClaimTab' | 'browserExtensionClaimed' | 'browserExtensionReleaseTab' | 'browserExtensionReleased' }>,
+  pending: { browserId: string; tabId: string } | null,
+): { browserId?: string; tabId?: string } {
+  const rec = msg as unknown as Record<string, unknown>
+  const tab = rec.tab && typeof rec.tab === 'object' ? (rec.tab as Record<string, unknown>) : null
+  const browserId = recordStr(rec, 'browserId') ?? (rec.tab && typeof rec.tab === 'object' ? recordStr(rec.tab as Record<string, unknown>, 'browserId') : undefined)
+  const tabId = recordStr(rec, 'tabId') ?? (tab ? recordStr(tab, 'tabId', 'id') : undefined)
+  return {
+    browserId: browserId ?? pending?.browserId,
+    tabId: tabId ?? pending?.tabId,
+  }
+}
+
 /**
  * turnHeader entityId → 宿主 assistant 消息 id 换算。
  * 服务端 turnHeader 行的 entityId = productTurnId（常态=该轮 user 消息 id，product-projection
@@ -1053,6 +1251,13 @@ function sessionResetBase(): Partial<StoreState> {
     // 新会话——新会话若在 plan，历史回放的 enter_plan 推断会重新置位
     planApprovalAnswer: null,
     agentPlanActive: false,
+    // 外部浏览器状态绑定会话：切会话/待命/删会话立即清理，防旧会话 tab/调试态漂移
+    browserSessionStatus: null,
+    extensionClaims: {},
+    extensionPendingTab: null,
+    extensionPendingContext: null,
+    extensionTabsByBrowser: {},
+    browserClaimGuide: null,
   }
 }
 let reconcileProbeInFlight = false
@@ -1070,6 +1275,20 @@ let serverActiveTurnId: string | null = null
  *  绑 sessionId：turnId 只在会话内唯一，跨会话同 id（多会话并行/重装恢复）不得
  *  互相误判为重复帧 */
 let lastCompletedTurn: { sid: string; turnId: string } | null = null
+/** 用户刚点停止等待权威快照的 transient 记录（sessionId → 点击时刻/流式壳 turnId）：
+ * 服务端 interrupt_marker 缺失时按时间兜底定位最终助手 id 并落本地持久标记 */
+const pendingManualStops = new Map<string, PendingManualStop>()
+/** 系统发起的 stop（自动压缩强停/编辑重放两段式）时刻：抑制同刻服务端 interrupt_marker
+ * 被误显示为「用户已中断」；手动 stop 不写这里 */
+const pendingSystemStops = new Map<string, number>()
+
+function recordSystemStop(sessionId: string): void {
+  pendingSystemStops.set(sessionId, Date.now())
+  if (pendingSystemStops.size > 32) {
+    const oldest = pendingSystemStops.keys().next().value
+    if (oldest !== undefined) pendingSystemStops.delete(oldest)
+  }
+}
 
 /* ============ 上下文阈值自动压缩（utils/autoCompactConfig.ts，默认关闭） ============
  * 官方运行时的自动压缩阈值写死为「窗口 − 输出预留 − 13K」（1M 窗口约 95 万才触发）且无
@@ -1110,6 +1329,116 @@ let autoCompactLockProbeSid: string | null = null
  *  旧值（最终 tokens 在 300ms 后的 loadUsage 才回），等一轮用量刷新后再判一次。
  *  只判一次，不打断随后由 flushQueue 开启的新回合。 */
 let autoCompactRetryTimer: ReturnType<typeof setTimeout> | null = null
+/** 实时强制压缩（mode=immediate）：回合进行中达到阈值 → 发 stop 中断当前回合，
+ *  等回合收尾（终止帧或兜底超时）后跳过常规阻断项立即压缩。null=未在强制中断流程 */
+let autoCompactForce: { sid: string; fallbackTimer: ReturnType<typeof setTimeout> | null } | null = null
+/** 强制中断后，压缩回合成功结束时自动续跑的会话（null=无）*/
+let autoCompactResumeSid: string | null = null
+/** 强制停止后等终止帧的兜底：新 CLI 对被停回合可能不发终态帧（Kotlin stop 序列
+ *  2s 后会合成，但未跟踪的回合不合成），超时后直接起压缩；正常终止帧会清掉本定时器 */
+const AUTO_COMPACT_FORCE_FALLBACK_MS = 3500
+
+function clearForceFallbackTimer(): void {
+  if (autoCompactForce?.fallbackTimer) clearTimeout(autoCompactForce.fallbackTimer)
+  if (autoCompactForce) autoCompactForce.fallbackTimer = null
+}
+
+/** 放弃实时强制压缩流程（切会话/新回合起来/测试复位）：撤定时器、清续跑意图与提示 */
+function cancelForcedAutoCompact(): void {
+  clearForceFallbackTimer()
+  autoCompactForce = null
+  autoCompactResumeSid = null
+  clearAutoCompactNotice()
+}
+
+/** 压缩成功后把续跑消息排进本地队列（交给既有压缩延迟 flush：快照落地后才发出，
+ *  避免抢跑开新回合把新快照丢弃；用户已有排队消息时让用户消息先走，不插队）*/
+function queueAutoResumeMessage(sid: string): boolean {
+  if (sid !== useStore.getState().currentSessionId) return false
+  if (useStore.getState().queuedMessages.length > 0) return false
+  useStore.setState((s) => ({
+    queuedMessages: [
+      ...s.queuedMessages,
+      {
+        id: `queue_auto_resume_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`,
+        text: i18n.t('chat.compaction.autoResumeMessage'),
+        queuedAt: Date.now(),
+      },
+    ],
+  }))
+  return true
+}
+
+/** 实时强制模式：流式用量样本达到阈值 → 立即发 stop 中断当前回合（仅 mode=immediate）。
+ *  后续终止帧到达走 armForcedCompactionAfterStop；阻断条件复用 autoCompactBlockedReason，
+ *  另加进行中的交互弹窗（避免把待回答的提问/权限弹窗强停掉）。 */
+function maybeForceAutoCompactMidTurn(
+  sid: string,
+  msg: { used: number; size: number; activeTurnKind?: string; compactStatus?: string },
+): void {
+  const config = readAutoCompactConfig()
+  if (!config.enabled || config.mode !== 'immediate') return
+  const st = useStore.getState()
+  if (sid !== st.currentSessionId) return
+  if (!st.streaming || st.compacting) return
+  if (autoCompactTurn || autoCompactSendTimer || autoCompactForce || autoCompactCheckSid === sid) return
+  if (autoCompactLockProbeSid === sid) return
+  if (msg.activeTurnKind === 'compact' || msg.compactStatus === 'started' || msg.compactStatus === 'retrying') return
+  if (!(msg.size > 0) || !(msg.used > 0)) return
+  if (autoCompactFloor?.sid === sid && msg.used < autoCompactFloor.used * AUTO_COMPACT_REGROWTH_RATIO) return
+  const percent = (msg.used / msg.size) * 100
+  if (percent < config.thresholdPercent) return
+  const blockedBy = autoCompactBlockedReason(st, sid)
+  if (blockedBy) {
+    diagWarn(`auto compact due at ${percent.toFixed(1)}% mid-turn but blocked by ${blockedBy}`)
+    return
+  }
+  if (st.askUser || st.askUserPendingActive || st.permissionRequest || st.exitPlanApproval) {
+    diagWarn(`auto compact due at ${percent.toFixed(1)}% mid-turn but blocked by interaction pending`)
+    return
+  }
+  autoCompactForce = { sid, fallbackTimer: null }
+  autoCompactResumeSid = sid
+  autoCompactNotice = i18n.t('chat.compaction.autoForcedStopping', { percent: Math.round(percent) })
+  const runningTaskIds = Object.values(st.backgroundTasks)
+    .filter((t) => !t.endedAt)
+    .map((t) => t.id)
+  recordSystemStop(sid)
+  sendToJava({ op: 'stop', sessionId: sid, taskIds: runningTaskIds.length ? runningTaskIds : undefined })
+  useStore.setState({ lastNotice: autoCompactNotice, lastError: null })
+  diagWarn(`auto compact threshold reached at ${percent.toFixed(1)}% mid-turn: interrupting turn (mode=immediate)`)
+  autoCompactForce.fallbackTimer = setTimeout(() => {
+    if (autoCompactForce?.sid !== sid) return
+    autoCompactForce.fallbackTimer = null
+    armForcedCompactionAfterStop(sid)
+  }, AUTO_COMPACT_FORCE_FALLBACK_MS)
+}
+
+/** 强制中断后真正起压缩：终止帧到达或兜底超时调用。跳过常规阻断项（停回合已连带
+ *  取消后台任务；阻断只在触发时判过），仍受阈值/下限/会话守卫约束。 */
+function armForcedCompactionAfterStop(sid: string): void {
+  if (!autoCompactForce || autoCompactForce.sid !== sid) return
+  clearForceFallbackTimer()
+  autoCompactForce = null
+  clearAutoCompactNotice()
+  const st = useStore.getState()
+  if (sid !== st.currentSessionId) {
+    autoCompactResumeSid = null
+    return
+  }
+  if (st.streaming || st.compacting) {
+    // 压缩还没起来就已经有新回合在跑（服务端自动续轮等）：不抢跑压缩，交给回合结束路径
+    autoCompactResumeSid = null
+    return
+  }
+  const percent = autoCompactDuePercent(st, sid)
+  if (percent !== null && maybeAutoCompact(sid, { forced: true })) return
+  // 用量已回落到阈值以下/处于压后下限：不需要压缩，但刚中断的回合仍自动续跑
+  if (autoCompactResumeSid === sid) {
+    autoCompactResumeSid = null
+    if (queueAutoResumeMessage(sid)) useStore.getState().flushQueue()
+  }
+}
 
 function scheduleAutoCompactRetry(sid: string): void {
   if (!readAutoCompactConfig().enabled) return
@@ -1155,17 +1484,22 @@ function autoCompactBlockedReason(state: StoreState, sid: string): string | null
 }
 
 /** 回合结束处触发自动压缩：达阈值且未被占用 → 置压缩态、压住排队消息、发 v4 compact。
+ *  forced=true：实时强制中断当前回合后的接管，阻断项在触发中断时已判过，这里跳过
+ *  常规阻断检查（停回合已连带取消后台任务）。
  *  返回 true=已发出（调用方跳过 flushQueue；队列由压缩回合结束的延迟 flush 接管） */
-function maybeAutoCompact(sid: string): boolean {
+function maybeAutoCompact(sid: string, opts?: { forced?: boolean }): boolean {
   const st = useStore.getState()
   if (sid !== st.currentSessionId) return false
+  if (!opts?.forced && autoCompactForce) return false
   const percent = autoCompactDuePercent(st, sid)
   if (percent === null) return false
-  const blockedBy = autoCompactBlockedReason(st, sid)
-  if (blockedBy) {
-    // 后台任务/子代理/目标续跑/编辑重放/模型切换在途：本轮不打断，留给下一个回合结束
-    diagWarn(`auto compact due at ${percent.toFixed(1)}% but blocked by ${blockedBy}`)
-    return false
+  if (!opts?.forced) {
+    const blockedBy = autoCompactBlockedReason(st, sid)
+    if (blockedBy) {
+      // 后台任务/子代理/目标续跑/编辑重放/模型切换在途：本轮不打断，留给下一个回合结束
+      diagWarn(`auto compact due at ${percent.toFixed(1)}% but blocked by ${blockedBy}`)
+      return false
+    }
   }
   compactingServerConfirmed = false // 新一轮压缩：服务端确认闩复位（同 /compact 发送处）
   lastStreamActivityAt = Date.now()
@@ -1195,6 +1529,8 @@ function abortAutoCompact(sid: string, reason: string | null): void {
   if (autoCompactSendTimer) clearTimeout(autoCompactSendTimer)
   autoCompactSendTimer = null
   autoCompactTurn = null
+  const forcedResume = autoCompactResumeSid === sid
+  if (forcedResume) autoCompactResumeSid = null
   clearAutoCompactNotice()
   if (sid !== useStore.getState().currentSessionId) return
   useStore.setState({
@@ -1203,12 +1539,21 @@ function abortAutoCompact(sid: string, reason: string | null): void {
     waitingSince: null,
     compacting: false,
   })
+  // 强制压缩失败（reason 非空=真失败；null=被外来回合/锁探针静默撤回）：
+  // 刚被中断的回合仍自动续跑，并记下当前用量作下限防止每拍又强停；锁被占/外来回合
+  // 已在跑这两种情况不续跑（避免与压缩/新回合抢跑）
+  if (forcedResume && reason !== null) {
+    const ctx = useStore.getState().contextUsage
+    if (ctx && ctx.used > 0) autoCompactFloor = { sid, used: ctx.used }
+    queueAutoResumeMessage(sid)
+  }
   // 队列照常发出（发出即开新回合并清错误条），失败原因在其后落到错误条
   useStore.getState().flushQueue()
   if (reason !== null) useStore.setState({ lastError: reason })
 }
 
-/** 两条流路径的回合事件处调用：记下自动压缩回合的 id；它结束 → 登记用量回检 */
+/** 两条流路径的回合事件处调用：记下自动压缩回合的 id；它结束 → 登记用量回检，
+ *  并把强制压缩中断的回合续跑消息排进队列（压缩成功后）*/
 function trackAutoCompactTurnEvent(sid: string, type: string, turnId: string | null | undefined): void {
   const armed = autoCompactTurn
   if (!armed || armed.sid !== sid) return
@@ -1224,11 +1569,26 @@ function trackAutoCompactTurnEvent(sid: string, type: string, turnId: string | n
       armed.turnId = turnId || ''
     }
   } else if (type === 'turn.completed' || type === 'turn.failed' || type === 'turn.cancelled') {
+    if (armed.turnId === null) {
+      // 压缩回合还没见到 turn.started：这是别的回合（含强制中断那轮迟到的终止帧）
+      // 的收尾，不能清掉待起跑的压缩态/提示
+      return
+    }
     autoCompactTurn = null
     clearAutoCompactNotice()
     if (turnId && armed.turnId === turnId) {
       autoCompactRecheckCount = 0
       autoCompactCheckSid = sid
+    }
+    // 强制压缩（mode=immediate）中断后的自动续跑：压缩回合正常完成才发续跑消息；
+    // 压缩失败/取消则放弃续跑并黄条说明（用户可手动继续）
+    if (autoCompactResumeSid === sid) {
+      autoCompactResumeSid = null
+      if (type === 'turn.completed') {
+        queueAutoResumeMessage(sid)
+      } else {
+        useStore.setState({ lastNotice: i18n.t('chat.compaction.autoResumeFailed') })
+      }
     }
   }
 }
@@ -1270,6 +1630,8 @@ function trackAutoCompactUsage(sid: string, msg: { used: number; size: number; a
  *  前用例推进的 turnId 会把后用例同名终止帧误拦，终态善后/flushQueue 全部跳过） */
 export function resetTurnEndGuardsForTest(): void {
   lastCompletedTurn = null
+  pendingManualStops.clear()
+  pendingSystemStops.clear()
   autoCompactTurn = null
   autoCompactCheckSid = null
   autoCompactRecheckCount = 0
@@ -1280,6 +1642,9 @@ export function resetTurnEndGuardsForTest(): void {
   autoCompactRetryTimer = null
   if (autoCompactSendTimer) clearTimeout(autoCompactSendTimer)
   autoCompactSendTimer = null
+  if (autoCompactForce?.fallbackTimer) clearTimeout(autoCompactForce.fallbackTimer)
+  autoCompactForce = null
+  autoCompactResumeSid = null
 }
 /* ============ 模型连通性检测排队（issue #61） ============
  * 服务端普通请求严格串行（官方 transport.ts：每个请求等上一个执行完才开始，只有停止/
@@ -1551,13 +1916,19 @@ interface StoreState {
   pathEnv: Record<string, string> | null
   /** 设置页跳转意图：App 切 settings 视图同时置位（EnvBanner「去设置」= env；AgentSelect/模型「管理」=
    *  agents/models；钩子横幅 = hooks；工具条「同步知识库」没配远端 = kb），各分区页消费后清除 */
-  pendingSettingsSection: 'env' | 'agents' | 'models' | 'hooks' | 'kb' | 'pet' | null
+  pendingSettingsSection: 'env' | 'agents' | 'models' | 'hooks' | 'kb' | 'pet' | 'automation' | null
 
   // 网络代理（与 ZCode 客户端共享 ~/.zcode/v2/setting.json，issue #12）
   /** null = 尚未拉取（进设置页环境 tab 时拉取）；restartPending=app-server 在跑、保存后需重启吃到新代理 */
   proxyConfig: { httpProxy: string; noProxy: string; caCertPath: string; restartPending: boolean } | null
   /** setProxyConfig 保存进行中（保存按钮转圈）*/
   proxySaving: boolean
+
+  // 回复语言（与 ZCode 客户端共享 ~/.zcode/v2/setting.json 顶层 replyLanguage）
+  /** null=尚未拉取（进行为页签时拉取）；空串=跟随对话语言 */
+  replyLanguage: string | null
+  /** setReplyLanguage 保存进行中（保存按钮转圈）*/
+  replyLanguageSaving: boolean
 
   // 会话
   sessions: SessionInfo[]
@@ -1742,6 +2113,9 @@ interface StoreState {
    * 写入：steerDrained 落位 / startNow 降级认领；读取：MessageBubble。
    */
   steeredMessageIds: string[]
+  /** 用户主动中断的助手消息 id（最终落库 id，kv 持久化跨重拉/重启）——
+   * 气泡底部渲染暗红中断提示；实时停靠 info.userInterrupted，快照落地后并账。*/
+  userInterruptedMessageIds: string[]
   /**
    * 审批意见回显豁免（transient，不入 kv）：意见式拒绝后服务端把意见经 guide
    * 通道回显进当前回合，事件面与 steer 插队同形（turn.steerDrained）。不豁免会
@@ -1922,6 +2296,11 @@ interface StoreState {
   memoryEnabled: boolean | null
   cuaEnabled: boolean | null
   cuaToggling: boolean
+  /** HTML 渲染预览开关（null=未加载；应用级 PropertiesComponent）*/
+  htmlPreviewEnabled: boolean | null
+  htmlPreviewToggling: boolean
+  /** 原 HTML Render 插件是否活跃（开关开启时用于重复入口提示）*/
+  htmlPreviewOriginalActive: boolean
   /** CUA 应用图标缓存：icon key → data URL（''=已请求但缺失，防重复拉取）*/
   cuaIcons: Record<string, string>
   /** 输入框「电脑操作」入口 chip 显隐（persist kv；上游还受 cuaEnabled 门控）*/
@@ -1955,6 +2334,20 @@ interface StoreState {
   browserCleared: { all: boolean; httpCache: boolean; cookies?: boolean; sites: BrowserClearedSite[] } | null
   /** 浏览器数据概览（清理条目旁「查看」按钮弹窗数据源；null=未加载）*/
   browserOverview: BrowserDataOverview | null
+  browserExtensionState: { running: boolean; port?: number; error?: string; directory: string; connections: { browserId: string; browserName?: string; browserVersion?: string; extensionVersion: string; instanceId: string; generation: number }[] } | null
+  extensionTabsByBrowser: Record<string, ExternalBrowserTab[]>
+  extensionClaims: Record<string, string | undefined>
+  extensionPendingTab: string | null
+  /** claim/release 在途目标（携带发起时 sessionId 与 requestId/来源，回包无 identity 时可靠还原且防跨会话漂移） */
+  extensionPendingContext: { browserId: string; tabId: string; sessionId: string | null; requestId?: string; source?: BrowserExtensionPendingSource } | null
+  /** 当前会话外部浏览器状态（browserExtensionSessionStatus 归一结果） */
+  browserSessionStatus: BrowserSessionStatus | null
+  /** 最近一次认领/交还成功回执的输入框指引信号（seq 单调递增驱动 InputBox 同步） */
+  browserClaimGuide: BrowserClaimGuideSignal | null
+  /** 当前项目内绑定了外部浏览器调试的会话 id（历史列表徽标数据源） */
+  browserClaimedSessionIds: string[]
+  /** 内嵌浏览器分栏开关态（browserPaneToggled 回包；ChatHeader 按钮 active 态数据源之一） */
+  browserPaneVisible: boolean
   // 技能清单（设置视图「技能」条目，SkillScanner 三来源扫描）
   skills: SkillInfo[] | null
   skillsLoading: boolean
@@ -2337,6 +2730,9 @@ interface StoreState {
   setMemoryEnabled: (enabled: boolean) => void
   loadCuaEnabled: () => void
   setCuaEnabled: (enabled: boolean) => void
+  /** 拉取 HTML 渲染预览开关快照（含原 HTML Render 活跃态）*/
+  loadHtmlPreviewEnabled: () => void
+  setHtmlPreviewEnabled: (enabled: boolean) => void
   /** 按需拉取应用图标（key 已缓存/已判缺失时跳过；''哨兵防缺失重复请求）*/
   loadCuaIcon: (key: string) => void
   /** 切换输入框「电脑操作」入口 chip 显隐（persist kv 即时回存）*/
@@ -2347,6 +2743,17 @@ interface StoreState {
   recordAskUserAnswered: () => void
   /** 拉取浏览器设置快照（设置视图「浏览器」条目）*/
   loadBrowserConfig: () => void
+  loadBrowserExtensionStatus: () => void
+  /** 按当前会话查询外部浏览器认领/调试状态（切会话后由 Banner/设置页触发） */
+  loadBrowserExtensionSessionStatus: () => void
+  /** 拉取绑定外部浏览器调试的会话 id 列表（历史列表徽标数据源） */
+  loadBrowserClaimedSessions: () => void
+  openBrowserExtensionDirectory: () => void
+  openBrowserExtensionPage: (browserName: 'Google Chrome' | 'Microsoft Edge') => void
+  unpackBrowserExtension: () => void
+  claimBrowserExtensionTab: (browserId: string, tabId: string, opts?: { autoBind?: boolean }) => void
+  releaseBrowserExtensionTab: (browserId: string, tabId: string, force?: boolean) => void
+  refreshBrowserExtensionTabs: (browserId: string) => void
   /** 清除内置浏览器数据（cache=保留 Cookie 与本地站点数据；all=全清）*/
   clearBrowserData: (mode: 'cache' | 'all') => void
   /** 拉取浏览器数据概览（「查看」按钮弹窗）*/
@@ -2459,7 +2866,7 @@ interface StoreState {
   /** 清除驻留水位提醒（toast 自动消失/手动关闭）*/
   clearResidentPoolNotice: () => void
   /** 设置页跳转意图（EnvBanner / AgentSelect / 模型管理 / 钩子横幅 / 同步没配远端共用），分区页消费后清除 */
-  setPendingSettingsSection: (section: 'env' | 'agents' | 'models' | 'hooks' | 'kb' | 'pet' | null) => void
+  setPendingSettingsSection: (section: 'env' | 'agents' | 'models' | 'hooks' | 'kb' | 'pet' | 'automation' | null) => void
   /** 检测运行环境三件套（init 时 / 提醒条「重新检测」触发）*/
   checkEnv: () => void
   /** 拉取路径类环境变量白名单（占位符路径展开，缺陷 GY；幂等单飞+超窗重发） */
@@ -2476,6 +2883,10 @@ interface StoreState {
    * 同样生效；插件侧 app-server 需重启吃到新 env（restartPending 响应驱动 UI 提示）。
    */
   saveProxyConfig: (httpProxy: string, noProxy: string, caCertPath: string) => void
+  /** 拉取回复语言（设置页行为 tab 挂载时；与 ZCode 客户端同源 setting.json） */
+  loadReplyLanguage: () => void
+  /** 保存回复语言（''=清除/跟随对话语言）。写共享 setting.json，下一轮对话生效 */
+  saveReplyLanguage: (replyLanguage: string) => void
   /** 重启 app-server（用户在保存代理后主动触发，接受打断进行中的回合） */
   restartAppServer: () => void
   /** 拉取当前会话的子代理列表（session/subagents RPC，权威状态）*/
@@ -2604,6 +3015,8 @@ export const useStore = create<StoreState>((set, get) => ({
   pendingSettingsSection: null,
   proxyConfig: null,
   proxySaving: false,
+  replyLanguage: null,
+  replyLanguageSaving: false,
 
   sessions: [],
   provisionalTitles: {},
@@ -2674,6 +3087,7 @@ export const useStore = create<StoreState>((set, get) => ({
   steerPending: null,
   steerCancelRestore: null,
   steeredMessageIds: readSteerMarkers(),
+  userInterruptedMessageIds: readUserInterruptMarkers(),
   planFeedbackEcho: null,
   goal: null,
   editingMessageId: null,
@@ -2739,6 +3153,9 @@ export const useStore = create<StoreState>((set, get) => ({
   memoryEnabled: null,
   cuaEnabled: null,
   cuaToggling: false,
+  htmlPreviewEnabled: null,
+  htmlPreviewToggling: false,
+  htmlPreviewOriginalActive: false,
   cuaIcons: {},
   cuaInputButton: readCuaInputButtonConfig().showInInputBox,
   memoryToggling: false,
@@ -2751,6 +3168,15 @@ export const useStore = create<StoreState>((set, get) => ({
   browserError: null,
   browserCleared: null,
   browserOverview: null,
+  browserExtensionState: null,
+  extensionTabsByBrowser: {},
+  extensionClaims: {},
+  extensionPendingTab: null,
+  extensionPendingContext: null,
+  browserSessionStatus: null,
+  browserClaimGuide: null,
+  browserClaimedSessionIds: [],
+  browserPaneVisible: false,
 
   skills: null,
   enhancing: false,
@@ -2870,6 +3296,7 @@ export const useStore = create<StoreState>((set, get) => ({
       if (typeof window.addEventListener === 'function') {
         const reloadKvPrefs = () => set({
           steeredMessageIds: readSteerMarkers(),
+          userInterruptedMessageIds: readUserInterruptMarkers(),
           statusPanelCollapsed: readStatusPanelConfig().collapsed,
           cuaInputButton: readCuaInputButtonConfig().showInInputBox,
           quotaBannerDismissed: mergeLiveQuotaBannerDismissals(get().quotaBannerDismissed),
@@ -3160,6 +3587,7 @@ export const useStore = create<StoreState>((set, get) => ({
     if (session.sessionId === get().currentSessionId) return
     // 切走前回退：队列里定时来源的消息交还 Java 挂起（不随队列丢弃，见 requeueScheduledQueuesFor）
     get().requeueScheduledQueuesFor(get().currentSessionId)
+    cancelForcedAutoCompact()
     // 服务端活跃信号绑定会话：切走后旧会话 usage 响应被丢弃，信号一并清空
     // （新会话的 loadUsage 会重新建立；防残留信号豁免新会话的判死判定）
     serverActiveTurnId = null
@@ -3476,6 +3904,7 @@ export const useStore = create<StoreState>((set, get) => ({
           editingMessageId: null,
           editReplay: { targetMsgId: targetId, text: trimmed, rewound: false, via: 'v4', attachments: images, stopping: true },
         })
+        recordSystemStop(sid)
         sendToJava({ op: 'stop', sessionId: sid })
         return
       }
@@ -3643,6 +4072,7 @@ export const useStore = create<StoreState>((set, get) => ({
     const prevSessionId = get().currentSessionId
     const prevWorkspacePath = get().currentWorkspacePath
     get().requeueScheduledQueuesFor(prevSessionId)
+    cancelForcedAutoCompact()
     // 落位归一（缺陷HQ 四轮真机：新建会话后 chip 先副本后项目）：覆盖前会话在副本执行根时，
     // 落位先归一到源工作区再同步——点「+」的瞬间 scope/徽标就是项目目录，无翻转过程
     const prevLandingWs = prevWorkspacePath ? (resolveWorktreeSource(get(), prevWorkspacePath) ?? prevWorkspacePath) : null
@@ -3752,12 +4182,33 @@ export const useStore = create<StoreState>((set, get) => ({
   },
 
   stopStreaming: () => {
-    const sid = get().currentSessionId
+    const st = get()
+    const sid = st.currentSessionId
     if (!sid) return
+    if (st.streaming) {
+      // 用户点停止=用户主动中断：即时给当前助手段打标记，后续快照中断标记/时间兜底落盘
+      const idx = pickActiveAssistantForStop(st.messages, st.streamingMessageId, st.steeredMessageIds)
+      if (idx >= 0) {
+        const target = st.messages[idx]
+        if (!target.info.userInterrupted) {
+          set({
+            messages: st.messages.map((m, i) =>
+              i === idx ? { ...m, info: { ...m.info, userInterrupted: true } } : m,
+            ),
+          })
+        }
+        pendingManualStops.delete(sid)
+        pendingManualStops.set(sid, { at: Date.now(), turnId: target.info.turnId })
+        if (pendingManualStops.size > 32) {
+          const oldest = pendingManualStops.keys().next().value
+          if (oldest !== undefined) pendingManualStops.delete(oldest)
+        }
+      }
+    }
     // 连带中止后台任务（对齐官方客户端 stop 行为）：账本里仍在跑的后台 bash 任务
     // （exec_ id，无 endedAt）随 stop 一并交给 Java 侧 cancelBackgroundTask；
     // 运行中子代理由 Java 侧经 session/subagents 权威枚举，不依赖前端账本
-    const runningTaskIds = Object.values(get().backgroundTasks)
+    const runningTaskIds = Object.values(st.backgroundTasks)
       .filter((t) => !t.endedAt)
       .map((t) => t.id)
     sendToJava({ op: 'stop', sessionId: sid, taskIds: runningTaskIds.length ? runningTaskIds : undefined })
@@ -4009,7 +4460,11 @@ export const useStore = create<StoreState>((set, get) => ({
     const ackNext = new Set(get().modelAckSessions)
     ackNext.delete(sid)
     set({ modelSwitchInFlightAt: Date.now(), modelAckSessions: ackNext })
-    sendToJava({ op: 'setModel', sessionId: sid, modelId, providerId })
+    // 随请求带会话当前档（服务端权威值）：NEW 代 setModel 档位必填（required 强校验，
+    // 缺了即 -32603），Java 透传给协议端组 model.options；无档（冷恢复）时字段省略，
+    // 协议端按会话档缓存/目录默认档兜底
+    const tl = get().thoughtLevel
+    sendToJava({ op: 'setModel', sessionId: sid, modelId, providerId, ...(tl?.current ? { thoughtLevel: tl.current } : {}) })
   },
 
   applyModelIfReady: (sessionId, newSession = false) => {
@@ -4073,7 +4528,13 @@ export const useStore = create<StoreState>((set, get) => ({
       modelAppliedSessions: new Map(get().modelAppliedSessions).set(sessionId, Date.now()),
       modelSwitchInFlightAt: Date.now(),
     })
-    sendToJava({ op: 'setModel', sessionId, modelId: target.modelId, providerId: target.providerId })
+    sendToJava({
+      op: 'setModel',
+      sessionId,
+      modelId: target.modelId,
+      providerId: target.providerId,
+      ...(get().thoughtLevel?.current ? { thoughtLevel: get().thoughtLevel!.current } : {}),
+    })
   },
 
   loadSettings: () => {
@@ -4328,6 +4789,16 @@ export const useStore = create<StoreState>((set, get) => ({
     sendToJava({ op: 'setCuaEnabled', enabled })
   },
 
+  loadHtmlPreviewEnabled: () => {
+    sendToJava({ op: 'getHtmlPreviewEnabled' })
+  },
+
+  setHtmlPreviewEnabled: (enabled) => {
+    if (get().htmlPreviewToggling) return
+    set({ htmlPreviewToggling: true })
+    sendToJava({ op: 'setHtmlPreviewEnabled', enabled })
+  },
+
   loadCuaIcon: (key) => {
     // ''哨兵=已请求但缺失（服务端无此文件），同样不再发
     if (get().cuaIcons[key] !== undefined) return
@@ -4379,6 +4850,97 @@ export const useStore = create<StoreState>((set, get) => ({
 
   loadBrowserConfig: () => {
     sendToJava({ op: 'browserConfig' })
+  },
+
+  loadBrowserExtensionStatus: () => {
+    sendToJava({ op: 'browserExtensionStatus' })
+  },
+
+  loadBrowserExtensionSessionStatus: () => {
+    const sid = get().currentSessionId
+    if (!sid) {
+      browserSessionStatusRequestFor = null
+      // 待命态（无会话）没有可查询的后端会话状态；保留本地乐观认领态（认领成功后
+      // 横幅可提前展示），切会话/待命复位由 sessionResetBase 清理。
+      return
+    }
+    browserSessionStatusRequestFor = sid
+    sendToJava({
+      op: 'browserExtensionSessionStatus',
+      sessionId: sid,
+      workspaceKey: browserWorkspaceKey(get()),
+    })
+  },
+
+  loadBrowserClaimedSessions: () => {
+    sendToJava({ op: 'browserExtensionClaimedSessions' })
+  },
+
+  openBrowserExtensionDirectory: () => {
+    sendToJava({ op: 'browserExtensionOpenDirectory' })
+  },
+
+  openBrowserExtensionPage: (browserName) => {
+    sendToJava({ op: 'browserExtensionOpenPage', browserName })
+  },
+
+  unpackBrowserExtension: () => {
+    sendToJava({ op: 'browserExtensionUnpack' })
+  },
+
+  claimBrowserExtensionTab: (browserId, tabId, opts) => {
+    const sid = get().currentSessionId ?? null
+    const requestId = nextBrowserExtensionRequestId()
+    const source: BrowserExtensionPendingSource = opts?.autoBind ? 'autoBind' : 'user'
+    trackBrowserExtensionPendingRequest(requestId, { browserId, tabId, sessionId: sid, source })
+    set({
+      browserError: null,
+      extensionPendingTab: `${browserId}:${tabId}`,
+      extensionPendingContext: { browserId, tabId, sessionId: sid, requestId, source },
+    })
+    sendToJava({
+      op: 'browserExtensionClaimTab',
+      browserId,
+      tabId,
+      ...(sid ? { sessionId: sid } : {}),
+      workspaceKey: browserWorkspaceKey(get()),
+      requestId,
+    })
+  },
+
+  releaseBrowserExtensionTab: (browserId, tabId, force) => {
+    const sid = get().currentSessionId ?? null
+    const requestId = nextBrowserExtensionRequestId()
+    trackBrowserExtensionPendingRequest(requestId, { browserId, tabId, sessionId: sid, source: 'user' })
+    set({
+      browserError: null,
+      extensionPendingTab: `${browserId}:${tabId}`,
+      extensionPendingContext: { browserId, tabId, sessionId: sid, requestId, source: 'user' },
+    })
+    sendToJava({
+      op: 'browserExtensionReleaseTab',
+      browserId,
+      tabId,
+      ...(sid ? { sessionId: sid } : {}),
+      ...(force ? { force: true } : {}),
+      workspaceKey: browserWorkspaceKey(get()),
+      requestId,
+    })
+  },
+
+  refreshBrowserExtensionTabs: (browserId) => {
+    const sid = get().currentSessionId ?? null
+    const st = get()
+    const managedWorkspaces = Array.from(
+      new Set([st.projectPath, ...(st.linkedWorkspaces ?? [])].filter((p): p is string => !!p)),
+    )
+    sendToJava({
+      op: 'browserExtensionRefreshTabs',
+      browserId,
+      ...(sid ? { sessionId: sid } : {}),
+      workspaceKey: browserWorkspaceKey(st),
+      ...(managedWorkspaces.length ? { managedWorkspaces } : {}),
+    })
   },
 
   clearBrowserData: (mode) => {
@@ -4787,6 +5349,15 @@ export const useStore = create<StoreState>((set, get) => ({
   saveProxyConfig: (httpProxy: string, noProxy: string, caCertPath: string) => {
     set({ proxySaving: true })
     sendToJava({ op: 'setProxyConfig', httpProxy, noProxy, caCertPath })
+  },
+
+  loadReplyLanguage: () => {
+    sendToJava({ op: 'getReplyLanguage' })
+  },
+
+  saveReplyLanguage: (replyLanguage: string) => {
+    set({ replyLanguageSaving: true })
+    sendToJava({ op: 'setReplyLanguage', replyLanguage })
   },
 
   restartAppServer: () => {
@@ -5635,6 +6206,12 @@ export function handleResponse(
       // 点 + 新建 / 懒创建完成后切换到新会话（Java 返回 sessionId）。
       // 懒创建暂存的首条消息须在下方 set 清空前取出
       const sid = msg.sessionId
+      // 待命态（无会话）在设置页认领过的外部浏览器标签：set 内 sessionResetBase 会清空
+      // extensionClaims，先取出，会话创建后带新 sessionId 重发 claim——后端 resolveScope
+      // 会将未绑定桶迁入会话，即便创建时绑定遗漏也能自愈并弹出会话横幅。
+      const standbyExtensionClaims = !get().currentSessionId
+        ? Object.entries(get().extensionClaims).filter(([, tabId]) => !!tabId)
+        : []
       // worktree 元数据（0.4.6）：worktree 创建路径 Java 随响应回带，登记 meta map
       const wtMeta = msg.worktree as WorktreeMeta | undefined
       const pendingFirst = get().pendingFirstMessage
@@ -5738,6 +6315,11 @@ export function handleResponse(
         })
         // 订阅新会话（Java 端 handleSubscribe 内部会先 resume 激活）
         sendToJava({ op: 'subscribe', sessionId: sid, workspacePath: ws })
+        // 待命态认领自愈：带新会话重发 claim（幂等；后端已迁移时直接命中已有 claim）
+        // 标记 autoBind：成功回执只刷新绑定/横幅，不再向已清空的输入框重插认领指引
+        for (const [browserId, tabId] of standbyExtensionClaims) {
+          if (tabId) get().claimBrowserExtensionTab(browserId, tabId, { autoBind: true })
+        }
         // 待命态定时任务落库：会话已建好，任务绑定真实 sid（归属唯一化）
         if (pendingSchedule) {
           sendToJava({
@@ -5832,6 +6414,7 @@ export function handleResponse(
       // 从列表移除，如果删的是当前会话则清空
       const cur = get()
       const deletedCurrent = cur.currentSessionId === msg.sessionId
+      if (deletedCurrent) cancelForcedAutoCompact()
       set({
         sessions: cur.sessions.filter((x) => x.sessionId !== msg.sessionId),
         // Java 侧已同步丢弃该会话的待发定时消息，本地镜像过滤
@@ -6522,6 +7105,7 @@ export function handleResponse(
       console.log(`[store] 切换到新会话: ${msg.sessionId}`)
       // 队列中定时来源的消息回退挂起到旧会话（不随队列丢弃）
       get().requeueScheduledQueuesFor(get().currentSessionId)
+      cancelForcedAutoCompact()
       set({
         currentSessionId: msg.sessionId,
         ...sessionResetBase(), // 新会话无历史消息
@@ -6574,12 +7158,45 @@ export function handleResponse(
       break
     }
 
+    case 'replyLanguage':
+      // getReplyLanguage 查询返回（进入行为页签时拉取；客户端/其他 IDE 可能已改）
+      set({ replyLanguage: msg.replyLanguage ?? '' })
+      break
+
+    case 'replyLanguageSaved':
+      // setReplyLanguage 成功：回显已 trim 的生效值 + 复位转圈
+      set({ replyLanguage: msg.replyLanguage ?? '', replyLanguageSaving: false })
+      break
+
     case 'appServerRestarted':
       // restartAppServer 完成：下次请求懒重建（新 env 生效），重启提示解除
       if (get().proxyConfig) set({ proxyConfig: { ...get().proxyConfig!, restartPending: false } })
       break
 
     case 'error': {
+      // 浏览器扩展请求失败：收敛到浏览器设置/会话横幅内联错误，不弹全局红色错误条；
+      // 清理 pending 防按钮永远转圈（含无 session claim 的“请先打开一个会话”）
+      const browserExtensionSource =
+        typeof msg.sourceOp === 'string' && msg.sourceOp.startsWith('browserExtension')
+      if (browserExtensionSource || get().extensionPendingTab) {
+        set({
+          extensionPendingTab: null,
+          extensionPendingContext: null,
+          browserError: msg.message,
+          ...(msg.sourceOp === 'browserExtensionSessionStatus'
+            ? {
+                browserSessionStatus: {
+                  sessionId: get().currentSessionId,
+                  ok: false,
+                  debuggerAttached: false,
+                  error: msg.message,
+                  claims: [],
+                },
+              }
+            : {}),
+        })
+        break
+      }
       // 发送请求超时（issue#58）：未知态不是失败——保留落位哨兵与乐观气泡，
       // 推迟探测窗口，确认未落位再退回队列（见 noteSendTimeoutUnknown）。
       // 不走下方错误全量收尾（清 streaming/弹红条/撤气泡/退回队列）
@@ -6673,6 +7290,7 @@ export function handleResponse(
         ...(msg.envStatus ? { envStatus: msg.envStatus } : {}),
         envSaving: false,
         proxySaving: false,
+        replyLanguageSaving: false,
         loadingMessages: false,
         // 排队超时不动活回合的 UI 态（事件流不受请求队列阻塞，回合可能正在流式）
         streaming: testStall ? get().streaming : false,
@@ -6682,6 +7300,7 @@ export function handleResponse(
         memoryLoading: false,
         memoryCreatingPath: null,
         memoryToggling: false,
+        htmlPreviewToggling: false,
         skillsLoading: false,
         skillTogglingPath: null,
         mcpLoading: false,
@@ -6919,6 +7538,7 @@ export function handleResponse(
               sessionId: sid,
               modelId: valid.modelId,
               providerId: valid.providerId,
+              ...(get().thoughtLevel?.current ? { thoughtLevel: get().thoughtLevel!.current } : {}),
             })
           }
         }
@@ -7304,7 +7924,11 @@ export function handleResponse(
       const degraded = msg.light && msg.used <= 0 && prevUsage != null && prevUsage.used > 0
       // 上下文阈值自动压缩跟踪（起跑超时恢复 / 压后用量回检）：退化读数不参与判定
       const autoUsageSid = msg.sessionId ?? get().currentSessionId
-      if (autoUsageSid && !degraded) trackAutoCompactUsage(autoUsageSid, msg)
+      if (autoUsageSid && !degraded) {
+        trackAutoCompactUsage(autoUsageSid, msg)
+        // 实时强制模式（mode=immediate）：流式期间用量达阈值 → 中断当前回合再压缩
+        maybeForceAutoCompactMidTurn(autoUsageSid, msg)
+      }
       // compactOperationLock 被拒的分类收口（黄条，非错误）：activeTurnKind=compact →
       // 真有压缩在跑；否则无压缩却占着锁（疑似僵尸队列），提示重启会话可解
       if (autoCompactLockProbeSid !== null && autoCompactLockProbeSid === autoUsageSid) {
@@ -7556,6 +8180,21 @@ export function handleResponse(
       set({ cuaEnabled: msg.enabled, cuaToggling: false })
       break
 
+    case 'htmlPreviewEnabled':
+      set({
+        htmlPreviewEnabled: msg.enabled,
+        htmlPreviewOriginalActive: msg.originalHtmlRenderActive,
+      })
+      break
+
+    case 'htmlPreviewEnabledChanged':
+      set({
+        htmlPreviewEnabled: msg.enabled,
+        htmlPreviewOriginalActive: msg.originalHtmlRenderActive,
+        htmlPreviewToggling: false,
+      })
+      break
+
     case 'cuaIcon':
       // data 缺省=文件缺失：保留 '' 哨兵，后续 loadCuaIcon 不再重复请求
       if (msg.data) {
@@ -7579,6 +8218,286 @@ export function handleResponse(
         browserControlEnabled: msg.browserControlEnabled,
         pluginInstalled: msg.pluginInstalled,
       } })
+      break
+
+    case 'browserExtensionStatus': {
+      set({ browserExtensionState: {
+        running: msg.running, port: msg.port, error: msg.error, directory: msg.directory, connections: msg.connections,
+      } })
+      // 连接建立/恢复后立即拉取用户标签，设置页首次打开无需手动点击刷新。
+      if (msg.running && msg.connections.length > 0) {
+        for (const connection of msg.connections) {
+          get().refreshBrowserExtensionTabs(connection.browserId)
+        }
+      }
+      break
+    }
+
+    case 'browserExtensionRefreshTabs': {
+      const currentTabs = get().extensionTabsByBrowser
+      set({ extensionTabsByBrowser: { ...currentTabs, [msg.browserId]: msg.userTabs } })
+      if (msg.error) set({ browserError: msg.error })
+      break
+    }
+
+    case 'browserExtensionClaimTab':
+    case 'browserExtensionClaimed': {
+      const requestId = typeof msg.requestId === 'string' && msg.requestId ? msg.requestId : undefined
+      const pendingRequest = requestId ? browserExtensionPendingRequests.get(requestId) : undefined
+      if (requestId) {
+        browserExtensionPendingRequests.delete(requestId)
+        // 重复回执/登记已淘汰：整帧忽略，避免用空上下文把当前会话的认领/横幅清空
+        if (!pendingRequest) break
+      }
+      const stateCtx = get().extensionPendingContext
+      // 带 requestId 的回执优先按请求精确关联；无 requestId 的旧回执沿用单一 pending 兼容
+      const ctx = requestId ? pendingRequest! : stateCtx
+      const curSid = get().currentSessionId
+      const resSid = typeof msg.sessionId === 'string' && msg.sessionId ? msg.sessionId : ctx?.sessionId ?? null
+      // 跨会话迟到；或明确关联到待命（ctx.sessionId=null）的请求在会话已建立后才回包：
+      // 按过期回执丢弃，避免向新会话已清空/已有新草稿的输入框插入指引。
+      // 无 requestId 且无 pending 上下文的兼容回执沿用旧行为（仅按回执 sessionId 判 stale）
+      const stale =
+        (resSid != null && curSid !== resSid) ||
+        (curSid != null && (requestId ? pendingRequest?.sessionId === null : ctx?.sessionId === null))
+      const target = browserExtensionResultTarget(msg, ctx)
+      const pendingKey = get().extensionPendingTab
+      const matchesPending =
+        !!ctx &&
+        (!target.browserId || target.browserId === ctx.browserId) &&
+        (!target.tabId || target.tabId === ctx.tabId)
+      const clearPendingForRequest = requestId
+        ? !stateCtx || stateCtx.requestId === requestId
+        : matchesPending || !ctx
+      const clearPendingForSuccess = requestId
+        ? clearPendingForRequest
+        : matchesPending || !ctx || pendingKey == null
+      const pendingSource = requestId ? pendingRequest?.source : ctx?.source
+      const isAutoBind = pendingSource === 'autoBind'
+      if (!requestId && stateCtx?.requestId && clearPendingForRequest) {
+        browserExtensionPendingRequests.delete(stateCtx.requestId)
+      }
+      const err = browserExtensionErrorText(msg.error)
+      if (msg.ok && !err) {
+        if (!stale && target.browserId && target.tabId) {
+          const nextClaims = { ...get().extensionClaims, [target.browserId]: target.tabId }
+          const tabsByBrowser = get().extensionTabsByBrowser
+          const nextTabs = {
+            ...tabsByBrowser,
+            [target.browserId]: (tabsByBrowser[target.browserId] ?? []).map((tab) =>
+              tab.id === target.tabId ? { ...tab, claimed: true, occupiedBy: undefined } : tab,
+            ),
+          }
+          const curStatus = get().browserSessionStatus ?? {
+            sessionId: curSid,
+            ok: true,
+            debuggerAttached: true,
+            claims: [],
+          }
+          const tabInfo = (tabsByBrowser[target.browserId] ?? []).find((tab) => tab.id === target.tabId)
+          const statusClaims = curStatus.claims
+          const exists = statusClaims.some((c) => c.browserId === target.browserId && c.tabId === target.tabId)
+          const nextStatus = exists
+            ? curStatus
+            : {
+                ...curStatus,
+                debuggerAttached: true,
+                claims: [
+                  ...statusClaims,
+                  {
+                    browserId: target.browserId,
+                    browserName: get().browserExtensionState?.connections.find((c) => c.browserId === target.browserId)?.browserName,
+                    tabId: target.tabId,
+                    ...(tabInfo?.title ? { title: tabInfo.title } : {}),
+                    ...(tabInfo?.url ? { url: tabInfo.url } : {}),
+                    debuggerAttached: true,
+                  },
+                ],
+              }
+          set({
+            extensionClaims: nextClaims,
+            extensionTabsByBrowser: nextTabs,
+            browserSessionStatus: nextStatus,
+            // 自动补绑定成功不驱动输入框插入/更新指引；认领状态、横幅与后续 sessionStatus 刷新照常
+            ...(isAutoBind
+              ? {}
+              : {
+                  browserClaimGuide: nextBrowserClaimGuideSignal(
+                    'claim',
+                    nextStatus.claims,
+                    nextClaims,
+                    get().browserExtensionState?.connections,
+                  ),
+                }),
+            ...(clearPendingForSuccess ? { extensionPendingTab: null, extensionPendingContext: null } : {}),
+            browserError: null,
+          })
+          if (curSid) get().loadBrowserExtensionSessionStatus()
+        } else if (clearPendingForSuccess) {
+          set({ extensionPendingTab: null, extensionPendingContext: null })
+        }
+      } else {
+        const message = err ?? i18n.t('browser.external.claimFailed')
+        if (requestId && stale) {
+          // 明确过期的带 id 失败：不回写当前会话错误/claims，仅在归属当前 pending 时清理
+          if (clearPendingForRequest) {
+            set({ extensionPendingTab: null, extensionPendingContext: null })
+          }
+        } else {
+          const nextClaims = { ...get().extensionClaims }
+          if (target.browserId && nextClaims[target.browserId] === target.tabId) {
+            delete nextClaims[target.browserId]
+          }
+          const failedState = { browserError: message, extensionClaims: nextClaims }
+          if (clearPendingForRequest) {
+            set({ extensionPendingTab: null, extensionPendingContext: null, ...failedState })
+          } else if (!stale) {
+            set(failedState)
+          }
+        }
+      }
+      break
+    }
+
+    case 'browserExtensionReleaseTab':
+    case 'browserExtensionReleased': {
+      const requestId = typeof msg.requestId === 'string' && msg.requestId ? msg.requestId : undefined
+      const pendingRequest = requestId ? browserExtensionPendingRequests.get(requestId) : undefined
+      if (requestId) {
+        browserExtensionPendingRequests.delete(requestId)
+        if (!pendingRequest) break
+      }
+      const stateCtx = get().extensionPendingContext
+      const ctx = requestId ? pendingRequest! : stateCtx
+      const curSid = get().currentSessionId
+      const resSid = typeof msg.sessionId === 'string' && msg.sessionId ? msg.sessionId : ctx?.sessionId ?? null
+      const stale =
+        (resSid != null && curSid !== resSid) ||
+        (curSid != null && (requestId ? pendingRequest?.sessionId === null : ctx?.sessionId === null))
+      const target = browserExtensionResultTarget(msg, ctx)
+      const pendingKey = get().extensionPendingTab
+      const matchesPending =
+        !!ctx &&
+        (!target.browserId || target.browserId === ctx.browserId) &&
+        (!target.tabId || target.tabId === ctx.tabId)
+      const clearPendingForRequest = requestId
+        ? !stateCtx || stateCtx.requestId === requestId
+        : matchesPending || !ctx
+      const clearPendingForSuccess = requestId
+        ? clearPendingForRequest
+        : matchesPending || !ctx || pendingKey == null
+      const pendingSource = requestId ? pendingRequest?.source : ctx?.source
+      const isAutoBind = pendingSource === 'autoBind'
+      if (!requestId && stateCtx?.requestId && clearPendingForRequest) {
+        browserExtensionPendingRequests.delete(stateCtx.requestId)
+      }
+      const err = browserExtensionErrorText(msg.error)
+      if (msg.ok && !err) {
+        if (!stale) {
+          const nextClaims = { ...get().extensionClaims }
+          if (
+            target.browserId &&
+            nextClaims[target.browserId] != null &&
+            (!target.tabId || nextClaims[target.browserId] === target.tabId)
+          ) {
+            delete nextClaims[target.browserId]
+          }
+          const tabsByBrowser = get().extensionTabsByBrowser
+          const nextTabs = target.browserId
+            ? {
+                ...tabsByBrowser,
+                [target.browserId]: (tabsByBrowser[target.browserId] ?? []).map((tab) =>
+                  !target.tabId || tab.id === target.tabId
+                    ? { ...tab, claimed: false, occupiedBy: undefined }
+                    : tab,
+                ),
+              }
+            : tabsByBrowser
+          const curStatus = get().browserSessionStatus
+          const nextStatus = curStatus
+            ? {
+                ...curStatus,
+                claims: curStatus.claims.filter((c) =>
+                  target.browserId && target.tabId
+                    ? !(c.browserId === target.browserId && c.tabId === target.tabId)
+                    : target.browserId
+                      ? c.browserId !== target.browserId
+                      : target.tabId
+                        ? c.tabId !== target.tabId
+                        : false,
+                ),
+              }
+            : null
+          set({
+            extensionClaims: nextClaims,
+            extensionTabsByBrowser: nextTabs,
+            browserSessionStatus: nextStatus,
+            ...(isAutoBind
+              ? {}
+              : {
+                  browserClaimGuide: nextBrowserClaimGuideSignal(
+                    'release',
+                    nextStatus?.claims,
+                    nextClaims,
+                    get().browserExtensionState?.connections,
+                  ),
+                }),
+            ...(clearPendingForSuccess ? { extensionPendingTab: null, extensionPendingContext: null } : {}),
+            browserError: null,
+          })
+          if (target.browserId) get().refreshBrowserExtensionTabs(target.browserId)
+          get().loadBrowserExtensionSessionStatus()
+        } else if (clearPendingForSuccess) {
+          set({ extensionPendingTab: null, extensionPendingContext: null })
+        }
+      } else {
+        const message = err ?? i18n.t('browser.external.releaseFailed')
+        if (requestId && stale) {
+          // 明确过期的带 id 失败：不回写当前会话错误，仅在归属当前 pending 时清理
+          if (clearPendingForRequest) {
+            set({ extensionPendingTab: null, extensionPendingContext: null })
+          }
+        } else if (requestId) {
+          if (clearPendingForRequest) {
+            set({ extensionPendingTab: null, extensionPendingContext: null, browserError: message })
+          } else {
+            set({ browserError: message })
+          }
+        } else if (clearPendingForRequest) {
+          set({ extensionPendingTab: null, extensionPendingContext: null, browserError: message })
+        } else if (!stale) {
+          set({ browserError: message })
+        }
+      }
+      break
+    }
+
+    case 'browserExtensionSessionStatus': {
+      const curSid = get().currentSessionId
+      if (!curSid) break
+      const resSid = typeof msg.sessionId === 'string' && msg.sessionId ? msg.sessionId : browserSessionStatusRequestFor
+      // 乱序/跨会话回包丢弃：响应必须属于当前会话
+      if (resSid !== curSid) break
+      const normalized = normalizeBrowserSessionStatus(msg, curSid, get().browserExtensionState?.connections ?? [])
+      const claims: Record<string, string | undefined> = {}
+      for (const c of normalized.claims) if (c.browserId && c.tabId) claims[c.browserId] = c.tabId
+      set({ browserSessionStatus: normalized, extensionClaims: claims })
+      break
+    }
+
+    case 'browserExtensionClaimedSessions': {
+      const ids = Array.isArray(msg.sessionIds) ? msg.sessionIds.filter((id): id is string => typeof id === 'string') : []
+      set({ browserClaimedSessionIds: ids })
+      break
+    }
+
+    case 'browserPaneToggled':
+      set({ browserPaneVisible: !!msg.visible })
+      break
+
+    case 'browserExtensionAction':
+      if (!msg.ok && msg.error) set({ browserError: msg.error })
+      else get().loadBrowserExtensionStatus()
       break
 
     case 'browserDataCleared':
@@ -8766,6 +9685,8 @@ function handleStreamBatchDirect(
   // 队列守卫失效连环发出
   const duplicateTurnEnd = turnEnded && endedTurnId != null
     && sessionId === prevCompletedTurn?.sid && endedTurnId === prevCompletedTurn.turnId
+  // 强制中断等待收尾期间又有新回合起跑（服务端自动续轮等）：放弃强制压缩意图
+  if (turnStarted && autoCompactForce?.sid === sessionId) cancelForcedAutoCompact()
 
   // 一次性 set（整批只触发一次重渲染）
   const patch: Partial<StoreState> = {
@@ -8858,6 +9779,9 @@ function handleStreamBatchDirect(
       // flush——立即发会让新 turn 抢先置 streaming，快照被丢弃、摘要卡整轮缺失
       if (get().editReplay) {
         // 编辑重放等快照落地后由 case 'messages' 消费重发（同压缩延迟 flush 思路）
+      } else if (autoCompactForce?.sid === sessionId) {
+        // 实时强制模式：强制中断的当前回合收尾 → 跳过常规阻断项立即起压缩
+        armForcedCompactionAfterStop(sessionId)
       } else if (wasCompacting && get().queuedMessages.length > 0) {
         scheduleDeferredCompactFlush(sessionId)
       } else if (wasCompacting) {
@@ -9170,6 +10094,7 @@ function handleStreamEvent(
 
   // turn.started：进入流式，清除 waiting（开始有内容了）
   if (event.type === 'turn.started') {
+    if (autoCompactForce?.sid === sessionId) cancelForcedAutoCompact()
     set({ streaming: true, waitingSince: null })
     // 瞬态额度横幅随新回合撤下（同批量路径；耗尽类保留，由额度数据判定恢复）
     if (get().quotaBannerError && get().quotaBannerError!.kind !== 'window-exhausted') {
@@ -9235,6 +10160,9 @@ function handleStreamEvent(
     if (get().editReplay) {
       // 编辑重放等快照落地后由 case 'messages' 消费重发（同压缩延迟 flush 思路：
       // 立即 flush 会让排队消息抢先开新 turn，重拉快照被 streaming 守卫丢弃）
+    } else if (autoCompactForce?.sid === sessionId) {
+      // 实时强制模式：强制中断的当前回合收尾 → 跳过常规阻断项立即起压缩
+      armForcedCompactionAfterStop(sessionId)
     } else if (wasCompacting && get().queuedMessages.length > 0) {
       scheduleDeferredCompactFlush(sessionId)
     } else if (wasCompacting) {
@@ -9861,19 +10789,30 @@ function applyMessagesSnapshot(
       msg.messages[i] = { ...m, info: { ...m.info, modelID: rtModel.modelId, providerID: rtModel.providerId || m.info.providerID } }
     }
   }
+  const snapshotRaw = markSnapshotUserInterruptions(msg.messages, {
+    steeredIds: st.steeredMessageIds,
+    pendingStop: sid ? pendingManualStops.get(sid) : undefined,
+    systemStoppedAt: sid && !pendingManualStops.has(sid) ? pendingSystemStops.get(sid) : undefined,
+  })
   const visibleMessages = applyRewindCuts(
     mergeTurnMessages(
       stripLeadingModelChangeMarkers(
-        preserveAskUserDurations(msg.messages, st.messages, st.askAnsweredAt, st.askAskedAt).filter((m) => !isHiddenSyntheticMessage(m.info)),
+        preserveAskUserDurations(snapshotRaw, st.messages, st.askAnsweredAt, st.askAskedAt).filter((m) => !isHiddenSyntheticMessage(m.info)),
       ),
     ),
     sid ? loadRewindCuts(sid) : [],
   )
+  if (sid) {
+    pendingManualStops.delete(sid)
+    pendingSystemStops.delete(sid)
+  }
+  const persistedInterrupt = persistSnapshotInterruptions(visibleMessages, st.userInterruptedMessageIds)
   // 通知扫描：转录里出现 task-notification 而活动还停在 running（子会话流与
   // 生命周期钩子都错过的场合，如重启恢复）→ 自愈收尾并拉权威列表补齐
   const activities = finalizeActivitiesFromNotifications(st.subagentActivities, msg.messages, Date.now())
   const patch: Partial<StoreState> = {
     messages: visibleMessages,
+    ...(persistedInterrupt.changed ? { userInterruptedMessageIds: persistedInterrupt.ids } : {}),
     loadingMessages: false,
     ...refreshStatus(msg.messages, activities, st.subagents),
   }
@@ -10057,7 +10996,8 @@ useStore.subscribe((s, prev) => {
 // ===== GLM 额度定时刷新（每 1 分钟）=====
 // 此前额度是纯懒加载（hover 悬浮栏 5min TTL / 打开用量页 / 手动点刷新），与对话
 // 活动完全解耦，鼠标停在悬浮栏上时「上次刷新」纹丝不动。改为常驻 60s 轮询：
-// 当前模型属于 GLM 套餐才拉（其他 provider 无 apiKey，拉了也只报错）；失败同样
+// 当前模型属于 GLM 套餐、或「始终显示 GLM 用量」开关开启（第三方网关实际走 GLM，
+// utils/glmQuotaDisplayConfig.ts）才拉（其余情况拉了也只报错）；失败同样
 // 更新 quotaFetchedAt（case 'quota'），时间戳始终反映最近一次尝试。首轮可能在
 // currentModel 就绪前跳过，首屏显示仍由悬浮栏 hover 的懒加载兜底（quota 为空即拉）。
 let quotaPollTimer: ReturnType<typeof setInterval> | null = null
@@ -10092,7 +11032,7 @@ function startQuotaPolling(): void {
   if (quotaPollTimer) return
   quotaPollTimer = setInterval(() => {
     const st = useStore.getState()
-    if (!isBigmodelProvider(st.currentModel?.providerId)) return
+    if (!isBigmodelProvider(st.currentModel?.providerId) && !readGlmQuotaDisplayConfig().alwaysShow) return
     if (isQuotaInFlight()) return // 上一次还在途（HTTP 最长 ~35s；超 90s 视为应答丢失放行重发）
     st.loadQuota()
   }, QUOTA_POLL_INTERVAL)

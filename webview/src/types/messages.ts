@@ -294,6 +294,8 @@ export interface MessageInfo {
   tokens?: TokenBreakdown
   cost?: number
   finish?: string
+  /** 本地标记：本轮由用户主动停止（非服务端字段；快照中断标记/本地持久化恢复）*/
+  userInterrupted?: boolean
   parentID?: string
   /** 触发 user 消息 id（3.18.0 改名形态；同轮全部 step 行指向同一条，mergeTurnMessages 分组键兜底）*/
   parentMessageId?: string
@@ -779,10 +781,24 @@ export type JavaRequest =  | { op: 'askUserPendingState' }
   | { op: 'getCuaEnabled' }
   /** 切换电脑控制开关（PropertiesComponent 全局；注入在新建会话时读取）*/
   | { op: 'setCuaEnabled'; enabled: boolean }
+  /** HTML 渲染预览开关快照（设置页「基础设置→行为」）*/
+  | { op: 'getHtmlPreviewEnabled' }
+  /** 切换 HTML 渲染预览开关（PropertiesComponent 全局；打开或重新打开 HTML 文件后生效）*/
+  | { op: 'setHtmlPreviewEnabled'; enabled: boolean }
   /** 按 key 取 server 落盘的应用图标 PNG（base64；CUA 工具卡 header 渲染用）*/
   | { op: 'getCuaIcon'; key: string }
   /** 浏览器设置快照（控制开关/插件安装态）*/
   | { op: 'browserConfig' }
+  /** 外部 Chrome/Edge CDP 连接状态 */
+  | { op: 'browserExtensionStatus' }
+  | { op: 'browserExtensionUnpack' }
+  | { op: 'browserExtensionOpenDirectory' }
+  | { op: 'browserExtensionOpenPage'; browserName: 'Google Chrome' | 'Microsoft Edge' }
+  | { op: 'browserExtensionClaimTab'; browserId: string; tabId: string; sessionId?: string; workspaceKey?: string; requestId?: string }
+  | { op: 'browserExtensionReleaseTab'; browserId: string; tabId: string; sessionId?: string; workspaceKey?: string; force?: boolean; requestId?: string }
+  | { op: 'browserExtensionRefreshTabs'; browserId: string; sessionId?: string; workspaceKey?: string; managedWorkspaces?: string[] }
+  | { op: 'browserExtensionSessionStatus'; sessionId: string; workspaceKey?: string }
+  | { op: 'browserExtensionClaimedSessions' }
   /** 清除内置浏览器数据（mode=cache 保留 Cookie 与本地站点数据；all 全清）*/
   | { op: 'clearBrowserData'; mode: 'cache' | 'all' }
   /** 浏览器数据概览（清理条目旁「查看」按钮，只读）*/
@@ -852,6 +868,8 @@ export type JavaRequest =  | { op: 'askUserPendingState' }
   /** workspacePath=会话归属目录：Java 侧据此算标签色块颜色（2026-11-02 统一配色）；
    *  letter=会话名首字符：单工作区时作色块文字（目录字符无区分度），多工作区不传 */
   | { op: 'setTabTitle'; title: string; sessionId?: string; workspacePath?: string; letter?: string }
+  /** 子代理运行态推送（标签 ● 保持：主回合结束但后台子代理仍在跑时保持点亮）*/
+  | { op: 'setTabSubagentRunning'; running: boolean; sessionId?: string }
   /** 外观配置全量回存 IDE（权威源，重启经 __ZCODE_APPEARANCE__ 注入回前端）*/
   | { op: 'appearanceSave'; config: AppearanceConfig }
   /** 通用 kv 增量回存 IDE（entries=改动 key 的 upsert，deletes=要删的 key；权威源重启经 __ZCODE_KVSTORE__ 注入）*/
@@ -875,6 +893,10 @@ export type JavaRequest =  | { op: 'askUserPendingState' }
   | { op: 'getProxyConfig' }
   /** 保存网络代理三字段（空串=清除该项；写共享 setting.json，客户端重启后同样生效） */
   | { op: 'setProxyConfig'; httpProxy: string; noProxy: string; caCertPath: string }
+  /** 拉取回复语言（与 ZCode 客户端共享的 setting.json 顶层 replyLanguage；空串=跟随对话语言） */
+  | { op: 'getReplyLanguage' }
+  /** 保存回复语言（空串=清除；写共享 setting.json，下一轮对话生效，客户端同样生效） */
+  | { op: 'setReplyLanguage'; replyLanguage: string }
   /** 重启 app-server 让新代理 env 生效（用户主动触发，接受打断进行中的回合） */
   | { op: 'restartAppServer' }
   // ============ Node 进程管理（设置页「进程」条目）============
@@ -1545,6 +1567,83 @@ export interface AgentModelSelection {
   options?: { reasoningLevel?: string }
 }
 
+/** 外部标签页占用者摘要（后端已缩短会话/工作区名，不含完整路径） */
+export interface BrowserTabOwner {
+  browserId?: string
+  sessionId?: string
+  workspace?: string
+  /** 本机当前项目会话占用时的完整会话 id（仅设置页 IPC 下发，用于打开会话） */
+  sessionIdFull?: string
+  /** 本机当前项目会话占用时的会话所属工作区路径（仅设置页 IPC 下发） */
+  workspacePath?: string
+}
+
+/** 外部 Chrome/Edge CDP page target */
+export interface ExternalBrowserTab {
+  id: string
+  tabId?: string
+  title?: string
+  url?: string
+  active?: boolean
+  /** 当前会话已认领该标签页（设置页显示「交还用户」） */
+  claimed?: boolean
+  /** 被其他会话/窗口占用时的 owner 摘要（设置页显示占用提示并禁止认领） */
+  occupiedBy?: BrowserTabOwner
+}
+
+/** 外部浏览器错误对象（后端可能以字符串或 { code, message } 形态回传） */
+export type BrowserExtensionError = string | { code?: string; message?: string }
+
+/** 会话级外部浏览器认领项（browserExtensionSessionStatus 归一前后兼容多种字段名） */
+export interface BrowserSessionClaimInput {
+  browserId?: string
+  browserName?: string
+  tabId?: string
+  id?: string
+  title?: string
+  tabTitle?: string
+  url?: string
+  tabUrl?: string
+  debuggerAttached?: boolean
+  attached?: boolean
+  debugging?: boolean
+  lifecycle?: string
+  tab?: {
+    tabId?: string
+    id?: string
+    title?: string
+    url?: string
+    attached?: boolean
+  }
+  tabs?: BrowserSessionClaimInput[]
+}
+
+/** 归一后的会话级外部浏览器认领状态（store / Banner 共用） */
+export interface BrowserSessionClaim {
+  browserId: string
+  browserName?: string
+  tabId: string
+  title?: string
+  url?: string
+  debuggerAttached?: boolean
+  lifecycle?: string
+}
+
+export interface BrowserSessionStatus {
+  sessionId: string | null
+  ok: boolean
+  browserId?: string
+  browserName?: string
+  tabId?: string
+  title?: string
+  url?: string
+  debuggerAttached: boolean
+  bridgeRunning?: boolean
+  port?: number
+  error?: string
+  claims: BrowserSessionClaim[]
+}
+
 /** 清除浏览器数据的单站点明细（cache 模式只填缓存两项；-1=页面不支持该 API）*/
 export interface BrowserClearedSite {
   url: string
@@ -1947,6 +2046,7 @@ export type JavaResponse =
   | { op: 'externalOpened' }
   | { op: 'browserPaneToggled'; visible: boolean }
   | { op: 'tabTitleSet' }
+  | { op: 'tabSubagentRunningSet' }
   | { op: 'appearanceSave' }
   | { op: 'kvSave' }
   /** 权威 kv 下发（kvLoad 的响应；注入兜底通道）*/
@@ -1963,6 +2063,10 @@ export type JavaResponse =
   | { op: 'proxyConfig'; httpProxy: string; noProxy: string; caCertPath: string; restartPending: boolean }
   /** 网络代理保存成功（setProxyConfig 响应，载荷同 proxyConfig）*/
   | { op: 'proxyConfigSaved'; httpProxy: string; noProxy: string; caCertPath: string; restartPending: boolean }
+  /** 回复语言回显（getReplyLanguage 响应；空串=跟随对话语言）*/
+  | { op: 'replyLanguage'; replyLanguage: string }
+  /** 回复语言保存成功（setReplyLanguage 响应；已 trim，空串=已清除）*/
+  | { op: 'replyLanguageSaved'; replyLanguage: string }
   /** app-server 已重启（restartAppServer 响应；下次请求懒重建带新 env）*/
   | { op: 'appServerRestarted' }
   // ============ Node 进程管理（设置页「进程」条目）============
@@ -2083,6 +2187,9 @@ export type JavaResponse =
   | { op: 'memoryEnabledChanged'; enabled: boolean }
   | { op: 'cuaEnabled'; enabled: boolean }
   | { op: 'cuaEnabledChanged'; enabled: boolean }
+  /** HTML 渲染预览开关快照（op=getHtmlPreviewEnabled 的响应；originalHtmlRenderActive=原 HTML Render 已安装且启用）*/
+  | { op: 'htmlPreviewEnabled'; enabled: boolean; originalHtmlRenderActive: boolean }
+  | { op: 'htmlPreviewEnabledChanged'; enabled: boolean; originalHtmlRenderActive: boolean }
   /** op=getCuaIcon 的响应：data 缺省=图标文件缺失（前端保持占位不重试）*/
   | { op: 'cuaIcon'; key: string; data?: string }
   | { op: 'memoryFileCreated'; path: string }
@@ -2091,6 +2198,39 @@ export type JavaResponse =
   | { op: 'memorySearchResults'; query: string; results: MemorySearchHitInfo[]; workspacePath?: string }
   /** 浏览器设置快照（op=browserConfig 的响应）*/
   | { op: 'browserConfig'; browserControlEnabled: boolean; pluginInstalled: boolean }
+  /** 官方 Chrome/Edge extension bridge 状态与已连接后端 */
+  | { op: 'browserExtensionStatus'; running: boolean; port?: number; error?: string; directory: string; connections: { browserId: string; browserName?: string; browserVersion?: string; extensionVersion: string; instanceId: string; generation: number }[] }
+  | { op: 'browserExtensionAction'; action: string; ok: boolean; directory?: string; error?: string }
+  | { op: 'browserExtensionClaimTab'; ok: boolean; tab?: unknown; error?: BrowserExtensionError; browserId?: string; tabId?: string; sessionId?: string; requestId?: string }
+  | { op: 'browserExtensionClaimed'; ok: boolean; tab?: unknown; error?: BrowserExtensionError; browserId?: string; tabId?: string; sessionId?: string; requestId?: string }
+  | { op: 'browserExtensionReleaseTab'; ok: boolean; error?: BrowserExtensionError; browserId?: string; tabId?: string; sessionId?: string; forced?: boolean; requestId?: string }
+  | { op: 'browserExtensionReleased'; ok: boolean; error?: BrowserExtensionError; browserId?: string; tabId?: string; sessionId?: string; forced?: boolean; requestId?: string }
+  | { op: 'browserExtensionRefreshTabs'; browserId: string; userTabs: ExternalBrowserTab[]; error?: string }
+  | { op: 'browserExtensionClaimedSessions'; sessionIds: string[] }
+  | {
+      op: 'browserExtensionSessionStatus'
+      sessionId?: string
+      ok?: boolean
+      browserId?: string
+      browserName?: string
+      tabId?: string
+      tabTitle?: string
+      title?: string
+      url?: string
+      tabUrl?: string
+      debuggerAttached?: boolean
+      debugger?: { attached?: boolean; active?: boolean }
+      debugging?: boolean
+      bridgeRunning?: boolean
+      running?: boolean
+      connected?: boolean
+      port?: number
+      claims?: BrowserSessionClaimInput[]
+      tabs?: BrowserSessionClaimInput[]
+      claimedTabs?: BrowserSessionClaimInput[]
+      browsers?: BrowserSessionClaimInput[]
+      error?: BrowserExtensionError
+    }
   /** op=clearBrowserData 的响应（sites=已清站点数据明细；httpCache/cookies 全局项）*/
   | { op: 'browserDataCleared'; ok: boolean; all: boolean; httpCache: boolean; cookies?: boolean; sites: BrowserClearedSite[] }
   /** op=browserDataOverview 的响应（概览：磁盘占用 + Cookie 计数 + 已打开站点计数）*/

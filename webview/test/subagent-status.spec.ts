@@ -3,7 +3,7 @@
  * 子代理卡片与完成轮折叠栏徽标同源，防降级语义保持不变。
  */
 import { describe, it, expect } from 'vitest'
-import { countRunningSubagents, isAgentToolName, subagentStatusFor } from '@/utils/subagentStatus'
+import { countRunningSubagents, hasRunningSubagents, hasRunningSubagentsForSession, isAgentToolName, subagentStatusFor } from '@/utils/subagentStatus'
 import type { SubagentStatusSources } from '@/utils/subagentStatus'
 
 const sources = (over: Partial<SubagentStatusSources> = {}): SubagentStatusSources => ({
@@ -88,5 +88,54 @@ describe('countRunningSubagents', () => {
   it('全部结束 → 0', () => {
     const s = sources({ subagents: [ended('c1'), ended('c2')] })
     expect(countRunningSubagents(s, ['c1', 'c2'])).toBe(0)
+  })
+})
+
+describe('hasRunningSubagentsForSession（标签 ● 保持推送判定）', () => {
+  it('agents 有 running/pending 或活动 running → true', () => {
+    expect(hasRunningSubagentsForSession(sources())).toBe(false)
+    expect(
+      hasRunningSubagentsForSession(
+        sources({ agents: [{ description: 'd', status: 'running', callID: 'c1' }] }),
+      ),
+    ).toBe(true)
+    expect(
+      hasRunningSubagentsForSession(
+        sources({ agents: [{ description: 'd', status: 'pending', callID: 'c1' }] }),
+      ),
+    ).toBe(true)
+    expect(
+      hasRunningSubagentsForSession(
+        sources({ subagentActivities: [{ key: 'c1', status: 'running', tools: [], lastUpdate: 1 }] }),
+      ),
+    ).toBe(true)
+  })
+
+  it('全部终态 → false', () => {
+    expect(
+      hasRunningSubagentsForSession(
+        sources({
+          agents: [{ description: 'd', status: 'completed', callID: 'c1' }],
+          subagentActivities: [{ key: 'c1', status: 'completed', tools: [], lastUpdate: 1 }],
+        }),
+      ),
+    ).toBe(false)
+    expect(hasRunningSubagents(sources())).toBe(false)
+  })
+
+  it('backgroundWorks 投影当前会话有 running subagent → true（别的会话/非 subagent 不算）', () => {
+    const works = {
+      sid_a: [{ kind: 'subagent', status: 'running' }],
+      sid_b: [{ kind: 'bash', status: 'running' }],
+    }
+    expect(
+      hasRunningSubagentsForSession({ ...sources(), currentSessionId: 'sid_a', backgroundWorksBySession: works }),
+    ).toBe(true)
+    expect(
+      hasRunningSubagentsForSession({ ...sources(), currentSessionId: 'sid_b', backgroundWorksBySession: works }),
+    ).toBe(false)
+    expect(
+      hasRunningSubagentsForSession({ ...sources(), currentSessionId: 'sid_c', backgroundWorksBySession: works }),
+    ).toBe(false)
   })
 })

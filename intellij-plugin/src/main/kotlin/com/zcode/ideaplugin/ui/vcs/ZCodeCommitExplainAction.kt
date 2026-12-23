@@ -139,7 +139,7 @@ class ZCodeCommitExplainAction : AnAction(
                     systemPrompt = null,
                     querySource = "commit_explain",
                     timeoutMs = timeoutMs,
-                    reasoningLevel = client.lightReasoningLevel(model.second),
+                    reasoningLevel = client.lightReasoningLevel(model.second, model.first),
                     operationId = opId,
                 )
                 val text = (result["text"]?.jsonPrimitive?.contentOrNull ?: "").trim()
